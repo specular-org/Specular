@@ -309,6 +309,8 @@ class ResourceInvocationRecorder:
         self._usage_paths: dict[str, list[str]] = {}
         self._continued_usage: dict[str, set[str]] = {}
         self._usage_failed: set[str] = set()
+        # Usage paths whose latest noted invocation never started its agent.
+        self._forgotten: dict[str, set[str]] = {}
         self._finished: set[str] = set()
         self._policy: dict[str, dict[str, int]] = {}
 
@@ -347,6 +349,7 @@ class ResourceInvocationRecorder:
                 self._elapsed[name] = 0.0
                 self._usage_paths[name] = []
                 self._continued_usage[name] = set()
+                self._forgotten[name] = set()
             self._started[name] = time.monotonic()
             self._publish(
                 name,
@@ -388,7 +391,11 @@ class ResourceInvocationRecorder:
                         ),
                         None,
                     )
-                    if attempt > 1 and previous_index is None:
+                    # After a forgotten invocation this one still follows the
+                    # invocations recorded here, not an earlier record.
+                    follows_forgotten = usage_relative in self._forgotten[name]
+                    self._forgotten[name].discard(usage_relative)
+                    if attempt > 1 and previous_index is None and not follows_forgotten:
                         logical_relative = _canonical_usage_path(self._phase, usage_relative)
                         assert logical_relative is not None
                         self._continued_usage[name].add(logical_relative)
@@ -411,6 +418,27 @@ class ResourceInvocationRecorder:
                 self._usage_paths[name].append(usage_relative)
                 return
             raise ValueError(f"resource target is not active: {absolute_work_dir}")
+
+    def forget_agent(self, work_dir: Path, usage_path: Path) -> None:
+        """Forget the invocation last noted for ``usage_path``: its agent never started.
+
+        It wrote no usage and left nothing to archive, so it is neither missing
+        usage nor a gap before the next invocation of the same turn.
+        """
+        absolute_work_dir = Path(os.path.abspath(work_dir))
+        absolute_usage = Path(os.path.abspath(usage_path))
+        with self._lock:
+            for name, expected_work_dir in self._work_dirs.items():
+                if expected_work_dir != absolute_work_dir or name in self._finished:
+                    continue
+                usage_relative = _relative_path(expected_work_dir, absolute_usage)
+                paths = self._usage_paths[name]
+                for index in range(len(paths) - 1, -1, -1):
+                    if paths[index] == usage_relative:
+                        del paths[index]
+                        self._forgotten[name].add(usage_relative)
+                        break
+                return
 
     def note_policy(self, work_dir: Path, event: str) -> None:
         """Count one provider-policy recovery event for the target owning ``work_dir``."""

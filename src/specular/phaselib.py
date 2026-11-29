@@ -127,6 +127,15 @@ def _resource_note_agent(
             print(f"WARNING: resource summary for {work_dir}: {exc}", file=sys.stderr)
 
 
+def _resource_forget_agent(work_dir: Path, log_file: Path) -> None:
+    """Drop a noted invocation whose agent never started; it has no usage to account for."""
+    if _RESOURCE_RECORDER is not None:
+        try:
+            _RESOURCE_RECORDER.forget_agent(work_dir, log_file.with_suffix(".usage.json"))
+        except (OSError, UnicodeError, ValueError) as exc:
+            print(f"WARNING: resource summary for {work_dir}: {exc}", file=sys.stderr)
+
+
 def _resource_note_policy(work_dir: Path, event: str) -> None:
     if _RESOURCE_RECORDER is not None:
         try:
@@ -945,6 +954,7 @@ class Phase:
         failures: list[tuple[str, int]],
     ) -> None:
         """Move a turn whose compaction failed before its agent started to its next step."""
+        _resource_forget_agent(agent.work_dir, agent.log)
         ladder = self._policy_ladder(agent.name)
         ladder.compaction_failed()
         retry, step = self._plan_policy_retry(agent, refund=True)
@@ -2417,6 +2427,7 @@ def run_agent_blocking(
                             compaction_failed = rc == POLICY_BLOCKED_RC
                     if rc == POLICY_BLOCKED_RC:
                         if compaction_failed:
+                            _resource_forget_agent(work_dir, log_file)
                             state.ladder.compaction_failed()
                         else:
                             _resource_note_policy(work_dir, "interruption")
@@ -4299,6 +4310,7 @@ Output:
                         # Reaped: an interrupt during the wait must not signal its reused PID.
                         proc = None
                         if compaction_failed:
+                            _resource_forget_agent(wd, log_file)
                             ladder.compaction_failed()
                         else:
                             _resource_note_policy(wd, "interruption")

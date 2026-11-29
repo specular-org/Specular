@@ -1004,6 +1004,74 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertFalse(record["usage_complete"])
         self.assertEqual([entry["path"] for entry in record["usage"]], ["agent.usage.json"])
 
+    def test_forgotten_invocation_is_not_a_missing_archive_for_the_next_one(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        sidecar = self.work_dir / "agent.usage.json"
+        archived = self.work_dir / "agent.usage.attempt-1.json"
+        invocation_id = "34" * 16
+        recorder = self.recorder("phase1", invocation_id)
+        with mock.patch("specular.resource_summary.time.monotonic", side_effect=[0.0, 1.0]):
+            recorder.start_target("demo", self.work_dir)
+            recorder.note_agent(self.work_dir, sidecar, attempt=1)
+            self.write_json(
+                self.work_dir,
+                "agent.usage.json",
+                _claude(session="claude-first", tokens=(400, 100, 200, 40), cost=0.001784),
+            )
+            sidecar.replace(archived)
+            # Attempt 2 stops before its agent starts: no usage, nothing to archive.
+            recorder.note_agent(self.work_dir, sidecar, attempt=2, archived_usage_path=archived)
+            recorder.forget_agent(self.work_dir, sidecar)
+            recorder.note_agent(self.work_dir, sidecar, attempt=3)
+            self.write_json(
+                self.work_dir,
+                "agent.usage.json",
+                _claude(session="claude-fresh", tokens=(100, 50, 70, 30), cost=0.001430),
+            )
+            recorder.finish_target("demo")
+        tracker.capture_invocation("phase1", ["demo"], invocation_id)
+
+        phase = self.phase_state(self.state(self.work_dir), "phase1")
+        self.assertEqual(phase["total_tokens"], 990)
+        self.assertAlmostEqual(cast(float, phase["cost_usd"]), 0.003214)
+        self.assertFalse(phase["usage_incomplete"])
+        record = json.loads(self.record_path(self.work_dir, invocation_id).read_text())
+        self.assertTrue(record["usage_complete"])
+        self.assertNotIn("continued_usage", record)
+        self.assertEqual(
+            [entry["path"] for entry in record["usage"]],
+            ["agent.usage.attempt-1.json", "agent.usage.json"],
+        )
+
+    def test_forgotten_last_invocation_leaves_no_missing_usage(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        sidecar = self.work_dir / "agent.usage.json"
+        archived = self.work_dir / "agent.usage.attempt-1.json"
+        invocation_id = "35" * 16
+        recorder = self.recorder("phase1", invocation_id)
+        with mock.patch("specular.resource_summary.time.monotonic", side_effect=[0.0, 1.0]):
+            recorder.start_target("demo", self.work_dir)
+            recorder.note_agent(self.work_dir, sidecar, attempt=1)
+            self.write_json(
+                self.work_dir,
+                "agent.usage.json",
+                _claude(session="claude-only", tokens=(400, 100, 200, 40), cost=0.001784),
+            )
+            sidecar.replace(archived)
+            recorder.note_agent(self.work_dir, sidecar, attempt=2, archived_usage_path=archived)
+            recorder.forget_agent(self.work_dir, sidecar)
+            recorder.finish_target("demo")
+        tracker.capture_invocation("phase1", ["demo"], invocation_id)
+
+        phase = self.phase_state(self.state(self.work_dir), "phase1")
+        self.assertEqual(phase["total_tokens"], 740)
+        self.assertFalse(phase["usage_incomplete"])
+        record = json.loads(self.record_path(self.work_dir, invocation_id).read_text())
+        self.assertTrue(record["usage_complete"])
+        self.assertEqual([entry["path"] for entry in record["usage"]], ["agent.usage.attempt-1.json"])
+
     def test_missing_cost_is_a_dash_while_tokens_remain_visible(self) -> None:
         tracker = self.tracker()
         tracker.initialize(resume=False)

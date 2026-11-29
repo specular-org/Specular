@@ -100,11 +100,12 @@ def _finish_after(trigger: Path, finish: Callable[[], None], delay: float = 0.3)
 
 # A pi-named fake adapter (pi has a native compactor) that records each attempt's
 # prompt and native session, records a session when it has none, optionally
-# changes the workspace, and is always policy-blocked.
+# changes the workspace or writes a usage file, and is always policy-blocked.
 LADDER_ADAPTER = (
     'printf x >> "$COUNT_FILE"\n'
     'attempt=$(wc -c < "$COUNT_FILE")\n'
     'for arg do case "$arg" in --prompt-file=*) prompt=${arg#*=} ;; --resume-state=*) resume=${arg#*=} ;; esac; done\n'
+    'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
     'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
     'if [ -f "$resume" ]; then\n'
     '  sid=$(sed \'s/.*"session_id": "\\([^"]*\\)".*/\\1/\' "$resume")\n'
@@ -116,8 +117,23 @@ LADDER_ADAPTER = (
     "  fi\n"
     "fi\n"
     'if [ -n "${PROGRESS_DIR:-}" ]; then printf x >> "$PROGRESS_DIR/notes.md"; fi\n'
+    'if [ -n "${LADDER_USAGE:-}" ]; then printf "%s\\n" "$LADDER_USAGE" > "${log%.log}.usage.json"; fi\n'
     'if [ "$attempt" = "${RATE_LIMIT_AT:-0}" ]; then exit 75; fi\n'
     "exit 76\n"
+)
+
+# One invocation's usage in Claude's format, where every retry reports only its own usage.
+LADDER_USAGE = json.dumps(
+    {
+        "session_id": "ladder",
+        "total_cost_usd": 0.5,
+        "usage": {
+            "input_tokens": 100,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 10,
+            "output_tokens": 5,
+        },
+    }
 )
 
 # Stands in for tools/context_control/compact.py: logs the compacted session.
@@ -1638,7 +1654,7 @@ class TestHandoffGate(PhaseCase):
         if progress:
             self.set_env("PROGRESS_DIR", str(self.work_dir()))
             self.work_dir().mkdir(parents=True, exist_ok=True)
-        for name in ("NO_SESSION", "NO_SESSION_AT", "RATE_LIMIT_AT", "COMPACT_STATUS"):
+        for name in ("NO_SESSION", "NO_SESSION_AT", "RATE_LIMIT_AT", "COMPACT_STATUS", "LADDER_USAGE"):
             self.set_env(name, None)
         return captures
 
@@ -1691,6 +1707,28 @@ class TestHandoffGate(PhaseCase):
         self.assertIn(
             "session compaction failed; retrying with a revised request (6/8): starting fresh conversation 1", out
         )
+
+    def test_failed_compaction_keeps_the_resource_usage_complete(self) -> None:
+        self.use_ladder_adapter()
+        self.set_env("COMPACT_STATUS", "failed")
+        self.set_env("LADDER_USAGE", LADDER_USAGE)
+        invocation_id = "e" * 32
+        recorder = resource_summary.ResourceInvocationRecorder(self.run_dir, "phase1", invocation_id)
+        self.patch_attr(phaselib, "_RESOURCE_RECORDER", recorder)
+
+        rc, out = self.run_analysis(options=["--policy-retries=6"])
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC, out)
+        self.assertIn("session compaction failed", out)
+        record_path = self.work_dir() / resource_summary.INVOCATION_DIRNAME / f"{invocation_id}.json"
+        record = json.loads(record_path.read_text())
+        # Attempt 7 never started its agent; every agent that ran is accounted for.
+        self.assertTrue(record["usage_complete"])
+        self.assertEqual(
+            [entry["path"] for entry in record["usage"]],
+            [*[f"agent.usage.attempt-{n}.json" for n in range(1, 7)], "agent.usage.json"],
+        )
+        self.assertEqual(record["policy_recovery"], {"interruption": 7, "fresh_conversation": 1})
 
     def test_two_unchanged_fresh_conversations_end_policy_recovery(self) -> None:
         captures = self.use_ladder_adapter(progress=False)
@@ -3273,6 +3311,29 @@ class TestRunAgentBlocking(PhaseCase):
         self.assertEqual(rc, POLICY_BLOCKED_RC)
         self.assertEqual(_ladder_sessions(captures)[5:], ["6 resumed s-1", "7 new"])
         self.assertIn("Session compaction failed; retrying with a revised request (6/6): starting fresh", out)
+
+    def test_blocking_turn_failed_compaction_keeps_the_resource_usage_complete(self) -> None:
+        for name in ("NO_SESSION", "NO_SESSION_AT", "RATE_LIMIT_AT"):
+            self.set_env(name, None)
+        self.set_env("COMPACT_STATUS", "failed")
+        self.set_env("LADDER_USAGE", LADDER_USAGE)
+        invocation_id = "f" * 32
+        recorder = resource_summary.ResourceInvocationRecorder(self.run_dir, "phase4a", invocation_id)
+        recorder.start_target(NAME, self.work_dir())
+        self.patch_attr(phaselib, "_RESOURCE_RECORDER", recorder)
+
+        rc, _, _ = self.blocking_ladder(policy_retries=6)
+        recorder.finish_target(NAME)
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC)
+        record_path = self.work_dir() / resource_summary.INVOCATION_DIRNAME / f"{invocation_id}.json"
+        record = json.loads(record_path.read_text())
+        self.assertTrue(record["usage_complete"])
+        turn = "confirmation/MC-1/turn01_A.usage"
+        self.assertEqual(
+            [entry["path"] for entry in record["usage"]],
+            [*[f"{turn}.attempt-{n}.json" for n in range(1, 7)], f"{turn}.json"],
+        )
 
     def test_blocking_turn_stops_after_two_unchanged_fresh_conversations(self) -> None:
         for name in ("NO_SESSION_AT", "RATE_LIMIT_AT", "COMPACT_STATUS"):
@@ -5883,6 +5944,50 @@ class TestReviewPhase(PhaseCase):
         self.assertIn("(12/40): starting fresh conversation 2 with research context 1", out)
         self.assertIn("This task is part of Specular", (prompts / "prompt-13.md").read_text())
         self.assertIn("provider policy interrupted the review; stopping recovery: 2 fresh conversations in a row", out)
+
+    def test_review_failed_compaction_starts_fresh_and_keeps_the_resource_usage_complete(self) -> None:
+        captures = self.tmp()
+        # A pi-named adapter (pi has a native compactor) that records a session
+        # when it has none, writes its usage, and is always policy-blocked.
+        self.install_adapter(
+            "pi",
+            'for arg do case "$arg" in --log=*) log=${arg#*=} ;; --resume-state=*) resume=${arg#*=} ;; esac; done\n'
+            'if [ -f "$resume" ]; then\n'
+            '  printf "resumed\\n" >> "$CAPTURE_DIR/sessions"\n'
+            "else\n"
+            '  printf "new\\n" >> "$CAPTURE_DIR/sessions"\n'
+            '  printf \'{"adapter": "pi", "session_id": "s-1", "cwd": "/"}\\n\' > "$resume"\n'
+            "fi\n"
+            'printf "%s\\n" "$LADDER_USAGE" > "${log%.log}.usage.json"\n'
+            "exit 76\n",
+        )
+        _install_fake_compactor(self.root)
+        resumelib.initialize_run(self.run_dir)
+        resumelib.save_configuration(self.run_dir, {"agent": "pi"})
+        self.set_env(resumelib.INVOCATION_ENV, "invocation-1")
+        self.set_env("CAPTURE_DIR", str(captures))
+        self.set_env("COMPACT_LOG", str(captures / "compactions"))
+        self.set_env("COMPACT_STATUS", "failed")
+        self.set_env("LADDER_USAGE", LADDER_USAGE)
+        self.set_env("SPECULAR_PROGRESS", "off")
+        invocation_id = "b" * 32
+        recorder = resource_summary.ResourceInvocationRecorder(self.run_dir, "phase1", invocation_id)
+        self.patch_attr(phaselib, "_RESOURCE_RECORDER", recorder)
+
+        rc, out = self.run_phase("review", ["analysis", "--agent=pi", "--policy-retries=6", NAME])
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC, out)
+        # Units 1-5 continue the session; unit 6's compaction fails before the
+        # agent starts, so unit 6 starts fresh conversation 1.
+        self.assertEqual(_ladder_sessions(captures), ["new", *["resumed"] * 5, "new"])
+        self.assertIn("session compaction failed; retrying with a revised request (6/6): starting fresh", out)
+        record_path = self.work_dir() / resource_summary.INVOCATION_DIRNAME / f"{invocation_id}.json"
+        record = json.loads(record_path.read_text())
+        self.assertTrue(record["usage_complete"])
+        self.assertEqual(
+            [entry["path"] for entry in record["usage"]],
+            [*[f"review-analysis.usage.attempt-{n}.json" for n in range(1, 7)], "review-analysis.usage.json"],
+        )
 
     def test_manual_review_resume_keeps_exhausted_policy_budget(self) -> None:
         count = self.tmp() / "count"
