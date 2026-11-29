@@ -145,6 +145,108 @@ def test_manual_claim_restores_retry_cursor(
     assert claim.retry_reason == "rate_limit"
 
 
+def test_manual_claim_restores_policy_ladder_cursor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_resume(tmp_path, monkeypatch)
+    files = _turn_files(tmp_path)
+    logical = ("phase", "validation", "target")
+    _prepare(files, logical=logical)
+    resumelib.update_turn(
+        logical,
+        policy_attempt=19,
+        retry_reason="policy",
+        policy_conversation=2,
+        policy_continuations=3,
+        policy_compactions=0,
+        policy_stalled=1,
+        policy_fresh_pending=False,
+    )
+    files.resume_state.write_text('{"session_id": "session-2"}\n')
+    _start_manual_resume(monkeypatch)
+
+    claim = _prepare(files, logical=logical)
+
+    assert (claim.policy_conversation, claim.policy_continuations, claim.policy_compactions) == (2, 3, 0)
+    assert claim.policy_stalled == 1
+    assert claim.policy_fresh_pending is False
+
+
+def test_records_without_policy_ladder_fields_claim_the_original_conversation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_resume(tmp_path, monkeypatch)
+    files = _turn_files(tmp_path)
+    _prepare(files)
+    entry_path = Path(resumelib.active_entries()[0]["_path"])
+    entry = json.loads(entry_path.read_text())
+    assert not any(key.startswith("policy_") and key != "policy_attempt" for key in entry)
+    files.resume_state.write_text('{"session_id": "session-1"}\n')
+    _start_manual_resume(monkeypatch)
+
+    claim = _prepare(files)
+
+    assert claim.policy_conversation == 0
+    assert claim.policy_fresh_pending is False
+
+
+def test_manual_resume_accepts_a_fresh_recovery_conversation_without_a_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_resume(tmp_path, monkeypatch)
+    files = _turn_files(tmp_path)
+    logical = ("phase", "validation", "target")
+    _prepare(files, logical=logical)
+    # Policy recovery removed the old session; the run stopped before the new
+    # conversation recorded its own.
+    resumelib.update_turn(logical, policy_attempt=8, policy_conversation=1, policy_fresh_pending=True)
+    assert not files.resume_state.exists()
+    _start_manual_resume(monkeypatch)
+
+    claim = _prepare(files, logical=logical)
+
+    assert claim.manual is True
+    assert claim.resumable is False
+    assert claim.policy_fresh_pending is True
+
+
+def test_manual_resume_without_a_pending_fresh_conversation_still_needs_its_session(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_resume(tmp_path, monkeypatch)
+    files = _turn_files(tmp_path)
+    logical = ("phase", "validation", "target")
+    _prepare(files, logical=logical)
+    resumelib.update_turn(logical, policy_attempt=8, policy_conversation=1, policy_fresh_pending=False)
+    _start_manual_resume(monkeypatch)
+
+    with pytest.raises(resumelib.ResumeError, match="native session state is unavailable"):
+        _prepare(files, logical=logical)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("policy_conversation", -1), ("policy_stalled", True), ("policy_fresh_pending", "yes")],
+)
+def test_invalid_policy_ladder_cursor_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    field: str,
+    value: object,
+) -> None:
+    _enable_resume(tmp_path, monkeypatch)
+    files = _turn_files(tmp_path)
+    logical = ("phase", "validation", "target")
+    _prepare(files, logical=logical)
+
+    with pytest.raises(resumelib.ResumeError, match=field):
+        resumelib.update_turn(logical, **{field: value})
+
+
 def test_completed_turn_is_not_resumed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     logical = ("phase", "validation", "target")
     _enable_resume(tmp_path, monkeypatch)
