@@ -1367,8 +1367,8 @@ class TestParsing(TmpCwd):
     def test_policy_retry_default_and_explicit_value_are_forwarded(self) -> None:
         default = pl.Pipeline()
         self.assertIsNone(default.parse_args(["t|g|l|r"]))
-        self.assertEqual(default.policy_retries, 20)
-        self.assertIn("--policy-retries=20", default._phase_args(["t"]))
+        self.assertEqual(default.policy_retries, 40)
+        self.assertIn("--policy-retries=40", default._phase_args(["t"]))
 
         explicit = pl.Pipeline()
         self.assertIsNone(explicit.parse_args(["--policy-retries=100", "t|g|l|r"]))

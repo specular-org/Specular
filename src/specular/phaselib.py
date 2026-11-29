@@ -27,7 +27,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Callable, Iterator, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict
@@ -40,13 +40,14 @@ if __package__ in (None, ""):
     sys.modules["specular.phaselib"] = sys.modules[__name__]
 import specular.progress as progress
 from specular import brief as modeling_brief
-from specular import quota, rename_check, resumelib, tlc_tasks
+from specular import policy_recovery, quota, rename_check, resumelib, tlc_tasks
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, TRANSIENT_FAILURE_RC
 from specular.agent_config import codex_profile_name_error
 from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES
 from specular.notes import notes_section
 from specular.output_index import BYOM_REPORT_FILENAME, PIPELINE_LOG_ENV, is_safe_target_name, write_target_index
+from specular.policy_recovery import Ladder, Step
 from specular.prompts import render
 from specular.resource_summary import (
     RESOURCE_INVOCATION_ENV,
@@ -83,7 +84,7 @@ SPECULAR_ROOT = SCRIPT_DIR.parent.parent
 LAUNCH_DIR = SPECULAR_ROOT / "scripts" / "launch"
 AGENT_TERMINATION_GRACE_SECONDS = 2.0
 MAX_DEBATE_ROUNDS = 5
-DEFAULT_POLICY_RETRIES = 20
+DEFAULT_POLICY_RETRIES = 40
 DEFAULT_TRANSIENT_RESUMES = 20
 # A credential-refresh race clears on the next attempt; a dead login does not,
 # so it must fail in bounded time instead of using the full transient budget.
@@ -126,6 +127,14 @@ def _resource_note_agent(
             print(f"WARNING: resource summary for {work_dir}: {exc}", file=sys.stderr)
 
 
+def _resource_note_policy(work_dir: Path, event: str) -> None:
+    if _RESOURCE_RECORDER is not None:
+        try:
+            _RESOURCE_RECORDER.note_policy(work_dir, event)
+        except (OSError, UnicodeError, ValueError) as exc:
+            print(f"WARNING: resource summary for {work_dir}: {exc}", file=sys.stderr)
+
+
 def _resource_pause_target(name: str) -> None:
     if _RESOURCE_RECORDER is not None:
         try:
@@ -151,6 +160,9 @@ class PolicyRetryState:
     invocation_attempt: int = 0
     resume_state: Path | None = None
     retry_reason: str = "fresh"
+    # Recovery-ladder position, and the step the next invocation takes.
+    ladder: Ladder = field(default_factory=Ladder)
+    policy_step: Step | None = None
     _lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
 
@@ -165,6 +177,17 @@ class _LaunchRequest:
     invocation_attempt: int = 1
     retry_reason: str = "fresh"
     ready_at: float = 0.0
+    policy_step: Step | None = None
+
+
+@dataclass(frozen=True)
+class _ReviewRetry:
+    """How a policy-stopped review invocation continues."""
+
+    retry: bool
+    step: Step | None
+    policy_attempt: int  # budget units spent once the retry starts
+    compaction_failed: bool = False
 
 
 @dataclass
@@ -190,10 +213,66 @@ _MANUAL_SESSION_RESUME_PROMPT = """Continue the current Specular task from this 
 
 _POLICY_SESSION_RESUME_PROMPT = """Continue the same legitimate formal-verification task from this exact session. The previous response was interrupted by the provider's content policy. Preserve completed work, rephrase the interrupted portion in neutral formal-verification terms, and finish every remaining deliverable without restarting the phase."""
 
+_POLICY_COMPACTED_RESUME_PROMPT = """Continue the same legitimate formal-verification task from this exact session. Its context was compacted after the provider's content policy interrupted a response. Preserve completed work, re-read the workspace files you need, rephrase the interrupted portion in neutral formal-verification terms, and finish every remaining deliverable without restarting the phase."""
+
 
 def _policy_recovery_prompt(prompt: str) -> str:
     """Change a blocked request while retaining its phase contract."""
     return prompt.rstrip() + _POLICY_RECOVERY_NOTE
+
+
+def _policy_runtime_files(log_file: Path, *extra: Path) -> list[Path]:
+    """Launcher-owned files of one agent turn that never show agent progress."""
+    return [
+        log_file,
+        _last_message_path(log_file),
+        log_file.with_suffix(".activity.jsonl"),
+        log_file.with_suffix(".raw.json"),
+        log_file.with_suffix(".usage.json"),
+        _resume_state_path(log_file),
+        policy_recovery.compaction_receipt(log_file),
+        policy_recovery.compaction_log(log_file),
+        *extra,
+    ]
+
+
+def _policy_compaction_archives(log_file: Path) -> tuple[Path, Path]:
+    """Pseudo paths whose ``.attempt-N`` archives hold this turn's compaction receipts."""
+    return policy_recovery.compaction_receipt(log_file), policy_recovery.compaction_log(log_file)
+
+
+def _policy_plan(
+    ladder: Ladder,
+    *,
+    spent: int,
+    budget: int,
+    resume_state: Path | None,
+    adapter_name: str,
+    codex_profile: str | None,
+    snapshot: Callable[[], policy_recovery.Snapshot],
+) -> Step | None:
+    """The ladder's next step after a policy block; None ends recovery."""
+    return ladder.plan(
+        spent=spent,
+        budget=budget,
+        session=resume_state is not None and resume_state.is_file(),
+        # `codex app-server` cannot select a Codex profile (native_compaction).
+        can_compact=policy_recovery.can_compact(adapter_name) and not (adapter_name == "codex" and codex_profile),
+        snapshot=snapshot,
+    )
+
+
+def _policy_retry_note(step: Step | None, ladder: Ladder) -> str:
+    return f": {policy_recovery.step_label(step, ladder)}" if step is not None else ""
+
+
+def _policy_stop_note(ladder: Ladder) -> str:
+    if not ladder.stalled_out():
+        return ""
+    return (
+        f"; stopping recovery: {policy_recovery.STALLED_CONVERSATION_LIMIT} fresh conversations "
+        "in a row changed no workspace file"
+    )
 
 
 # A content-policy stop ends an agent turn, not the TLC tasks that turn started.
@@ -348,6 +427,30 @@ def _retry_prompt(original: str, reason: str, *, resumable: bool, manual_extra: 
     prepended exactly once to every fresh, replayed, and continuation prompt.
     """
     return with_rules(_select_retry_prompt(original, reason, resumable=resumable, manual_extra=manual_extra))
+
+
+def _policy_turn_prompt(
+    original: str,
+    reason: str,
+    *,
+    resumable: bool,
+    manual_extra: str = "",
+    step: Step | None = None,
+    ladder: Ladder | None = None,
+) -> str:
+    """``_retry_prompt`` with the recovery ladder's step-specific wording.
+
+    A compaction step continues its compacted session. A prompt that restarts
+    a conversation inside recovery (a fresh conversation, or a replay before
+    any session was recorded) carries the recovery note and, from the second
+    fresh conversation on, a research-context note. A manual resume of a fresh
+    conversation that never recorded its session replays that same prompt.
+    """
+    if step is Step.COMPACT and resumable:
+        return with_rules(_POLICY_COMPACTED_RESUME_PROMPT)
+    if ladder is None or ladder.conversation == 0 or resumable or reason not in {"policy", "manual"}:
+        return _retry_prompt(original, reason, resumable=resumable, manual_extra=manual_extra)
+    return with_rules(_policy_recovery_prompt(original) + ladder.research_context())
 
 
 def _select_retry_prompt(original: str, reason: str, *, resumable: bool, manual_extra: str = "") -> str:
@@ -786,7 +889,7 @@ class Phase:
 
     def _end_policy_tlc_wait(self, agent: progress.RunningAgent) -> None:
         """A policy retry continues this conversation with its TLC tasks; a final stop ends them."""
-        if agent.policy_attempt >= self._policy_retries:
+        if not agent.policy_retry:
             tlc_tasks.stop_owned_tasks(agent.work_dir, agent.log)
 
     def _policy_tlc_wait_over(self, agent: progress.RunningAgent, *, retry_dropped: bool = False) -> None:
@@ -795,10 +898,81 @@ class Phase:
             tlc_tasks.stop_owned_tasks(agent.work_dir, agent.log)
         else:
             self._end_policy_tlc_wait(agent)
-        if agent.policy_attempt < self._policy_retries:
+        if agent.policy_retry:
             _resource_pause_target(agent.name)
         else:
             _resource_finish_target(agent.name)
+
+    def _ladder_map(self) -> dict[str, Ladder]:
+        """Recovery-ladder position per target. Phase objects are long-lived, so
+        the map lives on the instance and every run() starts a new one."""
+        ladders: dict[str, Ladder] = self.__dict__.setdefault("_policy_ladders", {})
+        return ladders
+
+    def _policy_ladder(self, name: str) -> Ladder:
+        return self._ladder_map().setdefault(name, Ladder())
+
+    def _policy_ladder_enabled(self) -> bool:
+        """Context-control phases keep one conversation: same-session continuation only."""
+        return self.key not in CONTEXT_CONTROL_PHASES
+
+    def _plan_policy_retry(self, agent: progress.RunningAgent, *, refund: bool = False) -> tuple[bool, Step | None]:
+        """Whether a policy-stopped agent retries, and the ladder step it takes.
+
+        ``refund`` replans a compaction that failed before the agent started:
+        the failed step's budget unit is reused by the next step.
+        """
+        spent = agent.policy_attempt - (1 if refund else 0)
+        if not self._policy_ladder_enabled():
+            return spent < self._policy_retries, None
+        runtime = [agent.work_dir / path for path in agent.ignored] + list(_policy_compaction_archives(agent.log))
+        step = _policy_plan(
+            self._policy_ladder(agent.name),
+            spent=spent,
+            budget=self._policy_retries,
+            resume_state=agent.resume_state,
+            adapter_name=agent.adapter_name,
+            codex_profile=self._codex_profile,
+            snapshot=lambda: policy_recovery.workspace_snapshot([agent.work_dir], runtime),
+        )
+        return step is not None, step
+
+    def _retry_failed_compaction(
+        self,
+        agent: progress.RunningAgent,
+        pending: list[_LaunchRequest],
+        kept_tlc_tasks: dict[str, progress.RunningAgent],
+        failures: list[tuple[str, int]],
+    ) -> None:
+        """Move a turn whose compaction failed before its agent started to its next step."""
+        ladder = self._policy_ladder(agent.name)
+        ladder.compaction_failed()
+        retry, step = self._plan_policy_retry(agent, refund=True)
+        if not retry:
+            print(f"[{_ts()}] {agent.name}: session compaction failed; policy recovery ends{_policy_stop_note(ladder)}")
+            tlc_tasks.stop_owned_tasks(agent.work_dir, agent.log)
+            failures.append((agent.name, POLICY_BLOCKED_RC))
+            _resource_finish_target(agent.name)
+            return
+        print(
+            f"[{_ts()}] {agent.name}: session compaction failed; "
+            f"retrying with a revised request ({agent.policy_attempt}/{self._policy_retries})"
+            f"{_policy_retry_note(step, ladder)}"
+        )
+        _resource_pause_target(agent.name)
+        kept_tlc_tasks[agent.name] = agent
+        pending.insert(
+            0,
+            _LaunchRequest(
+                agent.target,
+                rate_limit_attempt=agent.attempt,
+                policy_attempt=agent.policy_attempt,
+                transient_attempt=agent.transient_attempt,
+                invocation_attempt=agent.invocation_attempt + 1,
+                retry_reason="policy",
+                policy_step=step,
+            ),
+        )
 
     def _begin_policy_tlc_wait(self, agent: progress.RunningAgent, waits: dict[str, _PolicyTlcWait]) -> None:
         """Track a policy-stopped turn's running TLC tasks without blocking the scheduler."""
@@ -1062,6 +1236,7 @@ class Phase:
         self._codex_profile = codex_profile
         self._policy_retries = policy_retries
         self._transient_resumes = transient_resumes
+        self._policy_ladders: dict[str, Ladder] = {}
 
         # A direct multi-target phase command has no Pipeline.run_dir, but its
         # agents must still share one TLC budget. Preserve the scope supplied by
@@ -1222,9 +1397,7 @@ class Phase:
                     self._settle_policy_tlc_waits(tlc_waits)
                     while (
                         pending
-                        and len(running)
-                        + sum(wait.agent.policy_attempt < self._policy_retries for wait in tlc_waits.values())
-                        < max_parallel
+                        and len(running) + sum(wait.agent.policy_retry for wait in tlc_waits.values()) < max_parallel
                         and not pause_for_rate_limit
                         and not stop_launching
                     ):
@@ -1269,6 +1442,7 @@ class Phase:
                             transient_attempt=request.transient_attempt,
                             invocation_attempt=request.invocation_attempt,
                             retry_reason=request.retry_reason,
+                            policy_step=request.policy_step,
                         )
                         print()
 
@@ -1289,21 +1463,34 @@ class Phase:
                     for completed_agent, rc in completed:
                         completed_names.add(completed_agent.name)
                         _refresh_target_indexes(ws, [completed_agent.name])
+                        if completed_agent.policy_step == Step.COMPACT.value:
+                            receipt = completed_agent.policy_receipt
+                            if receipt is not None and policy_recovery.compaction_completed(receipt):
+                                _resource_note_policy(completed_agent.work_dir, "compaction")
+                            elif rc == POLICY_BLOCKED_RC:
+                                # The wrapper did not start the agent: no new
+                                # TLC tasks to wait for, and no budget spent.
+                                self._retry_failed_compaction(completed_agent, pending, kept_tlc_tasks, failures)
+                                continue
                         if rc == 0:
                             successful_names.add(completed_agent.name)
                             _resource_finish_target(completed_agent.name)
                             continue
                         if rc == POLICY_BLOCKED_RC:
+                            _resource_note_policy(completed_agent.work_dir, "interruption")
+                            retry, step = self._plan_policy_retry(completed_agent)
+                            completed_agent.policy_retry = retry
                             # Its retry or teardown, and its resource pause or
                             # finish, wait until its TLC wait is over.
                             self._begin_policy_tlc_wait(completed_agent, tlc_waits)
-                            if completed_agent.policy_attempt < self._policy_retries:
+                            if retry:
                                 kept_tlc_tasks[completed_agent.name] = completed_agent
                                 next_policy_attempt = completed_agent.policy_attempt + 1
                                 print(
                                     f"[{_ts()}] {completed_agent.name}: provider policy interrupted the run; "
                                     f"retrying with a revised request "
                                     f"({next_policy_attempt}/{self._policy_retries})"
+                                    f"{_policy_retry_note(step, self._policy_ladder(completed_agent.name))}"
                                 )
                                 pending.insert(
                                     0,
@@ -1314,9 +1501,15 @@ class Phase:
                                         transient_attempt=completed_agent.transient_attempt,
                                         invocation_attempt=completed_agent.invocation_attempt + 1,
                                         retry_reason="policy",
+                                        policy_step=step,
                                     ),
                                 )
                             else:
+                                stop_note = _policy_stop_note(self._policy_ladder(completed_agent.name))
+                                if stop_note:
+                                    print(
+                                        f"[{_ts()}] {completed_agent.name}: provider policy interrupted the run{stop_note}"
+                                    )
                                 failures.append((completed_agent.name, rc))
                             continue
                         transient_limit = _transient_resume_limit(rc, self._transient_resumes)
@@ -1647,6 +1840,7 @@ class Phase:
         transient_attempt: int = 0,
         invocation_attempt: int = 1,
         retry_reason: str = "fresh",
+        policy_step: Step | None = None,
     ) -> progress.RunningAgent | None:
         files = self.agent_files(ws, name)
         for d in files["mkdirs"]:
@@ -1667,6 +1861,9 @@ class Phase:
             files["log"].with_suffix(".raw.json"),
             files["log"].with_suffix(".usage.json"),
         )
+        compaction_receipt: Path | None = None
+        known_ladder = self._ladder_map().get(name)
+        ladder = known_ladder or Ladder()
         resume_logical = ("phase", self.key, name)
         claim = resumelib.ResumeClaim(attempt=invocation_attempt, manual=False, resumable=False)
         if not dry_run and resumelib.enabled():
@@ -1695,6 +1892,16 @@ class Phase:
                 policy_attempt = max(policy_attempt, claim.policy_attempt)
                 transient_attempt = max(transient_attempt, claim.transient_attempt)
             invocation_attempt = claim.attempt
+            if invocation_attempt == 1 and not claim.manual:
+                ladder = Ladder()
+            elif known_ladder is None and (claim.manual or claim.attempt > 1) and self.carry_retry_budgets:
+                # A relaunch in a new process restores the ladder position.
+                ladder = Ladder.from_cursor(claim)
+            self._ladder_map()[name] = ladder
+            if ladder.fresh_pending and resume_state.is_file():
+                ladder.fresh_pending = False
+            if policy_step is not None:
+                ladder.begin(policy_step)
             if resumelib.enabled():
                 resumelib.update_turn(
                     resume_logical,
@@ -1703,23 +1910,32 @@ class Phase:
                     transient_attempt=transient_attempt,
                     invocation_attempt=invocation_attempt,
                     retry_reason="manual" if claim.manual else retry_reason,
+                    **ladder.cursor(),
                 )
             if invocation_attempt == 1:
-                _clear_attempt_archives(attempt_files)
+                _clear_attempt_archives((*attempt_files, *_policy_compaction_archives(files["log"])))
                 _clear_resume_state(resume_state)
                 if not claim.manual:
                     self.prepare_fresh_outputs(ws, name)
             else:
                 archived_attempts = _archive_attempt(attempt_files, invocation_attempt - 1)
+            if policy_step is Step.FRESH:
+                # The fresh conversation keeps the workspace, not the session.
+                _clear_resume_state(resume_state)
+                _resource_note_policy(ws.work_dir(name), "fresh_conversation")
+            elif policy_step is Step.COMPACT:
+                compaction_receipt = _attempt_path(policy_recovery.compaction_receipt(files["log"]), invocation_attempt)
         resumable = resume_state.is_file()
         prompt_reason = (
             "manual" if claim.manual else ("policy" if policy_attempt > 0 and not resumable else retry_reason)
         )
-        prompt = _retry_prompt(
+        prompt = _policy_turn_prompt(
             prompt,
             prompt_reason,
             resumable=resumable,
             manual_extra=self._manual_prompt_extra(ws, name) if claim.manual else "",
+            step=policy_step,
+            ladder=ladder,
         )
         prompt = materialize_skill_refs(prompt, adapter)
         files["prompt"].write_text(prompt)
@@ -1782,6 +1998,10 @@ class Phase:
             with contextlib.suppress(ValueError):
                 ignored.add(path.relative_to(work_dir))
         snapshot = progress.workspace_snapshot(work_dir, ignored)
+        if policy_step is Step.FRESH:
+            ladder.baseline = policy_recovery.workspace_snapshot(
+                [work_dir], [*runtime_files, *_policy_compaction_archives(files["log"])]
+            )
         prelaunch_log_stamp = progress.file_stamp(files["log"])
         activity_log = activity_sidecar
         prelaunch_activity_stamp = progress.file_stamp(activity_log)
@@ -1808,6 +2028,16 @@ class Phase:
             ]
             if self.key in CONTEXT_CONTROL_PHASES:
                 command = [sys.executable, str(SCRIPT_DIR / "context_runner.py"), *command]
+            if compaction_receipt is not None:
+                command = policy_recovery.compact_command(
+                    command,
+                    adapter_name=adapter.stem,
+                    resume_state=resume_state,
+                    receipt=compaction_receipt,
+                    claude_alias=claude_alias,
+                    usage=usage_path,
+                    root=SPECULAR_ROOT,
+                )
             tlc_tasks.prepare_environment(env, files["log"], SPECULAR_ROOT)
             proc = subprocess.Popen(
                 command,
@@ -1833,6 +2063,8 @@ class Phase:
                 transient_attempt=transient_attempt,
                 invocation_attempt=invocation_attempt,
                 resume_state=resume_state,
+                policy_step=policy_step.value if policy_step is not None else "",
+                policy_receipt=compaction_receipt,
             )
             if owner is not None:
                 owner.append(launched)
@@ -2051,6 +2283,9 @@ def run_agent_blocking(
             finding_id=resume_finding_id,
         )
     with state._lock:
+        if claim.attempt > 1 and state.invocation_attempt == 0:
+            # First sight of this turn in this process: restore its ladder position.
+            state.ladder = Ladder.from_cursor(claim)
         if claim.attempt > 1:
             state.policy_attempt = max(state.policy_attempt, claim.policy_attempt)
             state.transient_attempt = max(state.transient_attempt, claim.transient_attempt)
@@ -2069,12 +2304,13 @@ def run_agent_blocking(
             state.resume_state = resume_state
             state.retry_reason = "manual"
         if state.resume_state is None:
-            _clear_attempt_archives(attempt_files)
+            _clear_attempt_archives((*attempt_files, *_policy_compaction_archives(log_file)))
             _clear_resume_state(resume_state)
             state.resume_state = resume_state
         elif state.resume_state != resume_state:
             raise ValueError("policy_state belongs to a different logical turn")
-        if resume_from is not None and not resume_state.is_file():
+        # A fresh recovery conversation deliberately leaves the seeded session.
+        if resume_from is not None and not resume_state.is_file() and state.ladder.conversation == 0:
             _seed_resume_state(resume_from, resume_state)
 
         def persist_cursor() -> None:
@@ -2086,26 +2322,52 @@ def run_agent_blocking(
                     transient_attempt=state.transient_attempt,
                     invocation_attempt=state.invocation_attempt,
                     retry_reason=state.retry_reason,
+                    **state.ladder.cursor(),
                 )
+
+        # Confirmation agents start in a hidden per-turn cwd inside their finding
+        # directory, so that cwd is observed as its own root.
+        progress_roots = [gate_dir, *([run_cwd] if run_cwd is not None and run_cwd != gate_dir else [])]
+        runtime_files = [
+            *_policy_runtime_files(log_file, prompt_file, _system_prompt_path(prompt_file)),
+        ]
+
+        def snapshot() -> policy_recovery.Snapshot:
+            return policy_recovery.workspace_snapshot(progress_roots, runtime_files)
 
         keep_tlc_tasks = False
         try:
             while True:
                 policy_attempt = state.policy_attempt
+                step, state.policy_step = state.policy_step, None
+                if state.ladder.fresh_pending and resume_state.is_file():
+                    state.ladder.fresh_pending = False
+                if step is not None:
+                    state.ladder.begin(step)
                 state.invocation_attempt += 1
                 archived_attempts: dict[Path, Path] = {}
                 if state.invocation_attempt > 1:
                     archived_attempts = _archive_attempt(attempt_files, state.invocation_attempt - 1)
                 persist_cursor()
+                receipt: Path | None = None
+                if step is Step.FRESH:
+                    # The fresh conversation keeps the workspace, not the session.
+                    _clear_resume_state(resume_state)
+                    _resource_note_policy(work_dir, "fresh_conversation")
+                    state.ladder.baseline = snapshot()
+                elif step is Step.COMPACT:
+                    receipt = _attempt_path(policy_recovery.compaction_receipt(log_file), state.invocation_attempt)
                 # A turn seeded from another session may fail before the provider
                 # records its request, so every retry replays that request.
                 resumable = resume_state.is_file() and resume_from is None
                 prompt_reason = "policy" if policy_attempt > 0 and not resumable else state.retry_reason
-                current_prompt = _retry_prompt(
+                current_prompt = _policy_turn_prompt(
                     prompt,
                     prompt_reason,
                     resumable=resumable,
                     manual_extra=manual_prompt_extra if state.retry_reason == "manual" else "",
+                    step=step,
+                    ladder=state.ladder,
                 )
                 if resume_from is not None and state.retry_reason == "manual":
                     current_prompt += manual_prompt_extra  # like every other manual continuation
@@ -2123,19 +2385,54 @@ def run_agent_blocking(
                     attempt=state.invocation_attempt,
                     archived_usage_path=archived_attempts.get(usage_path),
                 )
+                run_cmd = cmd
+                if receipt is not None:
+                    run_cmd = policy_recovery.compact_command(
+                        cmd,
+                        adapter_name=adapter.stem,
+                        resume_state=resume_state,
+                        receipt=receipt,
+                        claude_alias=claude_alias,
+                        usage=usage_path,
+                        root=SPECULAR_ROOT,
+                    )
                 keep_tlc_tasks = False
+                compaction_failed = False
+                next_step: Step | None = None
+                retry = False
                 try:
                     tlc_tasks.prepare_environment(env, log_file, SPECULAR_ROOT)
                     rc = subprocess.run(
-                        cmd,
+                        run_cmd,
                         env=env,
                         cwd=run_cwd,
                         pass_fds=resumelib.inherited_run_lock_fds(),
                     ).returncode
+                    if receipt is not None:
+                        if policy_recovery.compaction_completed(receipt):
+                            _resource_note_policy(work_dir, "compaction")
+                        else:
+                            # The wrapper did not start the agent: no new TLC
+                            # tasks to wait for, and the step's unit is reused.
+                            compaction_failed = rc == POLICY_BLOCKED_RC
                     if rc == POLICY_BLOCKED_RC:
-                        _wait_policy_tlc(tlc_wait_name, work_dir, log_file)
-                    # The policy retry below continues this conversation; keep its TLC tasks.
-                    keep_tlc_tasks = rc == POLICY_BLOCKED_RC and policy_attempt < policy_retries
+                        if compaction_failed:
+                            state.ladder.compaction_failed()
+                        else:
+                            _resource_note_policy(work_dir, "interruption")
+                            _wait_policy_tlc(tlc_wait_name, work_dir, log_file)
+                        next_step = _policy_plan(
+                            state.ladder,
+                            spent=policy_attempt - (1 if compaction_failed else 0),
+                            budget=policy_retries,
+                            resume_state=resume_state,
+                            adapter_name=adapter.stem,
+                            codex_profile=codex_profile,
+                            snapshot=snapshot,
+                        )
+                        retry = next_step is not None
+                    # The policy retry below continues this turn; keep its TLC tasks.
+                    keep_tlc_tasks = retry
                 finally:
                     if not keep_tlc_tasks:
                         tlc_tasks.stop_owned_tasks(work_dir, log_file)
@@ -2163,15 +2460,23 @@ def run_agent_blocking(
                     )
                     time.sleep(delay)
                     continue
-                if rc == POLICY_BLOCKED_RC and policy_attempt < policy_retries:
-                    state.policy_attempt = policy_attempt + 1
+                if rc == POLICY_BLOCKED_RC and retry:
+                    state.policy_attempt = policy_attempt if compaction_failed else policy_attempt + 1
                     state.retry_reason = "policy"
+                    state.policy_step = next_step
                     persist_cursor()
+                    cause = (
+                        "Session compaction failed"
+                        if compaction_failed
+                        else "Provider policy interrupted the agent turn"
+                    )
                     print(
-                        f"[{_ts()}] Provider policy interrupted the agent turn; retrying with a revised request "
-                        f"({state.policy_attempt}/{policy_retries})"
+                        f"[{_ts()}] {cause}; retrying with a revised request "
+                        f"({state.policy_attempt}/{policy_retries}){_policy_retry_note(next_step, state.ladder)}"
                     )
                     continue
+                if rc == POLICY_BLOCKED_RC and state.ladder.stalled_out():
+                    print(f"[{_ts()}] Provider policy interrupted the agent turn{_policy_stop_note(state.ladder)}")
                 if rc == quota.RATE_LIMIT_RC:
                     state.retry_reason = "rate_limit"
                     persist_cursor()
@@ -2208,7 +2513,7 @@ Options:
   --check             Only verify repos exist
   --max-parallel=N    Max concurrent agents (default: 1)
   --max-turns=N       Max agent turns (default: 0 = unlimited)
-  --policy-retries=N  Policy-block continuation retries (default: 20; 0 disables)
+  --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
@@ -2331,7 +2636,7 @@ Options:
   --check             Only verify prerequisites exist
   --max-parallel=N    Max concurrent agents (default: 1)
   --max-turns=N       Max agent turns (default: 0 = unlimited)
-  --policy-retries=N  Policy-block continuation retries (default: 20; 0 disables)
+  --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
@@ -2488,7 +2793,7 @@ Options:
   --check             Only verify prerequisites exist
   --max-parallel=N    Max concurrent agents (default: 1)
   --max-turns=N       Max agent turns (default: 0 = unlimited)
-  --policy-retries=N  Policy-block continuation retries (default: 20; 0 disables)
+  --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
@@ -2642,7 +2947,7 @@ Options:
   --check             Only verify prerequisites exist
   --max-parallel=N    Max concurrent agents (default: 1)
   --max-turns=N       Max agent turns (default: 0 = unlimited)
-  --policy-retries=N  Policy-block continuation retries (default: 20; 0 disables)
+  --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
@@ -2899,7 +3204,7 @@ Options:
   --repair            Repair mode: process OPEN repair requests (confirmation back-edge)
   --max-parallel=N    Max concurrent agents (default: 1)
   --max-turns=N       Max agent turns (default: 0 = unlimited)
-  --policy-retries=N  Policy-block continuation retries (default: 20; 0 disables)
+  --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
@@ -3065,7 +3370,7 @@ Options:
   --max-parallel=N    Hard limit for concurrent findings in parallel mode, or concurrent target agents in
                       --legacy-confirm (defaults: 4 in parallel mode, 1 otherwise)
   --max-turns=N       Max agent turns (default: 0 = unlimited)
-  --policy-retries=N  Policy-block continuation retries (default: 20; 0 disables)
+  --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
@@ -3487,6 +3792,7 @@ class ReviewPhase(Phase):
     prompt it assembles."""
 
     key = "review"
+    _review_retry: _ReviewRetry | None = None
     usage = r"""
 Run a review agent on phase outputs.
 Used by specular run between phases. Can also be used standalone.
@@ -3500,7 +3806,7 @@ Options (after <phase>):
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
-  --policy-retries=N  Policy-block continuation retries (default: 20; 0 disables)
+  --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
 
 Phases:
@@ -3568,6 +3874,7 @@ Output:
         self._codex_profile = codex_profile
         self._policy_retries = policy_retries
         self._transient_resumes = transient_resumes
+        self._policy_ladders: dict[str, Ladder] = {}
 
         if not phase or not targets:
             print(f"Usage: {SCRIPT_DIR}/phaselib.py review <analysis|specgen|validation> name [name ...]")
@@ -3655,6 +3962,7 @@ Output:
                             transient_attempt=request.transient_attempt,
                             invocation_attempt=request.invocation_attempt,
                             retry_reason=request.retry_reason,
+                            policy_step=request.policy_step,
                         )
                     finally:
                         _refresh_target_indexes(ws, [name])
@@ -3675,22 +3983,33 @@ Output:
                             retry_reason="rate_limit",
                         )
                         continue
-                    if rc == POLICY_BLOCKED_RC and request.policy_attempt < self._policy_retries:
+                    plan = self._review_retry
+                    if rc == POLICY_BLOCKED_RC and plan is not None and plan.retry:
                         _resource_pause_target(name)
-                        next_policy_attempt = request.policy_attempt + 1
+                        cause = (
+                            "session compaction failed"
+                            if plan.compaction_failed
+                            else "provider policy interrupted the review"
+                        )
                         print(
-                            f"[{_ts()}] {name}: provider policy interrupted the review; "
-                            f"retrying with a revised request ({next_policy_attempt}/{self._policy_retries})"
+                            f"[{_ts()}] {name}: {cause}; retrying with a revised request "
+                            f"({plan.policy_attempt}/{self._policy_retries})"
+                            f"{_policy_retry_note(plan.step, self._policy_ladder(name))}"
                         )
                         request = _LaunchRequest(
                             name,
                             rate_limit_attempt=request.rate_limit_attempt,
-                            policy_attempt=next_policy_attempt,
+                            policy_attempt=plan.policy_attempt,
                             transient_attempt=request.transient_attempt,
                             invocation_attempt=request.invocation_attempt + 1,
                             retry_reason="policy",
+                            policy_step=plan.step,
                         )
                         continue
+                    if rc == POLICY_BLOCKED_RC:
+                        stop_note = _policy_stop_note(self._policy_ladder(name))
+                        if stop_note:
+                            print(f"[{_ts()}] {name}: provider policy interrupted the review{stop_note}")
                     transient_limit = _transient_resume_limit(rc, self._transient_resumes)
                     if transient_limit is not None and request.transient_attempt < transient_limit:
                         _resource_pause_target(name)
@@ -3758,7 +4077,10 @@ Output:
         transient_attempt: int = 0,
         invocation_attempt: int = 1,
         retry_reason: str = "fresh",
+        policy_step: Step | None = None,
     ) -> int:
+        """Run one review invocation; on a policy stop, record its retry in ``_review_retry``."""
+        self._review_retry = None
         wd = ws.work_dir(name)
         # specgen/validation logs go under spec/ to match pipeline summary expectations
         log_dir = wd / "spec" if phase in ("specgen", "validation") else wd
@@ -3814,7 +4136,22 @@ Output:
             policy_attempt = claim.policy_attempt
             transient_attempt = claim.transient_attempt
             retry_reason = "manual"
+        # Without resume records every claim reports attempt 1; the caller's
+        # request count still tells a retry from a new turn.
+        new_turn = claim.attempt == 1 and invocation_attempt <= 1 and not claim.manual
         invocation_attempt = claim.attempt
+        known_ladder = self._ladder_map().get(name)
+        if new_turn:
+            ladder = Ladder()
+        elif known_ladder is None:
+            ladder = Ladder.from_cursor(claim) if claim.manual or claim.attempt > 1 else Ladder()
+        else:
+            ladder = known_ladder
+        self._ladder_map()[name] = ladder
+        if ladder.fresh_pending and resume_state.is_file():
+            ladder.fresh_pending = False
+        if policy_step is not None:
+            ladder.begin(policy_step)
         resumelib.update_turn(
             resume_logical,
             rate_limit_attempt=rate_limit_attempt,
@@ -3822,22 +4159,31 @@ Output:
             transient_attempt=transient_attempt,
             invocation_attempt=invocation_attempt,
             retry_reason=retry_reason,
+            **ladder.cursor(),
         )
         archived_attempts: dict[Path, Path] = {}
+        compaction_receipt: Path | None = None
         if invocation_attempt == 1:
-            _clear_attempt_archives(attempt_files)
+            _clear_attempt_archives((*attempt_files, *_policy_compaction_archives(log_file)))
             _clear_resume_state(resume_state)
         else:
             archived_attempts = _archive_attempt(attempt_files, invocation_attempt - 1)
+        if policy_step is Step.FRESH:
+            _clear_resume_state(resume_state)
+            _resource_note_policy(wd, "fresh_conversation")
+        elif policy_step is Step.COMPACT:
+            compaction_receipt = _attempt_path(policy_recovery.compaction_receipt(log_file), invocation_attempt)
         resumable = resume_state.is_file()
         prompt_reason = (
             "manual" if claim.manual else ("policy" if policy_attempt > 0 and not resumable else retry_reason)
         )
-        prompt = _retry_prompt(
+        prompt = _policy_turn_prompt(
             prompt,
             prompt_reason,
             resumable=resumable,
             manual_extra=self._manual_prompt_extra(ws, name) if claim.manual else "",
+            step=policy_step,
+            ladder=ladder,
         )
         prompt_file.write_text(prompt)
         system_prompt_args = _system_prompt_argv(prompt_file)
@@ -3872,6 +4218,9 @@ Output:
             with contextlib.suppress(ValueError):
                 ignored.add(path.relative_to(wd))
         snapshot = progress.workspace_snapshot(wd, ignored)
+        runtime_files = [wd / path for path in ignored] + list(_policy_compaction_archives(log_file))
+        if policy_step is Step.FRESH:
+            ladder.baseline = policy_recovery.workspace_snapshot([wd], runtime_files)
         prelaunch_log_stamp = progress.file_stamp(log_file)
         prelaunch_activity_stamp = progress.file_stamp(activity_log)
         proc: subprocess.Popen[bytes] | None = None
@@ -3885,20 +4234,31 @@ Output:
                 archived_usage_path=archived_attempts.get(usage_path),
             )
             tlc_tasks.prepare_environment(env, log_file, SPECULAR_ROOT)
+            command = [
+                str(adapter),
+                # bash: prompt=$(generate_..._prompt) — command substitution
+                # strips trailing newlines before the adapter sees the prompt.
+                f"--prompt={prompt.rstrip(chr(10))}",
+                "--max-turns=30",
+                f"--claude-alias={claude_alias}",
+                *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile),
+                f"--log={log_file}",
+                f"--resume-state={resume_state}",
+                *system_prompt_args,
+                "--background",
+            ]
+            if compaction_receipt is not None:
+                command = policy_recovery.compact_command(
+                    command,
+                    adapter_name=adapter.stem,
+                    resume_state=resume_state,
+                    receipt=compaction_receipt,
+                    claude_alias=claude_alias,
+                    usage=usage_path,
+                    root=SPECULAR_ROOT,
+                )
             proc = subprocess.Popen(
-                [
-                    str(adapter),
-                    # bash: prompt=$(generate_..._prompt) — command substitution
-                    # strips trailing newlines before the adapter sees the prompt.
-                    f"--prompt={prompt.rstrip(chr(10))}",
-                    "--max-turns=30",
-                    f"--claude-alias={claude_alias}",
-                    *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile),
-                    f"--log={log_file}",
-                    f"--resume-state={resume_state}",
-                    *system_prompt_args,
-                    "--background",
-                ],
+                command,
                 env=env,
                 cwd=launch_cwd,
                 start_new_session=True,
@@ -3929,10 +4289,37 @@ Output:
                 _, completed = self._reap_agents([running], show_progress)
                 if completed:
                     rc = completed[0][1]
+                    compaction_failed = False
+                    if compaction_receipt is not None:
+                        if policy_recovery.compaction_completed(compaction_receipt):
+                            _resource_note_policy(wd, "compaction")
+                        else:
+                            compaction_failed = rc == POLICY_BLOCKED_RC
                     if rc == POLICY_BLOCKED_RC:
                         # Reaped: an interrupt during the wait must not signal its reused PID.
                         proc = None
-                        _wait_policy_tlc(name, wd, log_file)
+                        if compaction_failed:
+                            ladder.compaction_failed()
+                        else:
+                            _resource_note_policy(wd, "interruption")
+                        step = _policy_plan(
+                            ladder,
+                            spent=policy_attempt - (1 if compaction_failed else 0),
+                            budget=self._policy_retries,
+                            resume_state=resume_state,
+                            adapter_name=adapter.stem,
+                            codex_profile=self._codex_profile,
+                            snapshot=lambda: policy_recovery.workspace_snapshot([wd], runtime_files),
+                        )
+                        running.policy_retry = step is not None
+                        self._review_retry = _ReviewRetry(
+                            retry=step is not None,
+                            step=step,
+                            policy_attempt=policy_attempt if compaction_failed else policy_attempt + 1,
+                            compaction_failed=compaction_failed,
+                        )
+                        if not compaction_failed:
+                            _wait_policy_tlc(name, wd, log_file)
                         self._end_policy_tlc_wait(running)
                     return rc
                 time.sleep(self.progress_config.poll_seconds)

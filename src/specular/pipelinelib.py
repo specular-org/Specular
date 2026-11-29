@@ -173,7 +173,7 @@ Options:
   --max-parallel=N       Hard limit for concurrent agents. When omitted, ordinary phases run 1 target
                          agent at a time and per-finding bug confirmation runs up to 4 at a time
   --max-turns=N          Max agent turns (default: 0 = unlimited)
-  --policy-retries=N     Policy-block continuation retries after the initial attempt (default: 20; 0 disables)
+  --policy-retries=N     Policy-block recovery retries after the initial attempt (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes after the initial attempt (default: 20; 0 disables)
   --agent=NAME           Agent adapter to use (default: claude-code; e.g., claude-code, codex, copilot-cli, opencode, pi, agy)
   --agent-config=PATH    JSON file selecting an agent/model profile per phase

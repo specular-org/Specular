@@ -452,7 +452,7 @@ Options:
   --check             Only verify repos exist
   --max-parallel=N    Max concurrent agents (default: 1)
   --max-turns=N       Max agent turns (default: 0 = unlimited)
-  --policy-retries=N  Policy-block continuation retries (default: 20; 0 disables)
+  --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)

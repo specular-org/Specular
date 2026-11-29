@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Policy recovery now escalates from continuing the same session to compacting it and then to fresh conversations, stops early when fresh conversations make no progress, and defaults to 40 retries.
+
 ## [1.5.0] - 2026-11-19
 
 ### Added

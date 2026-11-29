@@ -480,7 +480,7 @@ class IncrementalCLI(unittest.TestCase):
         run = self.latest()
         meta = json.loads((run / "run.json").read_text())
         for config in (meta, meta["resume_configuration"]):
-            self.assertEqual(config["policy_retries"], 20)
+            self.assertEqual(config["policy_retries"], 40)
             self.assertEqual(config["transient_resumes"], 20)
         work = run / "footest/.specular-output"
         self.assertEqual(len(list((work / ".context-control").glob("invocation-*"))), 3)

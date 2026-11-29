@@ -48,6 +48,11 @@ class RunningAgent:
     transient_attempt: int = 0
     invocation_attempt: int = 1
     resume_state: Path | None = None
+    # Policy-recovery step this invocation took ("" outside recovery), its
+    # compaction receipt, and whether a policy stop is followed by a retry.
+    policy_step: str = ""
+    policy_receipt: Path | None = None
+    policy_retry: bool = False
 
 
 def enabled() -> bool:

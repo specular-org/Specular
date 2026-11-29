@@ -760,7 +760,7 @@ class TestConfirmConfigCompatibility(ConfirmCase):
         self.assertEqual(cfg.prompt_extra, "EXTRA")
         self.assertIsNone(cfg.model)
         self.assertIsNone(cfg.effort)
-        self.assertEqual(cfg.policy_retries, 20)
+        self.assertEqual(cfg.policy_retries, 40)
 
     def test_turn_threads_explicit_empty_tuning(self) -> None:
         ws = Workspace(["T"])
