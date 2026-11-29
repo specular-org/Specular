@@ -200,6 +200,10 @@ class RunDetails:
         )
 
 
+# Provider-policy recovery events counted per target (specular.policy_recovery).
+POLICY_EVENTS = ("interruption", "compaction", "fresh_conversation")
+
+
 @dataclass
 class TargetState:
     target: str
@@ -218,8 +222,16 @@ class TargetState:
     run_details: RunDetails = field(default_factory=RunDetails)
     validation_limits: tuple[str, ...] = ()
     findings_summary_enabled: bool = True
+    policy_recovery: dict[str, int] = field(default_factory=dict)
 
     def to_object(self) -> dict[str, object]:
+        document = self._base_object()
+        if any(self.policy_recovery.values()):
+            # Absent until recovery happens, so existing state files keep their shape.
+            document["policy_recovery"] = dict(self.policy_recovery)
+        return document
+
+    def _base_object(self) -> dict[str, object]:
         return {
             "version": 1,
             "target": self.target,
@@ -267,6 +279,7 @@ class TargetState:
             run_details=RunDetails.from_object(data.get("run_details")),
             validation_limits=_string_tuple(data.get("validation_limits")),
             findings_summary_enabled=data.get("findings_summary_enabled") is not False,
+            policy_recovery=_policy_counts(data.get("policy_recovery")) or {},
         )
 
 
@@ -297,6 +310,7 @@ class ResourceInvocationRecorder:
         self._continued_usage: dict[str, set[str]] = {}
         self._usage_failed: set[str] = set()
         self._finished: set[str] = set()
+        self._policy: dict[str, dict[str, int]] = {}
 
     @classmethod
     def from_environment(cls) -> ResourceInvocationRecorder | None:
@@ -398,6 +412,18 @@ class ResourceInvocationRecorder:
                 return
             raise ValueError(f"resource target is not active: {absolute_work_dir}")
 
+    def note_policy(self, work_dir: Path, event: str) -> None:
+        """Count one provider-policy recovery event for the target owning ``work_dir``."""
+        if event not in POLICY_EVENTS:
+            raise ValueError(f"unknown policy recovery event: {event}")
+        absolute_work_dir = Path(os.path.abspath(work_dir))
+        with self._lock:
+            for name, expected_work_dir in self._work_dirs.items():
+                if expected_work_dir == absolute_work_dir and name not in self._finished:
+                    counts = self._policy.setdefault(name, {})
+                    counts[event] = counts.get(event, 0) + 1
+                    return
+
     def pause_target(self, name: str) -> None:
         """Stop the current timing segment while a target waits to retry."""
         with self._lock:
@@ -428,6 +454,8 @@ class ResourceInvocationRecorder:
             }
             if self._continued_usage[name]:
                 document["continued_usage"] = sorted(self._continued_usage[name])
+            if any(self._policy.get(name, {}).values()):
+                document["policy_recovery"] = dict(self._policy[name])
             self._publish(name, document)
             self._finished.add(name)
 
@@ -730,6 +758,8 @@ class ResourceSummaryTracker:
             phase_state.usage_incomplete = True
         for relative, snapshot in usage:
             self._accumulate_record(state, phase, relative, snapshot)
+        for event, count in (_policy_counts(record.get("policy_recovery", {})) or {}).items():
+            state.policy_recovery[event] = state.policy_recovery.get(event, 0) + count
         if not usage and record.get("usage_complete") is True and retry_complete:
             phase_state.tokens_observed = True
             phase_state.cost_observed = True
@@ -970,8 +1000,15 @@ def render_summary(
             f"- Configured TLC limits: {_markdown_text(state.tlc_memory_limit)} memory; "
             f"{_markdown_text(state.tlc_worker_limit)} workers"
         ),
-        "",
     ]
+    if any(state.policy_recovery.values()):
+        counts = state.policy_recovery
+        lines.append(
+            f"- Provider policy recovery: {counts.get('interruption', 0)} interruption(s); "
+            f"{counts.get('compaction', 0)} compaction(s); "
+            f"{counts.get('fresh_conversation', 0)} fresh conversation(s)"
+        )
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -1356,9 +1393,24 @@ def _resource_record(value: object, target: str, invocation_id: str) -> dict[str
         or not isinstance(record.get("usage_complete"), bool)
         or _record_usage(phase, record) is None
         or _record_continued_usage(phase, record) is None
+        or ("policy_recovery" in record and _policy_counts(record["policy_recovery"]) is None)
     ):
         return None
     return record
+
+
+def _policy_counts(value: object) -> dict[str, int] | None:
+    """Validated provider-policy recovery counters, or None when malformed."""
+    data = _string_mapping(value)
+    if data is None or set(data) - set(POLICY_EVENTS):
+        return None
+    counts: dict[str, int] = {}
+    for event, raw in data.items():
+        count = _nonnegative_int(raw)
+        if count is None:
+            return None
+        counts[event] = count
+    return counts
 
 
 def _record_usage(phase: str, record: dict[str, object]) -> list[tuple[str, UsageRecord]] | None:

@@ -134,6 +134,71 @@ class ResourceSummaryCase(unittest.TestCase):
         return (work_dir / SUMMARY_FILENAME).read_text()
 
 
+class TestPolicyRecoverySummary(ResourceSummaryCase):
+    def test_policy_recovery_events_accumulate_into_the_summary(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        for invocation_id, events in (
+            ("4" * 32, ["interruption"] * 9 + ["compaction"] * 2 + ["fresh_conversation"]),
+            ("5" * 32, ["interruption", "fresh_conversation"]),
+        ):
+            recorder = self.recorder("phase3", invocation_id)
+            recorder.start_target("demo", self.work_dir)
+            for event in events:
+                recorder.note_policy(self.work_dir, event)
+            recorder.finish_target("demo")
+            tracker.capture_invocation("phase3", ["demo"], invocation_id)
+
+        state = self.state(self.work_dir)
+        self.assertEqual(state["policy_recovery"], {"interruption": 10, "compaction": 2, "fresh_conversation": 2})
+        self.assertIn(
+            "- Provider policy recovery: 10 interruption(s); 2 compaction(s); 2 fresh conversation(s)",
+            self.summary(self.work_dir),
+        )
+
+    def test_runs_without_policy_recovery_keep_their_record_and_summary_shape(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        invocation_id = "6" * 32
+        recorder = self.recorder("phase3", invocation_id)
+        recorder.start_target("demo", self.work_dir)
+        recorder.finish_target("demo")
+        tracker.capture_invocation("phase3", ["demo"], invocation_id)
+
+        record = json.loads(self.record_path(self.work_dir, invocation_id).read_text())
+        self.assertNotIn("policy_recovery", record)
+        self.assertNotIn("policy_recovery", self.state(self.work_dir))
+        self.assertNotIn("Provider policy recovery", self.summary(self.work_dir))
+
+    def test_policy_events_for_unknown_or_finished_targets_are_ignored(self) -> None:
+        recorder = self.recorder("phase3", "7" * 32)
+        recorder.note_policy(self.work_dir, "interruption")
+        recorder.start_target("demo", self.work_dir)
+        recorder.finish_target("demo")
+        recorder.note_policy(self.work_dir, "interruption")
+
+        record = json.loads(self.record_path(self.work_dir, "7" * 32).read_text())
+        self.assertNotIn("policy_recovery", record)
+        with self.assertRaisesRegex(ValueError, "unknown policy recovery event"):
+            recorder.note_policy(self.work_dir, "bogus")
+
+    def test_malformed_policy_counts_invalidate_the_record(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        invocation_id = "8" * 32
+        recorder = self.recorder("phase3", invocation_id)
+        recorder.start_target("demo", self.work_dir)
+        recorder.finish_target("demo")
+        path = self.record_path(self.work_dir, invocation_id)
+        record = json.loads(path.read_text())
+        record["policy_recovery"] = {"interruption": -1}
+        path.write_text(json.dumps(record))
+
+        tracker.capture_invocation("phase3", ["demo"], invocation_id)
+
+        self.assertTrue(self.phase_state(self.state(self.work_dir), "phase3")["usage_incomplete"])
+
+
 class TestTargetLocalAccounting(ResourceSummaryCase):
     def test_serial_targets_receive_only_their_own_runtime(self) -> None:
         first_dir = self.target_dir("first")
