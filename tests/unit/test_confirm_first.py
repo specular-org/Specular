@@ -364,7 +364,8 @@ class TestAfterScenarios(Case):
         agent = self.agent({"MC-1": ["CR-1"], "MC-2": [], "MC-3": []})
         with mock.patch.object(C, "run_agent_blocking", agent):
             quiet(C.run_parallel_confirmation, self.cfg(after_scenarios=True))
-        findings = [self.mc("MC-1"), self.mc("MC-2")]
+        # MC-1 repeats a confirmed Scenario defect, MC-2 already has a verdict, MC-4 is new.
+        findings = [self.mc("MC-1"), self.mc("MC-2"), self.mc("MC-4")]
         findings_json = json.dumps({"findings": findings})
         (self.work / "spec" / "findings.json").write_text(findings_json)
         (self.work / "spec" / ".repair-phase3-commit.json").write_text(
@@ -374,7 +375,7 @@ class TestAfterScenarios(Case):
                     "repair_round": 1,
                     "commit_token": TOKEN,
                     "request_ids": [],
-                    "violation_ids": ["MC-1", "MC-2"],
+                    "violation_ids": ["MC-1", "MC-2", "MC-4"],
                     "findings_json": findings_json,
                 }
             )
@@ -384,9 +385,11 @@ class TestAfterScenarios(Case):
         with mock.patch.object(C, "run_agent_blocking", self.agent({})):
             rc, _ = quiet(C.run_parallel_confirmation, cfg)
         self.assertEqual(rc, 0)
-        self.assertEqual(self.confirmed, ["MC-2"])
+        self.assertEqual(self.confirmed, ["MC-4"])
         report = self.report()
         self.assertNotIn("| MC-1 |", report)
+        self.assertIn("| MC-2 | NEEDS MORE INFO |", report)
+        self.assertIn("| MC-4 | NEEDS MORE INFO |", report)
         self.assertIn("| CR-1 | REPRODUCED |", report)
         self.assertIn("Same defect; this earlier verdict is reused.", report)
         candidates = json.loads((self.work / "spec" / "candidates.json").read_text())

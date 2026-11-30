@@ -63,6 +63,15 @@ Phase 4 step 0 writes `spec/candidates.json` in this format with `generated_by: 
   mapping yet, but prefer at least one anchor.
 - **summary** — self-contained enough that a fresh agent with no other context
   can start investigating; do not assume the reader has `bug-report.md` open.
+- **affected_by_repair** — optional, repair mode only: the ids of the repair
+  requests processed in this pass whose repair changed this finding, for
+  example `"affected_by_repair": ["RR-003"]`. A repair changes a finding when
+  its counterexample no longer takes the same steps or the property it violates
+  was revised, so that its earlier confirmation may no longer describe the
+  current violation. After a repair pass, a marked finding is confirmed again
+  and every other finding keeps the verdict it already has. Do not mark the
+  finding a request was filed for; it is confirmed again whenever it still
+  violates. Marking a `REPRODUCED` finding has no effect.
 
 ## Consistency with bug-report.md
 

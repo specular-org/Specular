@@ -105,9 +105,13 @@ Small. Terminal states: `CONSUMED` (Phase 3 completed the scoped repair) and `DE
 
 After a request becomes `CONSUMED`, the orchestrator reads the current
 `spec/findings.json`. An empty list makes the original finding `FALSE POSITIVE`
-without a Phase-4 finding agent; otherwise Phase 4 handles only those current
-violations, continuing their existing evidence and repro artifacts. Only a new
-`PENDING REPAIR` starts another round. The request itself remains `CONSUMED`.
+without a Phase-4 finding agent. Otherwise Phase 4 confirms only the current
+violations the repair can have changed, continuing their existing evidence and
+repro artifacts: a repaired finding that still violates, a new violation, and a
+finding Phase 3 marked `affected_by_repair`. Every other current violation keeps
+its verdict, and a `REPRODUCED` verdict is always kept, because a reproduction
+in the real system does not depend on the model. Only a new `PENDING REPAIR`
+starts another round. The request itself remains `CONSUMED`.
 
 `IN_REPAIR` doubles as a crash marker: if the orchestrator finds a request still `IN_REPAIR` at the top of a loop iteration (its repair phase died mid-turn), it resets it to `OPEN`.
 
@@ -141,6 +145,7 @@ Phase 3 in repair mode (`--repair`) processes each request with status `OPEN`:
 4. Re-validate (follow the validation-workflow skill):
    - Run **full trace validation on all traces** — the soundness gate. If the repair excludes a real trace, it is wrong; undo it and reconsider.
    - Re-run model checking on the request's `scope.hunt_cfgs`, and update `bug-report.md` plus `findings.json`.
+   - In `findings.json`, keep the `id` of every finding that still violates and give a new violation an id this run has not used: verdicts are kept by id. Set `affected_by_repair` on every other finding this repair changed (see `validation-workflow/references/findings-json-format.md`). The verdict of an unmarked finding is kept, not confirmed again.
 5. Update the same RR/evidence in place: preserve correct evidence, selectively correct evidence shown to be wrong, and add concise repair/validation/model-checking analysis. For each current violation, cite the saved counterexample or TLC-output path instead of pasting its raw trace. Then set `status: CONSUMED` and append a concise `History` entry describing what changed and the re-run result.
 
 Process **only** active `OPEN` requests here; never touch `CONSUMED` or `DEFERRED`. The request's cited evidence, cross-checked against the relevant source, tests, documentation, and declared failure model, is the ground truth: do not revise the model or invariant merely to make a trace pass, remove the original counterexample, or obtain a green TLC run. Model checking can show that the revised invariant holds in the explored state space; it cannot by itself show that the invariant still has useful detection power. Do not edit `confirmed-bugs.md` in repair mode — the orchestrator owns it.

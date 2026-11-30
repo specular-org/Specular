@@ -3374,6 +3374,7 @@ Options:
   --legacy-confirm    Single-agent confirmation (one agent, all findings) instead of parallel
   --repair-round=N    Internal: confirm only Phase-3 violations from repair round N
   --repair-token=ID   Internal: durable identity of the committed Phase-3 repair result
+  --reconfirm-all     Internal, with --repair-round: also confirm again the violations whose verdict the repair did not change
   --scenarios-only    Confirm only the Phase 1 Scenarios; no model outputs are needed or read
   --after-scenarios   Confirm model checking against sealed Scenario results (<name>/confirm-first/)
   --debate            Add an adversarial Challenger after each confirmation (parallel mode; default off)
@@ -3412,6 +3413,9 @@ Prerequisites:
         if arg.startswith("--repair-token="):
             extra["repair_token"] = arg[len("--repair-token=") :]
             return True
+        if arg == "--reconfirm-all":
+            extra["reconfirm_all"] = True
+            return True
         if arg.startswith("--rounds="):
             extra["rounds"] = arg[len("--rounds=") :]
             return True
@@ -3438,6 +3442,8 @@ Prerequisites:
             return "Invalid options: --repair-token requires --repair-round"
         if "repair_round" in extra and "repair_token" not in extra:
             return "Invalid options: --repair-round requires --repair-token"
+        if extra.get("reconfirm_all") and "repair_round" not in extra:
+            return "Invalid options: --reconfirm-all requires --repair-round"
         if "repair_round" in extra:
             raw_repair_round = str(extra["repair_round"])
             try:
@@ -3523,6 +3529,7 @@ Prerequisites:
                 transient_resumes=self._transient_resumes,
                 repair_round=repair_round,
                 repair_token=repair_token,
+                reconfirm_all=bool(ws.opts.get("reconfirm_all")),
                 scenarios_only=bool(ws.opts.get("scenarios_only")),
                 after_scenarios=bool(ws.opts.get("after_scenarios")),
                 dry_run=dry_run,

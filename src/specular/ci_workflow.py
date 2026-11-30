@@ -476,6 +476,8 @@ class CIPipeline(Pipeline):
                     report = work / "confirmed-bugs.md"
                     (work / "spec/confirmation-report.md").write_text(report.read_text())
                     if not self.dry_run:
+                        # After a repair this includes the violations that kept their
+                        # verdict: it stands on the repaired model, so their records follow it.
                         confirmed_ids = (
                             commit["violation_ids"]
                             if commit is not None

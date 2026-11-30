@@ -648,6 +648,18 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
                 self.assertEqual(resumed.max_parallel, "3")
                 self.assertEqual(resumed.max_turns, "9")
 
+    def test_attach_keeps_reconfirm_all_and_accepts_adding_it(self) -> None:
+        for created_with, attached_with in ((["--reconfirm-all"], []), ([], ["--reconfirm-all"])):
+            with self.subTest(created_with=created_with):
+                root = self.tmp()
+                first = self._pipeline(["--run-id=reconfirm", *created_with, "foo|o/r|Go|ref"], root)
+                self._seed_active_turn(first, phase="bug_confirmation")
+
+                resumed = pl.Pipeline()
+                self.assertIsNone(resumed.parse_args(["--run-id=reconfirm", *attached_with]))
+                self.assertIsNone(resumed.resolve_run_dir())
+                self.assertTrue(resumed.reconfirm_all)
+
     def test_attach_rejects_changed_targets_and_confirmation_mode(self) -> None:
         root = self.tmp()
         first = self._pipeline(["--run-id=shape", "foo|o/r|Go|ref"], root)
