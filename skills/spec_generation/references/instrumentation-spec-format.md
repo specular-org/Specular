@@ -25,6 +25,8 @@ One entry per spec action, each specifying:
 5. **Fields** — which state/message fields to capture for this event
 6. **Notes** — non-obvious details (e.g., self-vote handling, atomic vs non-atomic variant choice)
 
+List separately the spec actions that have no code counterpart (the behavior of something outside the system, the passing of time, model-only bookkeeping) and the variables or fields that exist only in the model. Trace coverage leaves the former out of its count and the latter out of the post-state comparison; later phases correct both lists against the code.
+
 ### Section 3: Special Considerations
 
 Document implementation-specific details that affect instrumentation:

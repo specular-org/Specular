@@ -524,7 +524,7 @@ A Category B trace is only useful if it actually exercises the timebox mechanism
 
 2. **Cross-thread interleaving**: Operations from different threads must be **interleaved in time**, not sequential (all of thread A, then all of thread B). Design test scenarios where threads operate simultaneously on shared data.
 
-3. **Event type coverage**: Every instrumented event type should appear in at least one trace. An event type that is instrumented but never tested is a coverage gap — the trace validation can't verify that the spec handles it correctly.
+3. **Action coverage**: Real coverage of the model's actions meets the target in `trace-coverage.md`, counted by its rules. An action no accepted trace reaches is a gap — trace validation can't verify that the spec handles it correctly.
 
 ### How to Check
 
@@ -567,7 +567,7 @@ GOOD: Worker pushes while stealers are active
 
 Before declaring trace generation complete, verify:
 
-- [ ] Each instrumented event type appears in at least one trace
+- [ ] `harness/trace-coverage.md` is written and real coverage meets the target, or each uncovered action has its reason (see `trace-coverage.md`)
 - [ ] At least one trace has genuine cross-thread interval overlap
 - [ ] At least one trace includes contention (CAS failures, empty results)
 - [ ] At least one trace exercises the system's resize/growth/reclaim paths (if modeled)

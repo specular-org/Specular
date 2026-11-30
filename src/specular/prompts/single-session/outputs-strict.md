@@ -21,6 +21,7 @@ Harness generation (harness files in `{{work_dir}}/harness/`, traces in `{{work_
 - `{{work_dir}}/harness/apply.sh` — Apply instrumentation to artifact
 - `{{work_dir}}/harness/run.sh` — One-command build + run + collect traces
 - `{{work_dir}}/harness/INSTRUMENTATION.md` — Guide for adjusting the instrumentation during validation
+- `{{work_dir}}/harness/trace-coverage.md` — Which model actions real executions cover, action by action
 - `{{work_dir}}/traces/*.ndjson` — Trace files from test runs
 
 Validation: every artifact the validation skill requires, including `{{spec_dir}}/changelog.md`, `{{spec_dir}}/bug-report.md`, and `{{spec_dir}}/findings.json`.

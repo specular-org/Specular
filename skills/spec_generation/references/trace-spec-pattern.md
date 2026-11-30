@@ -60,7 +60,7 @@ Every trace action wrapper must include post-state field checks. `ValidatePostSt
 - If a field check causes validation failure, fix the root cause (spec bug, capture timing, mapping error). Do not remove the check to make validation pass, and do not remove the field from the harness to make the check vacuous.
 - For Category B systems, do not skip capturing a field because it is "racy" or "concurrently modified." The timebox approach (ViablePIDs) handles concurrent state — TLC searches for the interleaving where the captured value is consistent.
 
-**Strong validation**: check all key fields the action modifies — the default for most actions.
+**Strong validation**: check every field the action writes that the code can show — the default for most actions. Fields that exist only in the model are listed as unobservable in `instrumentation-spec.md` and left out.
 
 **Weak validation**: check only a subset of fields — allowed only when the thread genuinely cannot access certain fields (e.g., braft replicator threads that lack access to commitIndex). Document the reason. Weak validation is a last resort, not a convenience.
 

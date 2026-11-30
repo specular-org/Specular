@@ -71,6 +71,7 @@ ADVISORY_FILES = (
     "spec/instrumentation-spec.md",
     "harness/apply.sh",
     "harness/INSTRUMENTATION.md",
+    "harness/trace-coverage.md",
     "spec/changelog.md",
 )
 ADVISORY_DIRS = ("harness/src",)
@@ -92,12 +93,18 @@ _HINTS = {
     "spec/instrumentation-spec.md": "the instrumentation mapping",
     "harness/apply.sh": "the script that applies the instrumentation",
     "harness/INSTRUMENTATION.md": "the guide for adjusting the instrumentation",
+    "harness/trace-coverage.md": "the audit of which model actions real executions cover",
     "spec/changelog.md": "the validation changelog",
 }
 TRACES_LIMIT = (
     "No execution traces were collected, so trace validation did not compare the model with the "
     "implementation; spec/bug-report.md records why."
 )
+# The trace-coverage audit opens with its totals; an agent may put a title above them.
+TRACE_COVERAGE_FILE = "harness/trace-coverage.md"
+_COVERAGE_HEADLINE = re.compile(r"Real coverage:\s*\d+\s*/\s*\d+")
+_COVERAGE_HEAD_LINES = 10
+_COVERAGE_HEADLINE_LIMIT = 200
 SANY_TIMEOUT_S = 120
 _SANY_ERRORS = re.compile(r"^\*\*\* Errors: *[1-9]|^Semantic errors:", re.MULTILINE)
 _SANY_NOISE = ("Parsing file ", "Semantic processing of module ", "Linting of module ", "****** SANY")
@@ -116,6 +123,23 @@ def strict() -> bool:
 
 def required_files(*, strict: bool) -> tuple[str, ...]:
     return REQUIRED_FILES + ADVISORY_FILES if strict else REQUIRED_FILES
+
+
+def trace_coverage_headline(work: Path) -> str | None:
+    """The ``Real coverage: N/D ...`` line that opens the trace-coverage audit, if there is one."""
+    path = work / TRACE_COVERAGE_FILE
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open(errors="replace") as audit:
+            head = [next(audit, "") for _ in range(_COVERAGE_HEAD_LINES)]
+    except OSError:
+        return None
+    for line in head:
+        text = " ".join(line.split()).strip("*`# ")
+        if _COVERAGE_HEADLINE.match(text):
+            return text[:_COVERAGE_HEADLINE_LIMIT]
+    return None
 
 
 def _has_content(path: Path) -> bool:

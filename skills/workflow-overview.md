@@ -96,6 +96,7 @@ Group findings into Scenarios by mechanism ("non-atomic persistence with crash w
 | `harness/run.sh` | One-command: build, run tests, collect traces |
 | `traces/*.ndjson` | Recorded execution traces |
 | `harness/INSTRUMENTATION.md` | Guide for adjusting instrumentation |
+| `harness/trace-coverage.md` | Which model actions real executions cover |
 
 For MongoDB targets: log parsing approach (no C++ recompilation needed). See the [Specular case-studies repository](https://github.com/specular-org/specula-case-studies) for a MongoDB shared harness example.
 
@@ -200,7 +201,8 @@ Pauses when API usage exceeds threshold, waits for reset, resumes automatically.
 ├── harness/
 │   ├── src/                    # Trace module + test scenarios
 │   ├── run.sh                  # Build + run + collect traces
-│   └── INSTRUMENTATION.md      # Adjustment guide
+│   ├── INSTRUMENTATION.md      # Adjustment guide
+│   └── trace-coverage.md       # Real coverage, action by action
 ├── traces/                     # NDJSON trace files
 │   └── *.ndjson
 └── repro/                      # Bug reproduction tests

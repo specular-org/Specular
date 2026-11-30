@@ -22,7 +22,7 @@ Continue the normal Specular workflow from user-provided verification artifacts.
 
 1. Inspect supplied instrumentation, harness code, run commands, and traces before creating anything.
 2. Read and follow the installed **harness-generation** skill only for missing or unusable Phase 2.5 responsibilities. Prefer adapting supplied tooling over replacing it.
-3. If usable traces are already present, adopt them and proceed without rerunning the harness by default. Run the harness when needed to diagnose a problem, refresh missing evidence, or make the traces consumable.
+3. If usable traces are already present, adopt them and proceed without rerunning the harness by default. Run the harness when needed to diagnose a problem, refresh missing evidence, or make the traces consumable. Count their coverage by the harness-generation skill's `references/trace-coverage.md`, write `harness/trace-coverage.md`, and add scenarios where the supplied traces fall short of its target.
 4. Fix instrumentation, harness, and trace-adaptation problems in the workspace when the normal harness workflow calls for it. Never change files at the original supplied path.
 5. Finish with the ordinary Phase 2.5 output contract so the standard validation workflow can start.
 

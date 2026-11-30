@@ -101,6 +101,10 @@ class TestTargetIndex(OutputIndexCase):
             "byom-modification-report.md",
         ):
             self.write(work_dir, relative)
+        (work_dir / "harness").mkdir()
+        (work_dir / "harness/trace-coverage.md").write_text(
+            "Real coverage: 63/64 (98.4%); 58/64 without event-only actions\n\n## Actions\n"
+        )
         for hidden_from_humans in (
             "review-analysis.md",
             "spec/review-specgen.md",
@@ -134,8 +138,9 @@ class TestTargetIndex(OutputIndexCase):
             | 1 | [Modeling brief](modeling-brief.md) | System model, Scenarios, and proposed invariants |
             | 2 | [Analysis report](analysis-report.md) | Detailed source-code investigation |
             | 3 | [Spec coverage](spec/brief-coverage.md) · [Instrumentation map](spec/instrumentation-spec.md) | How the analysis was translated into the model |
-            | 4 | [Validation changelog](spec/changelog.md) | Model corrections and validation history |
-            | 5 | [Model-checking report](spec/bug-report.md) | Candidate findings from model checking |
+            | 4 | [Trace coverage](harness/trace-coverage.md) | Which model actions real executions cover. Real coverage: 63/64 (98.4%); 58/64 without event-only actions |
+            | 5 | [Validation changelog](spec/changelog.md) | Model corrections and validation history |
+            | 6 | [Model-checking report](spec/bug-report.md) | Candidate findings from model checking |
             """
         )
         rendered = oi.render_target_index("demo", work_dir)

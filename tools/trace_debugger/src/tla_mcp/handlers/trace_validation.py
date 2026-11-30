@@ -146,9 +146,24 @@ class TraceValidationHandler(BaseHandler):
         """Parse TLC output and return structured result."""
         # Check for success
         if "Model checking completed. No error has been found." in output:
-            # Extract states generated
-            states_match = re.search(r"(\d+) states generated", output)
-            states = int(states_match.group(1)) if states_match else 0
+            # The last count is the final total; earlier ones are progress lines.
+            state_counts = re.findall(r"(\d+) states generated", output)
+            states = int(state_counts[-1]) if state_counts else 0
+
+            # With no initial state TLC has no behavior to check, so every property holds.
+            no_initial_state = re.search(r"Finished computing initial states: 0 distinct states? generated", output)
+            if no_initial_state or (state_counts and states == 0):
+                return {
+                    "status": "trace_mismatch",
+                    "failed_trace_line": 0,
+                    "last_state_number": 0,
+                    "states_generated": 0,
+                    "message": "TLC found no initial state, so no trace event was checked",
+                    "suggestion": (
+                        "TLC found no initial state, so no trace event was checked. Compare TraceInit, and the "
+                        "constants and assumptions the trace spec reads from the trace, with the start of the trace."
+                    ),
+                }
 
             return {"status": "success", "states_generated": states, "message": "Trace validation passed"}
 

@@ -138,6 +138,14 @@ def _document(label: str, target: Path, base: Path) -> str:
     return f"{_markdown_text(label)}: {_NOT_AVAILABLE}"
 
 
+def _trace_coverage_description(work_dir: Path) -> str:
+    description = "Which model actions real executions cover"
+    if not _is_file_under(work_dir, work_dir / output_contract.TRACE_COVERAGE_FILE):
+        return description
+    headline = output_contract.trace_coverage_headline(work_dir)
+    return f"{description}. {_markdown_text(headline)}" if headline else description
+
+
 def _reproduction_files(work_dir: Path, finding_id: str) -> list[Path]:
     repro_dir = work_dir / "repro"
     if not _is_dir_under(work_dir, repro_dir):
@@ -241,6 +249,10 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
                 ("Instrumentation map", spec_dir / "instrumentation-spec.md", True),
             ),
             "How the analysis was translated into the model",
+        ),
+        (
+            (("Trace coverage", work_dir / output_contract.TRACE_COVERAGE_FILE, True),),
+            _trace_coverage_description(work_dir),
         ),
         ((("Validation changelog", spec_dir / "changelog.md", True),), "Model corrections and validation history"),
         ((("Model-checking report", spec_dir / "bug-report.md", False),), "Candidate findings from model checking"),

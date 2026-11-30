@@ -4096,6 +4096,12 @@ class Pipeline:
         return moved
 
     # ── final summary ──
+    @staticmethod
+    def _trace_coverage_lines(work_dir: Path) -> list[str]:
+        """The totals of the trace-coverage audit, under the harness line, when the audit has them."""
+        headline = output_contract.trace_coverage_headline(work_dir)
+        return [f"  - {headline}"] if headline else []
+
     def _single_session_summary_lines(self, work_dir: Path) -> list[str]:
         """Phase 2-3 lines of a single-session run, judged by its required outputs only."""
         spec_dir = work_dir / "spec"
@@ -4129,6 +4135,7 @@ class Pipeline:
             f"- **Phase 2 (Spec Gen)**: {spec}",
             self._review_line("Spec Gen Review", spec_dir / "review-specgen.md"),
             f"- **Phase 2.5 (Harness)**: {harness}",
+            *self._trace_coverage_lines(work_dir),
             f"- **Phase 3 (Validation)**: {validation}",
             self._review_line("Validation Review", spec_dir / "review-validation.md"),
         ]
@@ -4204,6 +4211,7 @@ class Pipeline:
                     out.append(
                         f"- **Phase 2.5 (Harness)**: OK (traces: {trace_count}, INSTRUMENTATION.md: {instr_guide})"
                     )
+                    out.extend(self._trace_coverage_lines(work_dir))
                 elif harness_dir.is_dir():
                     out.append("- **Phase 2.5 (Harness)**: INCOMPLETE (harness/ exists but no run.sh)")
                 else:

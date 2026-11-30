@@ -1423,6 +1423,22 @@ def test_missing_sany_stops_before_any_handoff_is_accepted_or_rejected(
     assert saved is not None and saved.rejection is None and saved.auto_resumes == 0
 
 
+@pytest.mark.parametrize("orchestration", ["single-session", "phased"])
+def test_summary_shows_the_trace_coverage_totals_under_the_harness_line(
+    orchestration: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run, work = handoff_run(tmp_path, monkeypatch)
+    pipeline = run.p
+    pipeline.orchestration = orchestration
+    (work / "harness/trace-coverage.md").write_text("Real coverage: 3/4 (75.0%) - below the 90% target\n\n## Actions\n")
+    with contextlib.redirect_stdout(io.StringIO()):
+        pipeline.generate_summary()
+    assert pipeline.run_dir is not None
+    lines = (pipeline.run_dir / "pipeline-summary.md").read_text().splitlines()
+    harness = next(i for i, line in enumerate(lines) if line.startswith("- **Phase 2.5 (Harness)**"))
+    assert lines[harness + 1] == "  - Real coverage: 3/4 (75.0%) - below the 90% target"
+
+
 def test_summary_judges_a_single_session_run_by_its_required_outputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

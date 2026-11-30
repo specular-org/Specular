@@ -267,3 +267,30 @@ def test_strict_prompt_lists_every_output_as_required() -> None:
     for relative in (*oc.REQUIRED_FILES, *oc.ADVISORY_FILES):
         assert f"`/W/{relative}`" in required
     assert "Every output below is required" in required and "relaxed" not in required
+
+
+def test_trace_coverage_headline_is_the_totals_line_of_the_audit(tmp_path: Path) -> None:
+    audit = tmp_path / oc.TRACE_COVERAGE_FILE
+    assert oc.trace_coverage_headline(tmp_path) is None  # no audit
+    audit.parent.mkdir()
+    audit.write_text("Real coverage: 63/64 (98.4%); 58/64 without event-only actions\n\n## Actions\n")
+    assert oc.trace_coverage_headline(tmp_path) == ("Real coverage: 63/64 (98.4%); 58/64 without event-only actions")
+    # A title above the totals, or emphasis around them, is tolerated.
+    audit.write_text("# Trace Coverage\n\n**Real coverage: 7/9 (77.8%) - below the 90% target**\n")
+    assert oc.trace_coverage_headline(tmp_path) == "Real coverage: 7/9 (77.8%) - below the 90% target"
+    audit.write_text("## Actions\n\n| Action | Status |\n")
+    assert oc.trace_coverage_headline(tmp_path) is None  # an audit without its totals
+    audit.write_text("\n" * 30 + "Real coverage: 1/1 (100%)\n")
+    assert oc.trace_coverage_headline(tmp_path) is None  # totals must open the file
+    audit.write_text("Real coverage: 1/1 (100%) " + "x" * 500 + "\n")
+    headline = oc.trace_coverage_headline(tmp_path)
+    assert headline is not None and len(headline) == 200
+
+
+def test_trace_coverage_headline_does_not_follow_a_symlinked_audit(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text("Real coverage: 9/9 (100%)\n")
+    audit = tmp_path / "work" / oc.TRACE_COVERAGE_FILE
+    audit.parent.mkdir(parents=True)
+    audit.symlink_to(outside)
+    assert oc.trace_coverage_headline(tmp_path / "work") is None

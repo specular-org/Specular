@@ -58,6 +58,20 @@ This document provides detailed guidance for the validation phase.
 
 **Action:** Proceed to Phase 2 (Debugging).
 
+**No initial state.** When `TraceInit` admits no state, TLC has nothing to check and reports no error. The tool returns a mismatch at line 0 instead:
+
+```json
+{
+  "status": "trace_mismatch",
+  "failed_trace_line": 0,
+  "last_state_number": 0,
+  "states_generated": 0,
+  "suggestion": "TLC found no initial state, so no trace event was checked. Compare TraceInit, and the constants and assumptions the trace spec reads from the trace, with the start of the trace."
+}
+```
+
+**Action:** Fix `TraceInit` (or the trace's first lines) so the starting state of the trace is an initial state; there is no state to set a breakpoint on.
+
 ### 3. Error
 
 ```json

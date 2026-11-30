@@ -44,6 +44,27 @@ After Phase 2 (Debugging), you should know:
 - The gap exists because spec and system operate at different granularities
 - Multiple valid fix strategies exist
 
+### Type 3: Harness Error
+
+**Definition:** The spec is right and the trace is wrong about what the system did.
+
+**Examples:**
+- The state was captured before the write it should follow, or after a later one
+- A field holds a value the harness derived or kept itself instead of one read from the code
+- An event is missing, duplicated, or emitted under the wrong action name
+
+**Fix:** correct the harness (see `harness/INSTRUMENTATION.md`) and collect the trace again. Do not change the spec to fit a trace that misreports the execution.
+
+### Type 4: Code Defect
+
+**Definition:** The trace is accurate, and it shows the implementation breaking something it promises: a guarantee from the modeling brief, a documented contract, or a property the model already states.
+
+**Fix:**
+1. Make the spec accept what the code really does, as for an Inconsistency Error. The model describes the implementation, including its defects.
+2. State the broken promise as an invariant in the model, unless one already covers it, and enable it in the hunt config for that Scenario.
+3. Let model checking report the violation. If it does not reach it in its run, check the invariant on this trace with the trace spec and save that TLC output as the counterexample.
+4. Record it in `spec/bug-report.md` and `spec/findings.json` like any other model-checking finding, and name the trace in its summary.
+
 ---
 
 ## Fix Principles
@@ -52,7 +73,7 @@ After Phase 2 (Debugging), you should know:
 
 Before making any changes, determine which type of error you're dealing with:
 
-1. **Ask yourself:** Is the spec objectively wrong about system behavior, or is it just at a different abstraction level?
+1. **Ask yourself:** Is the spec objectively wrong about system behavior, is it just at a different abstraction level, does the trace misreport the execution, or is the code itself wrong?
 2. **If uncertain:** Read the system code to understand the actual behavior
 3. **Classify correctly** before proceeding - wrong classification leads to wrong fixes
 
@@ -83,7 +104,7 @@ Before making any changes, determine which type of error you're dealing with:
 **Decision criteria — does bridging this gap help find more bugs?**
 
 - **Yes, it matters for bug finding**: The gap hides real behavioral differences that could mask bugs. Bridge it by modifying the spec to support the system's actual behavior, preserving the ability to detect issues.
-- **No, it's cosmetic / optimization detail**: The gap is about implementation optimizations, batching, or performance details that don't affect correctness. Bridge it minimally — modify the trace comparison logic to tolerate the difference without changing core spec logic.
+- **No, it's cosmetic / optimization detail**: The gap is about implementation optimizations, batching, or performance details that don't affect correctness. Bridge it minimally — modify the trace comparison logic to tolerate the difference without changing core spec logic. Bridging may change how a value is mapped, not whether an observable field the action writes is compared.
 
 **Available strategies (choose based on above):**
 1. Modify spec logic to support the system's behavior (when the gap matters)
@@ -151,6 +172,8 @@ Before making any changes, determine which type of error you're dealing with:
 |------------|--------------|--------|
 | Inconsistency Error | Base spec (preferred) | Fix spec to match system, document evidence |
 | Abstraction Gap | Depends on modeling goals | Judge if gap matters for bug finding, then choose strategy |
+| Harness Error | Harness | Fix the capture, collect the trace again |
+| Code Defect | Base spec + invariant | Model the real behavior, state the promise as an invariant, report the finding |
 
 **Remember:**
 - Always identify error type first

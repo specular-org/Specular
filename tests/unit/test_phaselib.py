@@ -5165,7 +5165,34 @@ class TestSummarize(PhaseCase):
             "name": "harness_generation/run+traces",
             "phase": "harness_generation",
             "files": {"harness/run.sh": "#!/bin/sh\n", "traces/t1.ndjson": "{}\n"},
-            "want": [f"OK  {NAME} -> run.sh: yes, traces: 1", "warning: missing INSTRUMENTATION.md"],
+            "want": [
+                f"OK  {NAME} -> run.sh: yes, traces: 1",
+                "warning: missing INSTRUMENTATION.md",
+                "warning: missing trace-coverage.md",
+            ],
+        },
+        {
+            "name": "harness_generation/coverage-totals",
+            "phase": "harness_generation",
+            "files": {
+                "harness/run.sh": "#!/bin/sh\n",
+                "traces/t1.ndjson": "{}\n",
+                "harness/trace-coverage.md": "Real coverage: 7/9 (77.8%) - below the 90% target\n\n## Actions\n",
+            },
+            "want": [
+                f"OK  {NAME} -> run.sh: yes, traces: 1",
+                "        Real coverage: 7/9 (77.8%) - below the 90% target",
+            ],
+        },
+        {
+            "name": "harness_generation/coverage-without-totals",
+            "phase": "harness_generation",
+            "files": {
+                "harness/run.sh": "#!/bin/sh\n",
+                "traces/t1.ndjson": "{}\n",
+                "harness/trace-coverage.md": "## Actions\n",
+            },
+            "want": ["warning: trace-coverage.md does not open with its coverage totals"],
         },
         {
             "name": "harness_generation/none",

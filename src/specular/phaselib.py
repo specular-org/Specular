@@ -40,7 +40,7 @@ if __package__ in (None, ""):
     sys.modules["specular.phaselib"] = sys.modules[__name__]
 import specular.progress as progress
 from specular import brief as modeling_brief
-from specular import policy_recovery, quota, rename_check, resumelib, tlc_tasks
+from specular import output_contract, policy_recovery, quota, rename_check, resumelib, tlc_tasks
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, TRANSIENT_FAILURE_RC
 from specular.agent_config import codex_profile_name_error
@@ -2892,13 +2892,14 @@ You are generating a trace harness for **{name}** — instrumenting the real sou
 - **Instrumentation spec**: {spec_dir}/instrumentation-spec.md
 - **Trace spec**: {spec_dir}/Trace.tla + {spec_dir}/Trace.cfg
 - **Base spec**: {spec_dir}/base.tla (for understanding spec actions)
+- **Modeling brief**: {wd}/modeling-brief.md + {wd}/defect-ledger.json (the Scenarios and ledger rows the traces must reach)
 - **Source code**: {repo_dir}
 
 ## Workflow
 
-Use the installed Specular skill {prompt_skill_ids("harness-generation")}. Read it in full and follow it exactly — it is the single source of methodology (instrument real code, trace format, run.sh, end-to-end validation).
+Use the installed Specular skill {prompt_skill_ids("harness-generation")}. Read it in full and follow it exactly — it is the single source of methodology (instrument real code, trace format, run.sh, real coverage and its target, end-to-end validation).
 
-Do everything the skill specifies. Do not add, relax, or override any step here. Scale the work to the requested scope; the skill sets no fixed counts or document-size targets.
+Do everything the skill specifies, including its coverage target. Do not add, relax, or override any step here.
 
 ## Output
 
@@ -2910,6 +2911,7 @@ Expected outputs:
 - `{wd}/harness/apply.sh` — Apply instrumentation to artifact
 - `{wd}/harness/run.sh` — One-command build + run + collect traces
 - `{wd}/harness/INSTRUMENTATION.md` — Guide for Phase 3 agent to adjust instrumentation
+- `{wd}/harness/trace-coverage.md` — Which model actions real executions cover, action by action
 - `{wd}/traces/*.ndjson` — Trace files from test runs
 """
         prompt += notes_section(wd, first=False)
@@ -2931,6 +2933,13 @@ Expected outputs:
                 print(f"  OK  {name} -> run.sh: yes, traces: {trace_count}")
                 if not has_guide:
                     print("        warning: missing INSTRUMENTATION.md")
+                coverage = output_contract.trace_coverage_headline(wd)
+                if coverage:
+                    print(f"        {coverage}")
+                elif (wd / output_contract.TRACE_COVERAGE_FILE).is_file():
+                    print("        warning: trace-coverage.md does not open with its coverage totals")
+                else:
+                    print("        warning: missing trace-coverage.md")
             elif has_run:
                 print(f"  ~~  {name} -> run.sh: yes, traces: 0 (no traces generated)")
             else:

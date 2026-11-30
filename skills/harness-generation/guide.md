@@ -63,6 +63,7 @@ When in doubt, default to Category A. Only use the timebox approach when probe e
 | Instrumentation spec | `spec/instrumentation-spec.md` — action-to-code mapping from Phase 2 |
 | Trace spec | `spec/Trace.tla` + `spec/Trace.cfg` — defines expected trace format |
 | Source code | `artifact/<system>/` — the real system codebase |
+| Modeling brief | `modeling-brief.md` + `defect-ledger.json` — the Scenarios and `MC` ledger rows whose trigger paths the traces must reach |
 
 ## Output
 
@@ -74,6 +75,7 @@ When in doubt, default to Category A. Only use the timebox approach when probe e
 | Run script | `harness/run.sh` | One-command: apply instrumentation, build, run tests, collect traces |
 | Traces | `traces/*.ndjson` | NDJSON trace files from test runs |
 | Instrumentation guide | `harness/INSTRUMENTATION.md` | Brief doc for Phase 3 agent to adjust instrumentation if needed |
+| Coverage audit | `harness/trace-coverage.md` | Which model actions real executions cover, action by action (see `references/trace-coverage.md`) |
 
 ---
 
@@ -82,6 +84,8 @@ When in doubt, default to Category A. Only use the timebox approach when probe e
 1. **Read `instrumentation-spec.md`** — understand every action-to-code mapping, trigger points, fields to capture
 2. **Skim `Trace.tla`** — understand the expected event schema (event names, field names, state fields)
 3. **Read the relevant source code** — the files referenced in the instrumentation spec
+4. **Read the Scenarios and the defect ledger** in the modeling brief — each Scenario and each `MC` ledger row needs a real execution that reaches its trigger path
+5. **Read `references/trace-coverage.md`** — what counts as coverage, the target, and the audit you will write
 
 ---
 
@@ -165,7 +169,7 @@ When using a non-full capture level, **document it** in `harness/INSTRUMENTATION
 
 ### Trace Coverage
 
-Instrument **as many spec actions as possible**. The more actions are traced, the stronger the consistency check between implementation and spec. Only skip tracing an action if observing it provides no value for bug finding (e.g., pure heartbeat probes with no state change, read-only queries). Actions that are not traced will require Silent Action wrappers in Trace.tla, which weaken validation — minimize them.
+Instrument **every spec action that has a code counterpart**, and capture every field the action writes that the code can show. The target is real coverage of at least 90% of those actions; `references/trace-coverage.md` defines what counts, which actions and fields are left out, and when an action may stay uncovered. Actions that are not traced need Silent Action wrappers in Trace.tla, which weaken validation — minimize them.
 
 ### Rules
 
@@ -184,8 +188,9 @@ Write test code that exercises the protocol code paths to generate trace events.
 
 **Requirements**:
 - Tests must use the system's real test framework (Go `testing`, Rust `#[test]`, Java JUnit, etc.)
-- Tests must run the actual protocol code (not mocked or simulated)
-- Build enough test scenarios to cover the requested normal behavior, fault paths, component interactions, and Modeling Brief questions. There is no fixed scenario count.
+- Tests must run the actual protocol code (not mocked or simulated). A mocked component, a fixture, or a test that calls past the code an action models covers nothing for that action
+- Inject faults for real: kill or restart the process, use the system's own fail points, inject at the system-call or network layer, or make the real call fail at its call site
+- Add scenarios until the coverage target is met and each Scenario and `MC` ledger row has a real execution that reaches its trigger path. There is no fixed scenario count; the amount of work is not a reason to stop short (see `references/trace-coverage.md`)
 - Each scenario writes to a separate trace file: `traces/<scenario>.ndjson`
 
 ---
@@ -213,20 +218,19 @@ Must be executable from `.specular-output/`: `cd .specular-output && bash harnes
    - Event names match spec actions
    - Timestamps are real (not sequential integers)
    - State fields are present and reasonable
-4. **Check event type coverage**:
-   - List all instrumented event types (from Step 3)
-   - For each type, verify it appears in at least one trace
-   - If an event type is missing from all traces, either:
-     - Add a test scenario that triggers it, or
-     - Document why it cannot be triggered in tests (e.g., "requires hardware fault injection")
-   - Uncovered event types mean the spec's handling of that action is untested by trace validation
+4. **Count real coverage and write `harness/trace-coverage.md`** (rules and format in `references/trace-coverage.md`):
+   - Go through every action of the model: covered, event only, not covered, or excluded
+   - Count an action only from traces the spec accepts in full, and only when its own code ran and its post-state was read from the code
+   - Below 90%, or a Scenario or `MC` ledger row without a trace: add the scenario or the fault injection and collect again
+   - Leave an action uncovered only with what was tried and what blocks it
+   - Keep the script or command that produced the counts in `harness/`
 5. **(Category B only) Check trace concurrency quality**:
    - At least one trace must have genuine cross-thread interval overlap
    - If all traces are sequential (no overlap), the timebox mechanism is not being tested
    - See `references/concurrent-timebox-guide.md` "Trace Quality Criteria" for details
 6. **Check state validation coverage (L2)**:
    - Open `Trace.tla` and verify `ValidatePostState` is NOT a stub (`TRUE`)
-   - For each action wrapper, verify it checks the key fields that the action modifies
+   - For each action wrapper, verify it checks every observable field that the action writes
    - Captured state fields in the trace must have corresponding checks in `ValidatePostState`
    - If a field is captured but not validated, either add the check or remove the capture (don't leave dead data)
 7. Run a quick trace validation to catch obvious format issues:
@@ -260,14 +264,16 @@ Keep it practical — the Phase 3 agent needs to make adjustments, not understan
 4. **Real timestamps only.** Use the system's clock (epoch nanos, monotonic, etc.). Sequential integers (1000, 1001, 1002) indicate hand-written traces.
 5. **One trace file per scenario.** Don't mix scenarios into a single file.
 6. **run.sh must work end-to-end.** Anyone should be able to reproduce traces with a single command.
-7. **Never use `ScheduleWakeup` / `CronCreate` to wait for builds, tests, or trace generation.** This pipeline runs `claude --print` — any cross-turn timer is silently dropped at `end_turn`, leaving harness work half-done with exit 0. Block within the turn (`Bash` with `wait` / `timeout`). See `../tla-checking-workflow/guide.md` Phase 2 "Batch Mode Constraints."
-8. **Wrap potentially hanging test/build commands in `timeout N`.** Choose N from expected runtime and available resources, allowing for large builds and long tests. Investigate unexpected timeouts before retrying; a timeout alone does not establish a deadlock. **For backgrounded long-running jobs, use `scripts/infra/wait_for_pid.sh --pid-file ... --timeout ...`** or the host's process/session wait mechanism, and retain the actual exit status. Do not finish the task with unobserved work still running.
+7. **Count only real coverage, and record it.** `harness/trace-coverage.md` is a required output. Mocks, fixtures, values derived from the model, and faults that were not really injected count as zero.
+8. **Never use `ScheduleWakeup` / `CronCreate` to wait for builds, tests, or trace generation.** This pipeline runs `claude --print` — any cross-turn timer is silently dropped at `end_turn`, leaving harness work half-done with exit 0. Block within the turn (`Bash` with `wait` / `timeout`). See `../tla-checking-workflow/guide.md` Phase 2 "Batch Mode Constraints."
+9. **Wrap potentially hanging test/build commands in `timeout N`.** Choose N from expected runtime and available resources, allowing for large builds and long tests. Investigate unexpected timeouts before retrying; a timeout alone does not establish a deadlock. **For backgrounded long-running jobs, use `scripts/infra/wait_for_pid.sh --pid-file ... --timeout ...`** or the host's process/session wait mechanism, and retain the actual exit status. Do not finish the task with unobserved work still running.
 
 ---
 
 ## Reference Files
 
 - **`references/trace-module-patterns.md`** — Language-specific trace emission templates (Go, Rust, Java)
+- **`references/trace-coverage.md`** — What counts as real coverage, the target, and the format of `harness/trace-coverage.md`
 
 ## Examples
 

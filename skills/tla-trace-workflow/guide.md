@@ -99,12 +99,16 @@ Key patterns:
 
 | Error Type | Description | Action |
 |------------|-------------|--------|
-| **Inconsistency Error** | Spec is objectively wrong about system behavior | Fix spec, read system code for evidence |
+| **Inconsistency Error** | Spec is objectively wrong about system behavior: too narrow (it cannot take a step the code took) or wrong effect (the step exists but leaves a different state) | Fix spec, read system code for evidence |
 | **Abstraction Gap** | Spec is correct but at different abstraction level | Judge based on modeling goals (see `references/fix.md`) |
+| **Harness Error** | The trace misreports the execution: wrong trigger point, a value that was derived instead of read, a missing or misnamed event | Fix the harness and collect the trace again |
+| **Code Defect** | The trace is accurate and shows the implementation breaking something it promises | Model what the code does, state the promise as an invariant, and report it (see `references/fix.md`) |
 
 For Inconsistency Errors: read system source code -> find evidence -> fix **base spec** (not trace comparison logic) -> verify with `run_trace_validation_parallel`.
 
 For Abstraction Gaps: understand the gap -> judge whether bridging it helps find more bugs or is just cosmetic -> choose fix strategy accordingly.
+
+Whatever the type, do not drop or loosen a post-state comparison to make a trace pass. After a fix that changes the spec, the harness, or the traces, update `harness/trace-coverage.md` (see the harness-generation skill's `references/trace-coverage.md`).
 
 **Read `references/fix.md`** for detailed workflow.
 
@@ -123,7 +127,7 @@ The user may request not to clean up the generated files. Otherwise, run `clean_
 3. **Debug layer by layer.** Coarse -> fine -> variable inspection. Don't skip layers.
 4. **If last hit is an action call, debug INSIDE that action.** The problem is internal.
 5. **Classify error type before fixing.** Inconsistency Error vs Abstraction Gap require different strategies.
-6. **Fix the base spec, not the trace comparison logic.** Unless there is no other option.
+6. **Fix the base spec, not the trace comparison logic.** Unless there is no other option. Never remove the comparison of an observable field the action writes.
 7. **Trace.cfg must have `PROPERTIES TraceMatched`.** Without it, validation silently produces false positives. See Phase 1 prerequisite above.
 8. **Never use `ScheduleWakeup` / `CronCreate` to wait for trace validation runs.** This pipeline runs `claude --print` — any cross-turn timer is silently dropped at `end_turn` and the run is left half-done with exit 0. The MCP trace tools (`run_trace_validation`, `run_trace_debugging`) are blocking and safe; use them. See `../tla-checking-workflow/guide.md` Phase 2 "Batch Mode Constraints."
 9. **Wrap any non-MCP TLC invocation in `timeout N`.** If you shell out to TLC directly via `Bash` (not through MCP tools), use `timeout 30m java tlc2.TLC ...`. Build/test steps invoked from this skill follow the same rule. **For any backgrounded long-running job, use `scripts/infra/wait_for_pid.sh --pid-file ... --timeout ...`** — it blocks on the PID via `tail --pid`, so a SIGTERM'd subprocess still unblocks the wait.

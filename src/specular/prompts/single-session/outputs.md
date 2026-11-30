@@ -29,4 +29,5 @@ Specular does not require these. Write them when they are useful, at the paths t
 - `{{spec_dir}}/instrumentation-spec.md` — Instrumentation mapping
 - `{{work_dir}}/harness/src/` and `{{work_dir}}/harness/apply.sh` — The harness layout the skill describes behind `run.sh`
 - `{{work_dir}}/harness/INSTRUMENTATION.md` — Guide for adjusting the instrumentation
+- `{{work_dir}}/harness/trace-coverage.md` — Which model actions real executions cover, action by action
 - `{{spec_dir}}/changelog.md` — Record of model fixes across validation rounds
