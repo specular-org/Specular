@@ -174,6 +174,8 @@ This is the most important step. Read the relevant implementation source code to
 - Does the spec correctly model the implementation's behavior?
 - Is the invariant capturing a genuine safety requirement?
 
+Code is not the only evidence for these questions: the project's comments, tests, documentation, and issue history, and the fault model and assumptions in the modeling brief (§ 3.3–3.4), also say what the system promises and which failures it is expected to survive.
+
 If the counterexample's preconditions look implausible in the real system (e.g., the violation requires a state combination you suspect the implementation prevents), run the procedure in `references/spec-fidelity-checklist.md` before classifying. The most common false positive is a Case C that's actually a Case B — the spec under-models a guard the implementation has.
 
 ### Step 4: Classify the Counterexample

@@ -32,6 +32,14 @@ After classifying:
 
 ---
 
+## Where Invariants, Faults, and Assumptions Come From
+
+Three things decide what the model checks: what the system must guarantee (invariants), which failures it is expected to survive (the faults worth injecting), and what it takes for granted about its callers and environment (assumptions). A project states them in many places: the code and its assertions, comments and docstrings, tests (including the ones added with a bug fix), documentation and design notes, commit messages, issues, pull-request discussions, and the reference algorithm. Use whichever of these the project has; no particular source is required. They go into the brief's § 5 Proposed Invariants, § 3.3 Fault Model, and § 3.4 Assumptions.
+
+Each is a statement of intent, not proof that the code keeps it, so check it against the code. A guarantee the code can break is a candidate defect, and so is an assumption about another part of the system that the other part does not uphold.
+
+---
+
 ## Phase 1: Reconnaissance
 
 **Goal**: Build a structural map — core modules, scale, concurrency model, and atomicity boundaries.
@@ -84,14 +92,14 @@ Every finding MUST be verified: re-read exact code lines, check for compensating
 
 ## Phase 4: Modeling Brief
 
-**Goal**: Produce an actionable handoff for the requested modeling scope and for Bug Confirmation — describe the baseline behavior and component interactions, organize findings into Scenarios, propose spec extensions, explain exclusions, and record every suspected defect, with its verification method, in the defect ledger. Priorities set the order, not a cap on the number of Scenarios.
+**Goal**: Produce an actionable handoff for the requested modeling scope and for Bug Confirmation — describe the baseline behavior and component interactions, organize findings into Scenarios, state the fault model, propose spec extensions, explain exclusions, and record every suspected defect, with its verification method, in the defect ledger. Priorities set the order, not a cap on the number of Scenarios.
 
 When target-specific guidance is provided, treat its priorities and scope as required investigative intent. Make their handling visible in the Modeling Brief through the relevant Scenarios, findings, exclusions, or unresolved questions, without imposing a separate format. Guidance determines what must be investigated, not what the evidence must conclude, and it remains a coverage floor rather than a ceiling on code-driven exploration. Respect explicit boundaries, while reading adjacent code when needed to establish in-scope behavior.
 
 **Read `references/modeling-brief-format.md`** for the format specification.
 **See `examples/hashicorp-raft-modeling-brief.md`** for a complete example.
 
-Examples record the scope and choices of earlier investigations; their length, Scenario counts, and exclusions do not constrain a new target. They predate the defect ledger: use the format's § 6.2 Defect Ledger instead of their § 6.2 / § 6.3 tables.
+Examples record the scope and choices of earlier investigations; their length, Scenario counts, and exclusions do not constrain a new target. They predate the defect ledger: use the format's § 6.2 Defect Ledger instead of their § 6.2 / § 6.3 tables. They also predate § 3.3 Fault Model and § 3.4 Assumptions; follow the format for those.
 
 ---
 
@@ -102,7 +110,7 @@ Examples record the scope and choices of earlier investigations; their length, S
 3. **Do NOT hallucinate code logic.** If unsure, READ IT. Cite `file:line` for every claim.
 4. **Exclude false positives explicitly.** Explain WHY each exclusion was made.
 5. **Use parallel subagents aggressively.** Launch multiple Task subagents for concurrent issue verification, concurrent file analysis, and concurrent commit review. This is essential for both depth AND coverage.
-6. **Evidence-based claims only.** Show code, git commits, issue discussions, or code path inconsistencies.
+6. **Evidence-based claims only.** Show code, tests, comments, documentation, git commits, issue discussions, or code path inconsistencies.
 7. **Group findings by mechanism.** Use as many Scenarios as the evidence and scope require. Document baseline behavior and cross-component contracts even when no candidate defect has been identified.
 8. **Thoroughness is non-negotiable.** Do not skip issues, truncate commit analysis, or sample instead of scanning. The analysis report should document coverage statistics (total commits analyzed, issues deeply read, false positives excluded).
 9. **Record every suspected defect in the defect ledger.** Include low-level defects that will not be modeled (missing null or bounds checks, leaks, integer handling, error paths, API misuse) with verification `CR`. Not modeling a defect is not a reason to omit it, and a defect you could not rule out after checking compensating mechanisms is still recorded — Bug Confirmation decides.

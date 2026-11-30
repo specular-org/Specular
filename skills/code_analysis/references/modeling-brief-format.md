@@ -54,7 +54,7 @@ Grouping criteria for Scenarios:
 
 ### 3. Modeling Recommendations
 
-Two sub-sections:
+Four sub-sections:
 
 #### 3.1 Model (with rationale)
 
@@ -73,6 +73,31 @@ For each excluded item, state:
 
 Do not exclude in-scope behavior because no bug is suspected in it or because a related bug is already known or fixed.
 
+#### 3.3 Fault Model
+
+The failures the system is expected to survive. Spec Generation turns each into a fault-injection action, so describe what the fault does in this system, not the general category:
+
+```markdown
+| Fault | Effect in this system | Relevant to |
+|-------|-----------------------|-------------|
+| Crash and restart | Volatile state is lost; term, vote, and log survive (`storage.go:120-180`). Can strike between the two writes in `persistVote` | Scenario 2, baseline |
+```
+
+- **Fault**: a label from the fault vocabulary of the category reference, or your own when none fits.
+- **Effect in this system**: the state that is lost, kept, delayed, duplicated, or reordered, and the points where the fault can strike, with `file:line`.
+- **Relevant to**: the Scenarios or interactions it matters for; `baseline` when the system must survive it regardless of Scenario.
+
+List only the faults this target is meant to survive. One it does not claim to survive is an assumption (§ 3.4), not a fault to inject.
+
+#### 3.4 Assumptions (optional)
+
+What the system takes for granted and does not defend against, as the project itself states it. Keep this short: note the assumptions you come across that change what the model should allow or check, and do not search for more.
+
+- **About the environment or callers** (at most a minority of nodes fail; storage does not lose acknowledged writes; one producer thread): the model does not inject behavior that breaks them.
+- **About another part of the system** (the caller holds the lock; a handler runs only on the event loop): not a premise. Check that the other part upholds it, and record a place where it does not as a finding in § 6.
+
+Do not add an assumption of your own to rule out a behavior the project does not rule out.
+
 ### 4. Proposed Extensions
 
 Concrete list of spec extensions beyond the reference algorithm:
@@ -85,7 +110,7 @@ Concrete list of spec extensions beyond the reference algorithm:
 
 ### 5. Proposed Invariants
 
-Properties to check, derived from system contracts, the requested scope, and Scenarios:
+Properties to check, derived from system contracts, the requested scope, and Scenarios. A contract can be stated anywhere in the project, not only in code (see `../guide.md` § Where Invariants, Faults, and Assumptions Come From):
 
 ```markdown
 | Invariant | Type | Description | Targets |

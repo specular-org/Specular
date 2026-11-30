@@ -162,7 +162,7 @@ If a finding is mostly about formatting, logging, allocation, or a tiny local co
 
 ## 5. Fault Model — Vocabulary, Not Checklist
 
-The labels below are a vocabulary for talking about distributed failure modes. They are **not** a checklist; do not assume your target needs all of them, and do not copy structural choices from other case studies. Each target deserves a case-specific analysis grounded in its own code, deployment context, and the open questions the brief is trying to answer.
+The labels below are a vocabulary for talking about distributed failure modes. They are **not** a checklist; do not assume your target needs all of them, and do not copy structural choices from other case studies. Each target deserves a case-specific analysis grounded in its own code, deployment context, and the open questions the brief is trying to answer. Its tests, comments, documentation, and issue history also say which failures it expects to survive and which it rules out (see `../guide.md` § Where Invariants, Faults, and Assumptions Come From). Record the result in the brief's § 3.3 Fault Model.
 
 > Byzantine / equivocation faults (BFT consensus) are not covered here — see `bft-analysis.md`. When the target is BFT, the Byzantine adversary composes with whichever non-Byzantine faults the target's deployment actually exposes.
 

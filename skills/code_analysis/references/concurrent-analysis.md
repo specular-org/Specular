@@ -166,7 +166,7 @@ If the issue depends entirely on language-level aliasing rules, provenance, or u
 
 ## 5. Fault Model — Vocabulary, Not Checklist
 
-The labels below are a vocabulary for talking about concurrent failure modes. They are **not** a checklist; do not assume your target needs all of them, or even any of them beyond what its actual code suggests. Each target deserves a case-specific analysis grounded in its own code evidence — when none of the labels fit, name the failure mode yourself and proceed.
+The labels below are a vocabulary for talking about concurrent failure modes. They are **not** a checklist; do not assume your target needs all of them, or even any of them beyond what the target itself suggests. Each target deserves a case-specific analysis grounded in its own evidence: its code, and what its tests, comments, documentation, and issue history say about the failures it expects and the usage it rules out (see `../guide.md` § Where Invariants, Faults, and Assumptions Come From). Record the result in the brief's § 3.3 Fault Model. When none of the labels fit, name the failure mode yourself and proceed.
 
 ### 5.1 Thread Interleaving / Action Granularity
 
