@@ -516,8 +516,6 @@ specular run [options] "name|owner/repository|language|reference"
 | `--enable-reviews` | Enable reviews between steps |
 | `--legacy-confirm` | Use one confirmation agent instead of per-finding agents |
 | `--confirm-first=MODE` | Confirm the code-analysis bug candidates before modeling; `only` stops there, `continue` then runs the full workflow; see [Confirm bugs during code analysis](#confirm-bugs-during-code-analysis) |
-| `--skip-analysis`, `--skip-specgen`, `--skip-harness` | Reuse earlier outputs |
-| `--skip-validate`, `--skip-confirmation`, `--skip-classification` | Reuse later outputs |
 | `--confirm-debate` | Add the adversarial confirmation debate in parallel Phase 4 mode |
 | `--orchestration=MODE` | `phased` (default) runs one agent session per step; `single-session` (experimental) runs analysis through validation and repairs in one agent session per target, with confirmation and classification still in separate sessions. With `--skip-analysis`, the main session starts at spec generation from existing Phase 1 outputs. Single-session runs also pin a short block of hard rules into every prompt and give agents a working-notes area, unless `SPECULAR_RULES` or `SPECULAR_NOTES` is set. `single-session` does not support `--byom`, `--ci-init`, `--confirm-first`, `--findings-from`, `--enable-reviews`, `--no-isolate`, `--skip-specgen`, `--skip-harness`, `--skip-validate`, or an `--agent-config` that routes `analyze`, `specgen`, `harness`, `validate`, or `repair` to a different profile than the main session |
 | `--skip-repair-loop` | Disable the confirmation back-edge repair loop |
