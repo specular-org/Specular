@@ -118,7 +118,10 @@ def managed_job(
                 if sigterm_exit is not None
                 else ""
             )
-            + f"Path({str(runtime.work / 'java.pid')!r}).write_text(str(os.getpid()))\n"
+            # Publish the PID atomically: the test reads it as soon as the file exists.
+            + f"pid = Path({str(runtime.work / 'java.pid')!r})\n"
+            + "pid.with_name('java.pid.tmp').write_text(str(os.getpid()))\n"
+            + "os.replace(pid.with_name('java.pid.tmp'), pid)\n"
             + "while True: time.sleep(0.05)\n"
         )
     owner = runtime.work / "agent.log"

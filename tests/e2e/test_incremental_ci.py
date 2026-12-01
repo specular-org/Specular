@@ -413,8 +413,9 @@ class IncrementalCLI(unittest.TestCase):
         result = self.run_ci("--incremental", f"--agent-config={config}", *(["--reconfirm-all"] if reconfirm else []))
         run = self.latest()
         work = run / "footest/.specular-output"
-        before = json.loads((work / "spec/MC-2-before.json").read_text())
+        # Check the exit status first so that a failed run reports its output.
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        before = json.loads((work / "spec/MC-2-before.json").read_text())
         if interrupt:
             # The invalid proposal is fixed once in the worker's own session; the verdict stands.
             self.assertIn("missing-evidence.tla", (work / "bug-confirmation.log").read_text())

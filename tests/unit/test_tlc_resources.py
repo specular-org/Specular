@@ -721,7 +721,8 @@ class TestOwnerCommand(ResourceCase):
         self.addCleanup(self.terminate, process)
 
         self.assertEqual(_wait_for_file(files["status"], timeout=10), "admitted\n")
-        self.assertEqual(int(_wait_for_file(pid_file, timeout=10)), process.pid)
+        # The JVM compiles Hold.java before main() runs, which can take a while on a loaded runner.
+        self.assertEqual(int(_wait_for_file(pid_file, timeout=60)), process.pid)
         ledger = self.ledger(str(self.root / "run"))
         token = next(iter(ledger["reservations"]))
         self.assertTrue(tr._reservation_is_live(tr._state_dir(str(self.root / "run")), token))

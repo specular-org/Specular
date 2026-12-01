@@ -65,7 +65,10 @@ class RunModelCheckTests(unittest.TestCase):
             "  exit 0\n"
             "fi\n"
             'printf \'%s\\n\' "$@" > "$FAKE_JAVA_LOG"\n'
-            'if [ -n "${FAKE_JAVA_PID:-}" ]; then printf \'%s\\n\' "$$" > "$FAKE_JAVA_PID"; fi\n'
+            # Publish the PID atomically: tests read it as soon as the file exists.
+            'if [ -n "${FAKE_JAVA_PID:-}" ]; then\n'
+            '  printf \'%s\\n\' "$$" > "$FAKE_JAVA_PID.tmp" && mv -f "$FAKE_JAVA_PID.tmp" "$FAKE_JAVA_PID"\n'
+            "fi\n"
             'if [ "${FAKE_JAVA_HOLD:-0}" = 1 ]; then\n'
             "  exec sleep 60\n"
             "fi\n"
