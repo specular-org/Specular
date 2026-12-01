@@ -90,3 +90,5 @@ docstring-code-format = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A hung test dumps every thread's stack instead of only hitting the CI job timeout.
+faulthandler_timeout = 300

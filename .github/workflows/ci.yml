@@ -79,6 +79,8 @@ jobs:
           python-version: "3.10"
       - name: Install uv
         uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.10"
       # Single source of truth for deps: the dev extra in pyproject.toml.
       - name: Install deps
         run: uv sync --locked --extra dev
@@ -95,7 +97,7 @@ jobs:
         run: uv run python tools/trace_debugger/tests/test_basic.py
       - name: tests
         # Bound concurrency on the standard runner and balance slow end-to-end tests.
-        run: uv run pytest tests/ -q -n 4 --dist worksteal --durations=20
+        run: uv run pytest tests/ -q -rs -n 4 --dist worksteal --durations=20
 
   typecheck:
     name: Type check (mypy)
@@ -108,6 +110,8 @@ jobs:
           python-version: "3.10"
       - name: Install uv
         uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.10"
       # .[dev] gives mypy `specular.*` plus pytest (the test runner). Scope +
       # strictness live in [tool.mypy].
       - name: Install deps

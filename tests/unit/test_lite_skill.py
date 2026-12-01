@@ -47,7 +47,7 @@ class LiteSkillTests(unittest.TestCase):
     def jar_bytes(member: str = "tlc2/TLC.class") -> bytes:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as jar:
-            jar.writestr(member, "fixture")
+            jar.writestr(zipfile.ZipInfo(member, date_time=(1980, 1, 1, 0, 0, 0)), "fixture")
         return buffer.getvalue()
 
     def test_bundle_matches_shared_sources(self) -> None:

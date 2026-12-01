@@ -226,7 +226,8 @@ else:
     if name == "CR-2" and (Path(__file__).parent / "fail-confirmation").exists():
         log.write_text("Interrupted fixture confirmation.\n")
         raise SystemExit(9)
-    time.sleep(0.3)
+    # Parallel workers must overlap even when the dispatcher starts them far apart on a loaded machine.
+    time.sleep(1.0)
     if name == "MC-1":
         (log.parent / "repair-request.body.md").write_text(
             "---\ntarget: SPEC_REPAIR\ncounterexample: spec/output/x.out\nscope:\n"

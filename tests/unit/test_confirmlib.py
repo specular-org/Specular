@@ -141,16 +141,11 @@ def _git_repo(path: Path) -> Path:
 class ConfirmCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp()
-        self._old = os.environ.get("SPECULAR_RUN_DIR")
-        os.environ["SPECULAR_RUN_DIR"] = self.tmp
-        self.addCleanup(self._restore)
-
-    def _restore(self) -> None:
-        if self._old is None:
-            os.environ.pop("SPECULAR_RUN_DIR", None)
-        else:
-            os.environ["SPECULAR_RUN_DIR"] = self._old
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        # Pipelines under test also set variables such as SPECULAR_TLC_SCOPE; restore all of them.
+        environment = mock.patch.dict(os.environ, {"SPECULAR_RUN_DIR": self.tmp})
+        environment.start()
+        self.addCleanup(environment.stop)
 
     def seed(self, name: str, findings: list[dict[str, Any]]) -> Workspace:
         ws = Workspace([name])

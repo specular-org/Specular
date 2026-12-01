@@ -44,7 +44,9 @@ class GateCase(unittest.TestCase):
 
     def _stash(self, var: str) -> None:
         old = os.environ.pop(var, None)
-        if old is not None:
+        if old is None:
+            self.addCleanup(os.environ.pop, var, None)
+        else:
             self.addCleanup(os.environ.__setitem__, var, old)
 
     # helpers

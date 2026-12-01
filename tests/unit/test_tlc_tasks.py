@@ -86,6 +86,20 @@ def wait_until(predicate: Any, timeout: float = 10) -> None:
         time.sleep(0.02)
 
 
+def fd_links(pid: int) -> dict[str, str]:
+    """Open descriptors of ``pid``; ones it closes while they are listed are skipped."""
+    links = {}
+    for path in Path(f"/proc/{pid}/fd").iterdir():
+        with contextlib.suppress(FileNotFoundError):
+            links[path.name] = os.readlink(path)
+    return links
+
+
+def wait_running(task_id: str) -> None:
+    """start_tlc may return before the worker is up on a loaded machine."""
+    wait_until(lambda: tasks.status(task_id)["status"] == "running")
+
+
 @contextlib.contextmanager
 def managed_job(
     runtime: wrappers.RunModelCheckTests,
@@ -421,21 +435,17 @@ def test_only_worker_holds_lifeline_write_end(
     with managed_job(runtime, monkeypatch) as job:
         _task_id, _path, worker_pid, process, control = job
         helper_pid = int((control / "lifeline.pid").read_text())
-        helper_pipes = {
-            path.readlink()
-            for path in Path(f"/proc/{helper_pid}/fd").iterdir()
-            if str(path.readlink()).startswith("pipe:")
-        }
+        helper_pipes = {link for link in fd_links(helper_pid).values() if link.startswith("pipe:")}
         lifelines = []
-        for path in Path(f"/proc/{worker_pid}/fd").iterdir():
-            if path.readlink() not in helper_pipes:
+        for fd, link in fd_links(worker_pid).items():
+            if link not in helper_pipes:
                 continue
-            info = Path(f"/proc/{worker_pid}/fdinfo/{path.name}").read_text()
+            info = Path(f"/proc/{worker_pid}/fdinfo/{fd}").read_text()
             flags = next(line.split()[1] for line in info.splitlines() if line.startswith("flags:"))
             if int(flags, 8) & os.O_ACCMODE == os.O_WRONLY:
-                lifelines.append(path.readlink())
+                lifelines.append(link)
         assert len(lifelines) == 1
-        assert lifelines[0] not in {path.readlink() for path in Path(f"/proc/{process.pid}/fd").iterdir()}
+        assert lifelines[0] not in fd_links(process.pid).values()
         os.kill(worker_pid, signal.SIGKILL)
         wait_until(lambda: not process.running())
 
@@ -444,14 +454,15 @@ def test_only_worker_holds_lifeline_write_end(
 async def test_worker_loss_does_not_stop_another_managed_task(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FAKE_JAVA_SECONDS", "3")
+    monkeypatch.setenv("FAKE_JAVA_SECONDS", "5")
     first = await tasks.start_tlc(**start_args(runtime))
     second = await tasks.start_tlc(**start_args(runtime))
+    wait_running(first["task_id"])
+    wait_running(second["task_id"])
     first_path = tasks.task_path(first["task_id"])
     worker_pid = json.loads((first_path / "worker.json").read_text())["pid"]
     os.kill(worker_pid, signal.SIGKILL)
-    await asyncio.sleep(0.3)
-    assert tasks.status(first["task_id"])["status"] == "interrupted"
+    wait_until(lambda: tasks.status(first["task_id"])["status"] == "interrupted")
     assert tasks.status(second["task_id"])["status"] == "running"
     result = await tasks.wait_tlc([second["task_id"]], timeout_seconds=10)
     assert result["tasks"][0]["status"] == "exited"
@@ -483,6 +494,7 @@ async def test_wait_timeout_and_cancellation_do_not_restart_or_stop_tlc(
     monkeypatch.setenv("FAKE_JAVA_SECONDS", "3")
     started = await tasks.start_tlc(**start_args(runtime))
     task_id = started["task_id"]
+    wait_running(task_id)
     timed = await tasks.wait_tlc([task_id], timeout_seconds=0)
     assert timed["outcome"] == "wait_timeout"
     waiter = asyncio.create_task(tasks.wait_tlc([task_id]))
@@ -500,19 +512,20 @@ async def test_wait_timeout_and_cancellation_do_not_restart_or_stop_tlc(
 async def test_client_wait_limit_ends_long_waits_early(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FAKE_JAVA_SECONDS", "4")
+    monkeypatch.setenv("FAKE_JAVA_SECONDS", "8")
     started = await tasks.start_tlc(**start_args(runtime))
+    wait_running(started["task_id"])
     monkeypatch.setenv(tasks.WAIT_LIMIT_ENV, "1")
     began = time.monotonic()
     timed = await tasks.wait_tlc([started["task_id"]])  # default: up to an hour
     assert timed["outcome"] == "wait_timeout" and "Call wait_tlc again" in timed["instruction"]
-    assert time.monotonic() - began < 3
+    assert time.monotonic() - began < 5
     assert tasks.status(started["task_id"])["status"] == "running"
     for ignored in ("0", "-5", "junk", str(tasks.MAX_WAIT_SECONDS + 1)):
         monkeypatch.setenv(tasks.WAIT_LIMIT_ENV, ignored)
         assert tasks._client_wait_limit() == tasks.MAX_WAIT_SECONDS
     monkeypatch.delenv(tasks.WAIT_LIMIT_ENV)
-    result = await tasks.wait_tlc([started["task_id"]], timeout_seconds=10)
+    result = await tasks.wait_tlc([started["task_id"]], timeout_seconds=30)
     assert result["tasks"][0]["exit_code"] == 0
 
 
@@ -549,6 +562,7 @@ async def test_explicit_owner_cleanup_stops_only_owned_tasks(
 ) -> None:
     monkeypatch.setenv("FAKE_JAVA_SECONDS", "3")
     started = await tasks.start_tlc(**start_args(runtime))
+    wait_running(started["task_id"])
     tasks.stop_owned_tasks(runtime.work, runtime.work / "another-agent.log")
     assert tasks.status(started["task_id"])["status"] == "running"
     tasks.stop_owned_tasks(runtime.work, runtime.work / "agent.log")
@@ -808,15 +822,15 @@ async def test_real_mcp_disconnect_and_reconnect_reuses_task(
 def test_pi_start_returns_before_tlc_exits(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FAKE_JAVA_SECONDS", "3")
+    monkeypatch.setenv("FAKE_JAVA_SECONDS", "30")
     result = subprocess.run(
         [sys.executable, str(Path(tasks.__file__)), "start_tlc", json.dumps(start_args(runtime))],
         capture_output=True,
         text=True,
-        timeout=2,
+        timeout=20,
     )
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["status"] == "running"
+    assert json.loads(result.stdout)["status"] in {"starting", "running"}
 
 
 def test_lost_worker_is_not_success(runtime: wrappers.RunModelCheckTests) -> None:
@@ -926,7 +940,8 @@ def sandbox_job(
         "  pending=asyncio.create_task(t.wait_tlc([s['task_id']]))\n"
         "  await asyncio.sleep(0.1); pending.cancel()\n"
         "  with contextlib.suppress(asyncio.CancelledError): await pending\n"
-        f" Path({str(ready)!r}).write_text(json.dumps(t.status(s['task_id'])))\n"
+        # Publish atomically: the host reads the file as soon as it exists.
+        f" r=Path({str(ready)!r}); n=r.with_suffix('.tmp'); n.write_text(json.dumps(t.status(s['task_id']))); n.replace(r)\n"
         " print(json.dumps(await t.wait_tlc([s['task_id']],timeout_seconds=20)))\n"
         "asyncio.run(run())\n"
     )

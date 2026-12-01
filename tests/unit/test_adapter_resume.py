@@ -192,7 +192,7 @@ class TestResumeState(unittest.TestCase):
                 *,
                 follow_symlinks: bool = True,
             ) -> None:
-                barrier.wait(timeout=2)
+                barrier.wait(timeout=30)
                 real_link(source, destination, follow_symlinks=follow_symlinks)
 
             def capture(session_id: str) -> Exception | None:

@@ -66,6 +66,8 @@ _VOLATILE = (
     "SPECULAR_MANUAL_RESUME",
     "SPECULAR_FRESH_CONTEXT",
     "SPECULAR_RUN_LOCK_FD",
+    # Fixture reports must not be appended to the real job summary when the tests run on GitHub Actions.
+    "GITHUB_STEP_SUMMARY",
 )
 
 ALL_PHASE_SKIPS = (

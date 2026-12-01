@@ -206,7 +206,7 @@ class RunModelCheckTests(unittest.TestCase):
         )
         self.addCleanup(self._terminate, wrapper.pid)
 
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 30
         ledger_files: list[Path] = []
         while time.monotonic() < deadline:
             ledger_files = list((self.root / "resources").glob("*/ledger.json"))
@@ -251,7 +251,7 @@ class RunModelCheckTests(unittest.TestCase):
             stderr=subprocess.DEVNULL,
         )
         try:
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 30
             ledger_files: list[Path] = []
             while time.monotonic() < deadline:
                 ledger_files = list((self.root / "resources").glob("*/ledger.json"))
@@ -282,7 +282,7 @@ class RunModelCheckTests(unittest.TestCase):
         )
         owner_pid = 0
         try:
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 30
             watchdog_pid = 0
             while time.monotonic() < deadline:
                 ledger_files = list((self.root / "resources").glob("*/ledger.json"))
@@ -364,7 +364,7 @@ class RunModelCheckTests(unittest.TestCase):
         pid = int(pid_file.read_text().strip())
         self.addCleanup(self._terminate, pid)
         os.kill(pid, 0)
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 30
         while not self.java_log.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue(self.java_log.exists(), "admitted background TLC did not start")
@@ -386,7 +386,7 @@ class RunModelCheckTests(unittest.TestCase):
         self.assertTrue((registry / f"{owner_pid}.pid").is_file())
 
         os.kill(wrapper_pid, signal.SIGKILL)
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             live, incomplete = sg._live_pid_files(gate_dir)
             if any(pid == owner_pid for _path, pid in live):
@@ -433,7 +433,7 @@ class RunModelCheckTests(unittest.TestCase):
             stderr=subprocess.PIPE,
             text=True,
         )
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 30
         candidate_locks: list[Path] = []
         while time.monotonic() < deadline:
             candidate_locks = list((state / "leases").glob("*.lock"))

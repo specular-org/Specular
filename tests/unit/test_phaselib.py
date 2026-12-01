@@ -83,7 +83,15 @@ def _running_tlc_task(case: unittest.TestCase, work: Path, owner: Path) -> tuple
     return job, finish
 
 
-def _finish_after(trigger: Path, finish: Callable[[], None], delay: float = 0.3) -> threading.Thread:
+def _is_running(pid: int) -> bool:
+    """Whether ``pid`` exists and is not a zombie; the process may exit while its status is read."""
+    try:
+        return "State:\tZ" not in Path(f"/proc/{pid}/status").read_text(errors="replace")
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def _finish_after(trigger: Path, finish: Callable[[], None], delay: float = 2.0) -> threading.Thread:
     """Finish a task shortly after ``trigger`` appears (e.g. once the first agent attempt ran)."""
 
     def run() -> None:
@@ -4308,9 +4316,12 @@ class TestProgressReporting(PhaseCase):
     def test_sustained_agent_output_gets_sparse_status(self) -> None:
         self.write_adapter(
             'printf "starting\\n" > "$SPECULAR_WORK_DIR/agent.log"\n'
-            "sleep 0.02\n"
-            'printf "working\\n" >> "$SPECULAR_WORK_DIR/agent.log"\n'
-            "sleep 0.02\n"
+            "i=0\n"
+            "while [ $i -lt 50 ]; do\n"
+            "  sleep 0.02\n"
+            '  printf "working\\n" >> "$SPECULAR_WORK_DIR/agent.log"\n'
+            "  i=$((i + 1))\n"
+            "done\n"
         )
         rc, out = self.run_fake()
         self.assertEqual(rc, 0, out)
@@ -4514,17 +4525,10 @@ class TestProgressReporting(PhaseCase):
         )
         try:
             phaselib.Phase._terminate_agents([agent], announce=False)
-            deadline = time.time() + 1.0
-            while Path(f"/proc/{child_pid}/status").exists() and time.time() < deadline:
-                status = Path(f"/proc/{child_pid}/status").read_text(errors="replace")
-                if "State:\tZ" in status:
-                    break
+            deadline = time.time() + 10.0
+            while _is_running(child_pid) and time.time() < deadline:
                 time.sleep(0.01)
-            status_path = Path(f"/proc/{child_pid}/status")
-            self.assertTrue(
-                not status_path.exists() or "State:\tZ" in status_path.read_text(errors="replace"),
-                "SIGTERM-ignoring descendant remained active",
-            )
+            self.assertFalse(_is_running(child_pid), "SIGTERM-ignoring descendant remained active")
         finally:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -4627,7 +4631,7 @@ class TestProgressReporting(PhaseCase):
                     ["sh", "-c", f"sleep 30 & echo $!; exit {rc}"], stdout=subprocess.PIPE, start_new_session=True
                 )
                 assert proc.stdout is not None
-                child = Path(f"/proc/{int(proc.stdout.readline())}/status")
+                child = int(proc.stdout.readline())
                 proc.stdout.close()
                 proc.wait()
                 agent = RunningAgent(
@@ -4647,8 +4651,8 @@ class TestProgressReporting(PhaseCase):
                 self.assertEqual((live, completed), ([], [(agent, rc)]))
                 self.assertEqual((job / "stop.json").is_file(), stopped)
                 # The adapter's own session never outlives it.
-                deadline = time.time() + 1.0
-                while child.exists() and "State:\tZ" not in child.read_text(errors="replace"):
+                deadline = time.time() + 10.0
+                while _is_running(child):
                     self.assertLess(time.time(), deadline, "adapter background process remained active")
                     time.sleep(0.01)
 
@@ -5002,7 +5006,7 @@ class TestProgressReporting(PhaseCase):
             'mkdir -p "$job"\n'
             'printf \'{"owner": "%s"}\' "$owner" > "$job/request.json"\n'
             f'while [ ! -e "{marks}/b-done" ]; do sleep 0.01; done\n'
-            "sleep 0.1\n"
+            "sleep 1\n"
             "exit 76\n"
         )
         self.patch_attr(phaselib, "AGENT_TERMINATION_GRACE_SECONDS", 0.05)
