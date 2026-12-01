@@ -990,6 +990,7 @@ class TestParsing(TmpCwd):
                 "--skip-validate",
                 "--skip-repair-loop",
                 "--max-repair-rounds=2",
+                "--reconfirm-all",
                 "--max-parallel=4",
                 "--model=gpt-5.5",
                 "--effort=high",
@@ -1003,6 +1004,7 @@ class TestParsing(TmpCwd):
         self.assertTrue(p.skip_validation)
         self.assertTrue(p.skip_repair_loop)
         self.assertEqual(p.max_repair_rounds, "2")
+        self.assertTrue(p.reconfirm_all)
         self.assertEqual(p.max_parallel, "4")
         self.assertEqual(p.model, "gpt-5.5")
         self.assertEqual(p.effort, "high")
@@ -1367,8 +1369,8 @@ class TestParsing(TmpCwd):
     def test_policy_retry_default_and_explicit_value_are_forwarded(self) -> None:
         default = pl.Pipeline()
         self.assertIsNone(default.parse_args(["t|g|l|r"]))
-        self.assertEqual(default.policy_retries, 20)
-        self.assertIn("--policy-retries=20", default._phase_args(["t"]))
+        self.assertEqual(default.policy_retries, 40)
+        self.assertIn("--policy-retries=40", default._phase_args(["t"]))
 
         explicit = pl.Pipeline()
         self.assertIsNone(explicit.parse_args(["--policy-retries=100", "t|g|l|r"]))
@@ -2419,6 +2421,22 @@ class TestRepairLoop(RRDirCase):
         self.assertEqual(rounds, [1])
         self.assertEqual(calls, [("footest", 1, ["MC-1", "MC-2"])])
         self.assertFalse((self.rr_dir.parent / "confirmation-generation.json").exists())
+
+    def test_reconfirm_all_reaches_the_repair_dispatcher(self) -> None:
+        launched: list[list[str]] = []
+
+        def launcher(script: str, args: list[str]) -> None:
+            launched.append(args)
+
+        self.p._run_launcher = launcher  # type: ignore[method-assign]
+        for reconfirm_all in (False, True):
+            with self.subTest(reconfirm_all=reconfirm_all):
+                self.p.reconfirm_all = reconfirm_all
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.p._run_repair_result_dispatcher("footest", 1, "0" * 32, ["MC-1", "MC-2"])
+                self.assertEqual("--reconfirm-all" in launched[-1], reconfirm_all)
+                self.assertIn("REPAIR ROUND 1: PHASE 4 (2 current violation(s): MC-1, MC-2)", out.getvalue())
 
     def test_success_without_consuming_is_failure_and_keeps_request_open(self) -> None:
         make_rr(self.rr_dir, "RR-1", "OPEN")

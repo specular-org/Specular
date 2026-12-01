@@ -374,7 +374,7 @@ Methodology — use these installed skills and follow them exactly:
 - {prompt_skill_ids("bug-confirmation")} — apply its repair-request format, request state machine, and per-request repair procedure (how to repair each target, the full-trace soundness gate, and the OPEN → IN_REPAIR → CONSUMED transitions you own).
 - {prompt_skill_ids("validation-workflow")} — repair and re-validate without overfitting, including the {prompt_skill_ids("tla-trace-workflow")} and {prompt_skill_ids("tla-checking-workflow")} skills it delegates to.
 
-Run the complete conformance pass (full trace validation and model checking), update the existing evidence and each request's History, write the current violations to `{spec}/findings.json`, and mark each processed request CONSUMED. Do not run confirmation yourself, and do not edit `confirmed-bugs.md`. Then request confirmation again and follow the yield instruction; Specular confirms exactly the violations in `findings.json`.
+Run the complete conformance pass (full trace validation and model checking), update the existing evidence and each request's History, write the current violations to `{spec}/findings.json`, and mark each processed request CONSUMED. Do not run confirmation yourself, and do not edit `confirmed-bugs.md`. Then request confirmation again and follow the yield instruction; Specular confirms the violations in `findings.json` that the repairs can have changed and keeps the other verdicts.
 """
 
 
@@ -452,7 +452,7 @@ Options:
   --check             Only verify repos exist
   --max-parallel=N    Max concurrent agents (default: 1)
   --max-turns=N       Max agent turns (default: 0 = unlimited)
-  --policy-retries=N  Policy-block continuation retries (default: 20; 0 disables)
+  --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)

@@ -10,7 +10,9 @@ partial-delivery return codes, and idempotent retry.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -760,7 +762,7 @@ class TestConfirmConfigCompatibility(ConfirmCase):
         self.assertEqual(cfg.prompt_extra, "EXTRA")
         self.assertIsNone(cfg.model)
         self.assertIsNone(cfg.effort)
-        self.assertEqual(cfg.policy_retries, 20)
+        self.assertEqual(cfg.policy_retries, 40)
 
     def test_turn_threads_explicit_empty_tuning(self) -> None:
         ws = Workspace(["T"])
@@ -811,6 +813,11 @@ class TestConfirmConfigCompatibility(ConfirmCase):
         self.assertIn(
             "--repair-round requires --repair-token",
             str(phase.validate_options({"repair_round": "2"})),
+        )
+        self.assertIsNone(phase.validate_options({**valid, "reconfirm_all": True}))
+        self.assertIn(
+            "--reconfirm-all requires --repair-round",
+            str(phase.validate_options({"reconfirm_all": True})),
         )
 
     def test_phase_prompts_route_repair_results_without_reconfirming_everything(self) -> None:
@@ -3105,6 +3112,253 @@ class TestRepairScopedConfirmation(ConfirmCase):
             self.assertEqual(C.run_parallel_confirmation(cfg), 0)
         self.assertEqual(json.loads(verdict_path.read_text())["body"].count("## Repair round 1 evidence"), 1)
 
+    def settled(self, ws: Workspace, name: str, fid: str, status: str, **marker: object) -> dict[str, Any]:
+        """A current violation that already has ``status``, optionally marked by the repair."""
+        data: dict[str, Any] = self.mc(ws, name, fid)
+        if status == "REPRODUCED":
+            repro = ws.work_dir(name) / "repro" / f"test_bug{fid}_x.py"
+            repro.parent.mkdir(parents=True, exist_ok=True)
+            repro.write_text("assert bug\n")
+        self.save_terminal(ws, name, data, status, f"EARLIER {fid} EVIDENCE")
+        return {**data, **marker}
+
+    def run_repair_pass(self, cfg: C.ConfirmConfig, verdict: str = "MASKED") -> tuple[list[str], dict[str, str]]:
+        calls: list[str] = []
+        prompts: dict[str, str] = {}
+
+        def agent(*args: object, **_kwargs: object) -> tuple[int, str]:
+            fid = Path(str(args[2])).parent.name
+            calls.append(fid)
+            prompts[fid] = str(args[1])
+            return (0, _response(verdict, f"NEW {fid} ANALYSIS"))
+
+        with mock.patch.object(C, "run_agent_blocking", agent):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        return calls, prompts
+
+    def test_settled_violations_keep_their_verdict_and_only_new_ones_run(self) -> None:
+        name = "T"
+        ws = Workspace([name])
+        old_mc = self.mc(ws, name, "MC-1", "old artifact")
+        spec = ws.work_dir(name) / "spec"
+        spec.mkdir(parents=True, exist_ok=True)
+        (spec / "candidates.json").write_text(json.dumps({"findings": [old_mc]}))
+        rr = self.consume_pending(ws, name, old_mc)
+        statuses = {"MC-2": "REPRODUCED", "MC-3": "MASKED", "MC-4": "ENV_LIMITED", "MC-5": "NEEDS MORE INFO"}
+        current = [self.settled(ws, name, fid, status) for fid, status in statuses.items()]
+        current.append(self.mc(ws, name, "MC-6", "new violation"))
+        verdicts = {fid: ws.work_dir(name) / "confirmation" / fid / "verdict.json" for fid in statuses}
+        before = {fid: path.read_bytes() for fid, path in verdicts.items()}
+        cfg = self.commit(ws, name, current, [rr])
+
+        self.assertEqual(C.repair_confirmation_ids(ws.work_dir(name), self.committed(ws, name)), ["MC-6"])
+        calls, _prompts = self.run_repair_pass(cfg)
+
+        self.assertEqual(calls, ["MC-6"])
+        self.assertEqual({fid: path.read_bytes() for fid, path in verdicts.items()}, before)
+        report = (ws.work_dir(name) / "confirmed-bugs.md").read_text()
+        for fid, status in statuses.items():
+            self.assertIn(f"| {fid} | {status} |", report)
+            self.assertIn(f"EARLIER {fid} EVIDENCE", report)
+        self.assertIn("| MC-6 | MASKED |", report)
+        log = (ws.work_dir(name) / "bug-confirmation.log").read_text()
+        self.assertIn("4 current violation(s) keep their verdict", log)
+        self.assertIn("1 of 5 current repair violations", log)
+
+    def committed(self, ws: Workspace, name: str) -> dict[str, Any]:
+        doc = json.loads((ws.work_dir(name) / "spec" / ".repair-phase3-commit.json").read_text())
+        assert isinstance(doc, dict)
+        return doc
+
+    def test_violation_marked_by_this_repair_runs_again_unless_reproduced(self) -> None:
+        name = "T"
+        ws = Workspace([name])
+        old_mc = self.mc(ws, name, "MC-1", "old artifact")
+        spec = ws.work_dir(name) / "spec"
+        spec.mkdir(parents=True, exist_ok=True)
+        (spec / "candidates.json").write_text(json.dumps({"findings": [old_mc]}))
+        rr = self.consume_pending(ws, name, old_mc)
+        current = [
+            self.settled(ws, name, "MC-2", "REPRODUCED", affected_by_repair=[rr]),
+            self.settled(ws, name, "MC-3", "MASKED", affected_by_repair=[rr]),
+            # A marker left over from an earlier round does not run the finding again.
+            self.settled(ws, name, "MC-4", "MASKED", affected_by_repair=["RR-900"]),
+            # A marker that names no request cannot be dated, so it counts.
+            self.settled(ws, name, "MC-5", "ENV_LIMITED", affected_by_repair=True),
+            self.settled(ws, name, "MC-7", "MASKED"),
+        ]
+        cfg = self.commit(ws, name, current, [rr])
+
+        self.assertEqual(C.repair_confirmation_ids(ws.work_dir(name), self.committed(ws, name)), ["MC-3", "MC-5"])
+        calls, prompts = self.run_repair_pass(cfg, "NEEDS MORE INFO")
+
+        self.assertEqual(calls, ["MC-3", "MC-5"])
+        request = str((spec / "repair-requests" / f"{rr}.md").absolute())
+        self.assertIn("This is not a fresh confirmation", prompts["MC-3"])
+        self.assertIn(f"Changed by the repair of another finding**: `{request}`", prompts["MC-3"])
+        self.assertIn("fixed the model; original CE is gone", prompts["MC-3"])
+        self.assertNotIn("Changed by the repair of another finding", prompts["MC-5"])
+        report = (ws.work_dir(name) / "confirmed-bugs.md").read_text()
+        self.assertIn("| MC-2 | REPRODUCED |", report)
+        self.assertIn("| MC-3 | NEEDS MORE INFO |", report)
+        self.assertIn("EARLIER MC-3 EVIDENCE", report)
+        self.assertIn("NEW MC-3 ANALYSIS", report)
+        self.assertIn("| MC-4 | MASKED |", report)
+        self.assertIn("| MC-5 | NEEDS MORE INFO |", report)
+        self.assertIn("| MC-7 | MASKED |", report)
+
+        # A retry of the same committed pass starts no agent again.
+        with mock.patch.object(C, "run_agent_blocking", _boom):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+
+    def test_reconfirm_all_runs_every_current_violation(self) -> None:
+        name = "T"
+        ws = Workspace([name])
+        old_mc = self.mc(ws, name, "MC-1", "old artifact")
+        spec = ws.work_dir(name) / "spec"
+        spec.mkdir(parents=True, exist_ok=True)
+        (spec / "candidates.json").write_text(json.dumps({"findings": [old_mc]}))
+        rr = self.consume_pending(ws, name, old_mc)
+        current = [self.settled(ws, name, "MC-2", "REPRODUCED"), self.settled(ws, name, "MC-3", "MASKED")]
+        cfg = self.commit(ws, name, current, [rr])
+        cfg.reconfirm_all = True
+
+        calls, _prompts = self.run_repair_pass(cfg)
+
+        self.assertEqual(calls, ["MC-2", "MC-3"])
+        self.assertNotIn("keep their verdict", (ws.work_dir(name) / "bug-confirmation.log").read_text())
+
+    def test_interrupted_reconfirmation_finishes_instead_of_keeping_the_old_verdict(self) -> None:
+        name = "T"
+        ws = Workspace([name])
+        old_mc = self.mc(ws, name, "MC-1", "old artifact")
+        spec = ws.work_dir(name) / "spec"
+        spec.mkdir(parents=True, exist_ok=True)
+        (spec / "candidates.json").write_text(json.dumps({"findings": [old_mc]}))
+        rr = self.consume_pending(ws, name, old_mc)
+        current = [self.settled(ws, name, "MC-2", "MASKED"), self.settled(ws, name, "MC-3", "MASKED")]
+        cfg = self.commit(ws, name, current, [rr])
+
+        with mock.patch.object(C, "_interrupted_finding_ids", return_value=["MC-3"]):
+            calls, _prompts = self.run_repair_pass(cfg)
+
+        self.assertEqual(calls, ["MC-3"])
+
+    def test_kept_finding_whose_issue_proposal_the_repair_broke_keeps_its_verdict(self) -> None:
+        name = "T"
+        ws = Workspace([name])
+        work = ws.work_dir(name)
+        old_mc = self.mc(ws, name, "MC-1", "old artifact")
+        spec = work / "spec"
+        (spec / "candidates.json").write_text(json.dumps({"findings": [old_mc]}))
+        source = Path(self.tmp) / "source"
+        source.mkdir()
+        (source / "logic.txt").write_text("BUG\n")
+        persistent_findings.configure(work, source, "fixture-run")
+        rr = self.consume_pending(ws, name, old_mc)
+        kept = self.settled(ws, name, "MC-2", "REPRODUCED")
+        (spec / "MC_hunt_old.cfg").write_text("INVARIANT Inv\n")
+        proposal = {
+            "id": "MC-2",
+            "status": "REPRODUCED",
+            "source": "model-checking",
+            "title": "Surviving defect",
+            "cause": "Fixture cause",
+            "trigger": "Fixture trigger",
+            "consequence": "Fixture consequence",
+            "sites": ["logic.txt"],
+            "actions": [],
+            "invariants": ["Inv"],
+            "premises": ["Fixture premise"],
+            "dependencies": [{"root": "source", "path": "logic.txt"}, {"root": "work", "path": "spec/MC_hunt_old.cfg"}],
+            "evidence": ["repro/test_bugMC-2_x.py"],
+        }
+        proposal_path = work / "confirmation" / "MC-2" / "issue.json"
+        proposal_path.write_text(json.dumps(proposal))
+        self.assertIsNone(
+            C._issue_proposal_error(self.cfg(ws, name), C.Finding(kept, proposal_path.parent), "REPRODUCED")
+        )
+        (spec / "MC_hunt_old.cfg").unlink()  # the repair replaced this configuration
+        cfg = self.commit(ws, name, [kept], [rr])
+
+        with mock.patch.object(C, "run_agent_blocking", _boom):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+
+        self.assertFalse(proposal_path.exists())
+        self.assertTrue((proposal_path.parent / persistent_findings.SET_ASIDE_PROPOSAL).is_file())
+        self.assertIn("**Persistence**", json.loads((proposal_path.parent / "verdict.json").read_text())["body"])
+        report = (work / "confirmed-bugs.md").read_text()
+        self.assertIn("| MC-2 | REPRODUCED |", report)
+        self.assertIn("**Persistence**", report)
+        persistent_findings.finalize_confirmation(work)
+        self.assertFalse(persistent_findings.load(work, "MC-2")["reusable"])
+
+    def test_pipeline_keeps_reproduced_bugs_without_agents_or_a_quota_wait(self) -> None:
+        """The repaired artifacts are gone and every remaining violation is already reproduced."""
+        name = "T"
+        ws = Workspace([name])
+        old_mc = self.mc(ws, name, "MC-1", "old artifact")
+        spec = ws.work_dir(name) / "spec"
+        spec.mkdir(parents=True, exist_ok=True)
+        cfg = self.cfg(ws, name)
+        old_finding = C.Finding(old_mc, ws.work_dir(name) / "confirmation" / "MC-1")
+        old_finding.fdir.mkdir(parents=True, exist_ok=True)
+        (old_finding.fdir / "repair-request.body.md").write_text(TestMergeRR.AGENT_BODY)
+        pending = C.Outcome(old_finding, "PENDING REPAIR", True, 0, "ORIGINAL PENDING EVIDENCE", bug_no=1)
+        pending.rr = C.allocate_rr(cfg, pending)
+        C._save_verdict(pending, cfg)
+        reproduced = [self.settled(ws, name, fid, "REPRODUCED") for fid in ("MC-2", "MC-3")]
+        outcomes = [pending]
+        for number, data in enumerate(reproduced, 2):
+            finding = C.Finding(data, ws.work_dir(name) / "confirmation" / data["id"])
+            outcomes.append(C.Outcome(finding, "REPRODUCED", True, 0, f"EARLIER {data['id']} EVIDENCE", bug_no=number))
+        (spec / "candidates.json").write_text(json.dumps({"findings": [old_mc, *reproduced]}))
+        C.aggregate(cfg, outcomes)
+
+        rr = spec / "repair-requests" / f"{pending.rr}.md"
+        repo = _git_repo(Path(self.tmp) / "artifact")
+        pipeline = PL.Pipeline()
+        pipeline.targets = [name]
+        pipeline.run_dir = Path(self.tmp)
+        pipeline.max_parallel = "1"
+        pipeline.artifact = str(repo)
+        pipeline._artifact_given = True
+        waits: list[str] = []
+
+        def wait(phase: str, **_kwargs: object) -> None:
+            waits.append(phase)
+
+        pipeline.wait_for_phase_quota = wait  # type: ignore[method-assign]
+
+        def phase3(round_: int, names: list[str] | None = None) -> None:
+            PL.rr_set_status(rr, "CONSUMED", "r1 (phase3-repair): fixed the model; original CE is gone")
+            (spec / "findings.json").write_text(json.dumps({"findings": reproduced}))
+            pipeline.publish_repair_phase3_commit(round_, [name])
+
+        pipeline.run_phase3_repair = phase3  # type: ignore[method-assign]
+
+        def in_process_launcher(script: str, args: list[str]) -> None:
+            code = PhaseLib.BugConfirmationPhase().run(args)
+            if code:
+                raise SystemExit(code)
+
+        pipeline._run_launcher = in_process_launcher  # type: ignore[method-assign]
+        out = io.StringIO()
+        with mock.patch.object(C, "run_agent_blocking", _boom), contextlib.redirect_stdout(out):
+            self.assertEqual(pipeline.run_repair_loop(), {name})
+
+        self.assertEqual(waits, ["repair"])
+        self.assertIn(
+            "REPAIR ROUND 1: RESULT RECONCILIATION (2 current violation(s) keep their verdict; "
+            "no Phase 4 finding agents)",
+            out.getvalue(),
+        )
+        report = (ws.work_dir(name) / "confirmed-bugs.md").read_text()
+        self.assertIn("| MC-1 | FALSE POSITIVE |", report)
+        self.assertIn("| MC-2 | REPRODUCED |", report)
+        self.assertIn("| MC-3 | REPRODUCED |", report)
+        self.assertFalse((spec / ".repair-phase3-commit.json").exists())
+
     def test_pipeline_repair_canary_runs_the_real_scoped_phase_and_report_merge(self) -> None:
         """Wire the real pipeline dispatcher through the real Phase-4 phase."""
         name = "T"
@@ -3877,6 +4131,7 @@ class TestCacheContracts(ConfirmCase):
             ("opencode", "OPENCODE_MODEL", "zai/glm-5.2", "OPENCODE_EFFORT", "high"),
             ("pi", "PI_MODEL", "openai/gpt-5.5", "PI_EFFORT", "xhigh"),
             ("agy", "AGY_MODEL", "gemini-4-neon-high", "AGY_EFFORT", "high"),
+            ("cursor-cli", "CURSOR_MODEL", "grok-4.7-low", "CURSOR_EFFORT", "low"),
         )
         for adapter, model_source, model_value, effort_source, effort_value in cases:
             with (

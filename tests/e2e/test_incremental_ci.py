@@ -392,13 +392,16 @@ class IncrementalCLI(unittest.TestCase):
         self.assertEqual(sum(e["kind"] == "start" and e["name"] == "main" for e in events), 3)
         self.assertFalse((work / "spec/final-result.json").exists())
 
+    def test_repair_keeps_a_reproduced_finding_and_its_record_follows_the_repaired_model(self) -> None:
+        self._check_model_dependency_reconfirmation(reconfirm=False)
+
     def test_reconfirmation_refreshes_recorded_model_dependencies(self) -> None:
-        self._check_model_dependency_reconfirmation(interrupt=False)
+        self._check_model_dependency_reconfirmation(reconfirm=True)
 
     def test_reconfirmation_proposal_validation_failure_is_fixed_in_the_worker_session(self) -> None:
-        self._check_model_dependency_reconfirmation(interrupt=True)
+        self._check_model_dependency_reconfirmation(reconfirm=True, interrupt=True)
 
-    def _check_model_dependency_reconfirmation(self, *, interrupt: bool) -> None:
+    def _check_model_dependency_reconfirmation(self, *, reconfirm: bool, interrupt: bool = False) -> None:
         self.initialize()
         self.change_source("new candidates\n")
         config = self.confirmation_fixture()
@@ -406,7 +409,8 @@ class IncrementalCLI(unittest.TestCase):
         (self.adapter.parent / "reconfirm-model-dependency").touch()
         if interrupt:
             (self.adapter.parent / "interrupt-model-record").touch()
-        result = self.run_ci("--incremental", f"--agent-config={config}")
+        # MC-2 is reproduced, so the repair of MC-1 confirms it again only on request.
+        result = self.run_ci("--incremental", f"--agent-config={config}", *(["--reconfirm-all"] if reconfirm else []))
         run = self.latest()
         work = run / "footest/.specular-output"
         before = json.loads((work / "spec/MC-2-before.json").read_text())
@@ -428,7 +432,7 @@ class IncrementalCLI(unittest.TestCase):
         events = [json.loads(line) for line in (work / "dispatch.jsonl").read_text().splitlines()]
         starts = [event["name"] for event in events if event["kind"] == "start"]
         self.assertEqual(starts.count("MC-1"), 1)
-        self.assertEqual(starts.count("MC-2"), 3 if interrupt else 2)
+        self.assertEqual(starts.count("MC-2"), 1 + reconfirm + interrupt)
         self.assertEqual(starts.count("main"), 3)
         self.assertEqual(json.loads((run / "ci-result.json").read_text())["verdict"], "FAIL")
 
@@ -480,7 +484,7 @@ class IncrementalCLI(unittest.TestCase):
         run = self.latest()
         meta = json.loads((run / "run.json").read_text())
         for config in (meta, meta["resume_configuration"]):
-            self.assertEqual(config["policy_retries"], 20)
+            self.assertEqual(config["policy_retries"], 40)
             self.assertEqual(config["transient_resumes"], 20)
         work = run / "footest/.specular-output"
         self.assertEqual(len(list((work / ".context-control").glob("invocation-*"))), 3)

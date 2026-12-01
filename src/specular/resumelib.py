@@ -55,7 +55,16 @@ class ResumeClaim:
     transient_attempt: int = 0
     invocation_attempt: int = 0
     retry_reason: str = "fresh"
+    # Policy-recovery ladder position (specular.policy_recovery.Ladder).
+    policy_conversation: int = 0
+    policy_continuations: int = 0
+    policy_compactions: int = 0
+    policy_stalled: int = 0
+    policy_fresh_pending: bool = False
 
+
+# Ladder counters a cursor update may carry; absent in records written before them.
+_POLICY_LADDER_FIELDS = ("policy_conversation", "policy_continuations", "policy_compactions", "policy_stalled")
 
 _lock = threading.RLock()
 
@@ -310,10 +319,13 @@ def _validate_entry(entry: dict[str, Any], path: Path, label: str) -> None:
         ("policy_attempt", 0),
         ("transient_attempt", 0),
         ("invocation_attempt", 0),
+        *((name, 0) for name in _POLICY_LADDER_FIELDS),
     ):
         value = entry.get(field, minimum)
         if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
             raise ResumeError(f"invalid {label} {field} in {path}")
+    if not isinstance(entry.get("policy_fresh_pending", False), bool):
+        raise ResumeError(f"invalid {label} policy_fresh_pending in {path}")
     retry_reason = entry.get("retry_reason", "fresh")
     if retry_reason not in {"fresh", "manual", "policy", "transient", "rate_limit"}:
         raise ResumeError(f"invalid {label} retry_reason in {path}")
@@ -329,6 +341,11 @@ def _claim(entry: dict[str, Any], *, attempt: int, manual: bool, resumable: bool
         transient_attempt=entry.get("transient_attempt", 0),
         invocation_attempt=entry.get("invocation_attempt", 0),
         retry_reason=entry.get("retry_reason", "fresh"),
+        policy_conversation=entry.get("policy_conversation", 0),
+        policy_continuations=entry.get("policy_continuations", 0),
+        policy_compactions=entry.get("policy_compactions", 0),
+        policy_stalled=entry.get("policy_stalled", 0),
+        policy_fresh_pending=entry.get("policy_fresh_pending", False),
     )
 
 
@@ -469,7 +486,14 @@ def prepare_turn(
             manual = previous_owner != invocation
             if manual and not manual_mode():
                 raise ResumeError(f"unfinished conversation {logical!r} requires specular run --run-id")
-            if manual:
+            # Policy recovery removes the old session to start a fresh
+            # conversation, which may stop before recording its own session.
+            fresh_without_session = (
+                entry.get("policy_fresh_pending") is True
+                and not resume_state.exists()
+                and not resume_state.is_symlink()
+            )
+            if manual and not fresh_without_session:
                 try:
                     state_info = resume_state.lstat()
                 except OSError as exc:
@@ -529,6 +553,8 @@ def update_turn(logical: tuple[str, ...], **updates: Any) -> None:
             "transient_attempt",
             "invocation_attempt",
             "retry_reason",
+            *_POLICY_LADDER_FIELDS,
+            "policy_fresh_pending",
         }
         if set(updates) - allowed:
             raise ResumeError(f"unsupported conversation cursor update for {logical!r}")

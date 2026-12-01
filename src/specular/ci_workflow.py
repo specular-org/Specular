@@ -88,7 +88,7 @@ Options:
   --confirm-debate      Enable the one-shot confirmation debate (default: off)
   --claude-alias=NAME    Claude CLI profile (default: claude)
   --max-turns=N          Adapter-specific turn limit (default: 0 = unlimited)
-  --policy-retries=N     Policy continuation budget for the conversation (default: 20)
+  --policy-retries=N     Policy continuation budget for the conversation (default: 40)
   --transient-resumes=N  Transient session recovery budget for the conversation (default: 20)
   --artifact=PATH        Source checkout (default: reuse the initialized path)
   --guidance=PATH        Modeling guidance (default: reuse the current CI guidance)
@@ -476,6 +476,8 @@ class CIPipeline(Pipeline):
                     report = work / "confirmed-bugs.md"
                     (work / "spec/confirmation-report.md").write_text(report.read_text())
                     if not self.dry_run:
+                        # After a repair this includes the violations that kept their
+                        # verdict: it stands on the repaired model, so their records follow it.
                         confirmed_ids = (
                             commit["violation_ids"]
                             if commit is not None

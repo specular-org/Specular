@@ -161,6 +161,7 @@ class AdapterRun(TypedDict):
     opencode_permission: str
     resumeenv: str
     bgtasksenv: str
+    cursor_mcp: str
     stdin: str | None
     base: Path
 
@@ -214,6 +215,15 @@ class AdapterCase(unittest.TestCase):
                 'p and shutil.copyfile(p, sys.argv[1])" "$ADAPTER_INSTRUCTIONS_FILE.copy"',
                 "fi",
             ]
+        if name == "cursor-agent":
+            # The adapter never runs `mcp` subcommands; fail loudly if it does.
+            lines += ['if [[ "${1:-}" == "mcp" ]]; then echo "unexpected cursor-agent mcp $*" >&2; exit 97; fi']
+            # The MCP servers of the temporary plugin the adapter passes with --plugin-dir.
+            lines.append(
+                'plugin=""; prev=""; for arg in "$@"; do [[ "$prev" == "--plugin-dir" ]] && plugin="$arg"; prev="$arg"; done;'
+                ' if [[ -n "$plugin" ]]; then cp "$plugin/mcp.json" "${ADAPTER_CURSOR_MCP_FILE:-/dev/null}"; fi;'
+                ' [[ -d .cursor ]] && echo "workspace .cursor" >&2'
+            )
         if name == "codex":
             lines += [
                 'if [[ "${1:-}" == "features" && "${2:-}" == "list" ]]; then',
@@ -323,6 +333,7 @@ class AdapterCase(unittest.TestCase):
             "ADAPTER_OPENCODE_PERMISSION_FILE": base / "opencode_permission.json",
             "ADAPTER_RESUME_ENV_FILE": base / "resumeenv.txt",
             "ADAPTER_BG_TASKS_ENV_FILE": base / "bgtasksenv.txt",
+            "ADAPTER_CURSOR_MCP_FILE": base / "cursor_mcp.json",
             "ADAPTER_STDIN_FILE": base / "stdin.txt",
         }
         env = {k: v for k, v in os.environ.items() if k not in _VOLATILE}
@@ -353,6 +364,7 @@ class AdapterCase(unittest.TestCase):
             "opencode_permission": (read(record["ADAPTER_OPENCODE_PERMISSION_FILE"]) or "").strip(),
             "resumeenv": (read(record["ADAPTER_RESUME_ENV_FILE"]) or "").strip(),
             "bgtasksenv": (read(record["ADAPTER_BG_TASKS_ENV_FILE"]) or "").strip(),
+            "cursor_mcp": read(record["ADAPTER_CURSOR_MCP_FILE"]) or "",
             "stdin": read(record["ADAPTER_STDIN_FILE"]),
             "base": base,
         }

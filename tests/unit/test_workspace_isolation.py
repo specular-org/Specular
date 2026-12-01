@@ -315,6 +315,8 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
         "PI_EFFORT",
         "AGY_MODEL",
         "AGY_EFFORT",
+        "CURSOR_MODEL",
+        "CURSOR_EFFORT",
     )
 
     def setUp(self) -> None:
@@ -377,7 +379,7 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
         self.assertEqual(meta["agent"], "claude-code")
         self.assertIsNone(meta["model"])
         self.assertEqual(meta["effort"], "max")
-        self.assertEqual(meta["policy_retries"], 20)
+        self.assertEqual(meta["policy_retries"], 40)
         self.assertEqual(meta["transient_resumes"], 20)
         self.assertIsNone(meta["artifact_git_sha"])  # no artifact given
         self.assertIn("created", meta)
@@ -647,6 +649,18 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
                 self.assertTrue(getattr(resumed, attr))
                 self.assertEqual(resumed.max_parallel, "3")
                 self.assertEqual(resumed.max_turns, "9")
+
+    def test_attach_keeps_reconfirm_all_and_accepts_adding_it(self) -> None:
+        for created_with, attached_with in ((["--reconfirm-all"], []), ([], ["--reconfirm-all"])):
+            with self.subTest(created_with=created_with):
+                root = self.tmp()
+                first = self._pipeline(["--run-id=reconfirm", *created_with, "foo|o/r|Go|ref"], root)
+                self._seed_active_turn(first, phase="bug_confirmation")
+
+                resumed = pl.Pipeline()
+                self.assertIsNone(resumed.parse_args(["--run-id=reconfirm", *attached_with]))
+                self.assertIsNone(resumed.resolve_run_dir())
+                self.assertTrue(resumed.reconfirm_all)
 
     def test_attach_rejects_changed_targets_and_confirmation_mode(self) -> None:
         root = self.tmp()
@@ -992,6 +1006,7 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
             ("opencode", {"OPENCODE_MODEL": "zai/glm-5.2", "OPENCODE_EFFORT": "high"}, "zai/glm-5.2", "high"),
             ("pi", {"PI_MODEL": "openai/gpt-5.5", "PI_EFFORT": "xhigh"}, "openai/gpt-5.5", "xhigh"),
             ("agy", {"AGY_MODEL": "gemini-4-neon-high", "AGY_EFFORT": "high"}, "gemini-4-neon-high", "high"),
+            ("cursor-cli", {"CURSOR_MODEL": "grok-4.7-low", "CURSOR_EFFORT": "low"}, "grok-4.7-low", "low"),
         )
         for agent, environment, expected_model, expected_effort in cases:
             with self.subTest(agent=agent):

@@ -525,6 +525,26 @@ for agent in opencode pi agy; do
     esac
   fi
 done
+# Pipeline prompts give Cursor the skill paths in this checkout. Installing the
+# skills also serves interactive use, and ~/.cursor/skills takes precedence over
+# same-named skills Cursor finds in ~/.claude/skills or ~/.agents/skills, which
+# may belong to another checkout. Cursor has no `mcp add`; merge into its config.
+if command_exists cursor-agent && ask_yn "Install Specular skills and MCP servers for Cursor CLI (~/.cursor)?"; then
+  setup_skills "$HOME/.cursor/skills" "$SKILLS_SOURCE"
+  for entry in "${MCP_SERVERS[@]}"; do
+    IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+    set +e
+    cursor_output="$(python3 -I "$SCRIPT_DIR/setup_cursor_mcp.py" \
+      "$HOME/.cursor/mcp.json" "$mcp_name" "$PROJECT_ROOT" "$mcp_python" "$mcp_server" 2>&1)"
+    cursor_rc=$?
+    set -e
+    if [[ $cursor_rc -eq 0 ]]; then
+      print_success "$cursor_output"
+    else
+      print_warning "$cursor_output"
+    fi
+  done
+fi
 print_status "CI context tools are registered automatically for incremental runs."
 print_status "TLC task tools are registered automatically for Specular runs."
 if command_exists copilot && ! "$PROJECT_ROOT/tools/context_control/.venv/bin/python" -c 'import copilot' >/dev/null 2>&1; then

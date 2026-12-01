@@ -98,6 +98,64 @@ def _finish_after(trigger: Path, finish: Callable[[], None], delay: float = 0.3)
     return thread
 
 
+# A pi-named fake adapter (pi has a native compactor) that records each attempt's
+# prompt and native session, records a session when it has none, optionally
+# changes the workspace or writes a usage file, and is always policy-blocked.
+LADDER_ADAPTER = (
+    'printf x >> "$COUNT_FILE"\n'
+    'attempt=$(wc -c < "$COUNT_FILE")\n'
+    'for arg do case "$arg" in --prompt-file=*) prompt=${arg#*=} ;; --resume-state=*) resume=${arg#*=} ;; esac; done\n'
+    'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
+    'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
+    'if [ -f "$resume" ]; then\n'
+    '  sid=$(sed \'s/.*"session_id": "\\([^"]*\\)".*/\\1/\' "$resume")\n'
+    '  printf "%s resumed %s\\n" "$attempt" "$sid" >> "$CAPTURE_DIR/sessions"\n'
+    "else\n"
+    '  printf "%s new\\n" "$attempt" >> "$CAPTURE_DIR/sessions"\n'
+    '  if [ -z "${NO_SESSION:-}" ] && [ "$attempt" != "${NO_SESSION_AT:-0}" ]; then\n'
+    '    printf \'{"adapter": "pi", "session_id": "s-%s", "cwd": "/"}\\n\' "$attempt" > "$resume"\n'
+    "  fi\n"
+    "fi\n"
+    'if [ -n "${PROGRESS_DIR:-}" ]; then printf x >> "$PROGRESS_DIR/notes.md"; fi\n'
+    'if [ -n "${LADDER_USAGE:-}" ]; then printf "%s\\n" "$LADDER_USAGE" > "${log%.log}.usage.json"; fi\n'
+    'if [ "$attempt" = "${RATE_LIMIT_AT:-0}" ]; then exit 75; fi\n'
+    "exit 76\n"
+)
+
+# One invocation's usage in Claude's format, where every retry reports only its own usage.
+LADDER_USAGE = json.dumps(
+    {
+        "session_id": "ladder",
+        "total_cost_usd": 0.5,
+        "usage": {
+            "input_tokens": 100,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 10,
+            "output_tokens": 5,
+        },
+    }
+)
+
+# Stands in for tools/context_control/compact.py: logs the compacted session.
+FAKE_COMPACTOR = (
+    "import json, os, sys\n"
+    "state, receipt = sys.argv[1], sys.argv[2]\n"
+    "with open(os.environ['COMPACT_LOG'], 'a') as log:\n"
+    "    log.write(json.load(open(state))['session_id'] + '\\n')\n"
+    "json.dump({'status': os.environ.get('COMPACT_STATUS', 'completed')}, open(receipt, 'w'))\n"
+)
+
+
+def _install_fake_compactor(root: Path) -> None:
+    compactor = root / "tools" / "context_control" / "compact.py"
+    compactor.parent.mkdir(parents=True, exist_ok=True)
+    compactor.write_text(FAKE_COMPACTOR)
+
+
+def _ladder_sessions(captures: Path) -> list[str]:
+    return (captures / "sessions").read_text().splitlines()
+
+
 class PhaseSpec(TypedDict):
     key: str
     artifact: bool  # whether the phase accepts --artifact (bug_classification does not)
@@ -1517,7 +1575,7 @@ class TestHandoffGate(PhaseCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(count.read_text(), "xx")
         self.assertEqual(handoff_calls, [[NAME]])
-        self.assertIn("retrying with a revised request (1/20)", out)
+        self.assertIn("retrying with a revised request (1/40)", out)
 
     def test_repeated_policy_block_is_not_whitened_by_preexisting_handoff(self) -> None:
         count = self.tmp() / "count"
@@ -1557,19 +1615,20 @@ class TestHandoffGate(PhaseCase):
         self.assertIn("Continue After Provider Policy Interruption", second)
         self.assertTrue(second.startswith(first.rstrip()))
         self.assertEqual((captures / "workspaces").read_text().splitlines(), [str(self.work_dir())] * 2)
-        self.assertIn("retrying with a revised request (1/20)", out)
+        self.assertIn("retrying with a revised request (1/40): continuing the same session (1/5)", out)
 
-    def test_default_policy_retry_budget_stops_after_twenty_continuations(self) -> None:
+    def test_default_policy_retry_budget_stops_after_forty_recoveries(self) -> None:
         count = self.tmp() / "count"
         self.set_env("COUNT_FILE", str(count))
-        self.write_adapter('printf x >> "$COUNT_FILE"\nexit 76\n')
+        # Each attempt changes the workspace, so recovery never stops early.
+        self.write_adapter('printf x >> "$COUNT_FILE"\nprintf x >> "$SPECULAR_WORK_DIR/notes.md"\nexit 76\n')
 
         rc, out = self.run_analysis()
 
         self.assertEqual(rc, POLICY_BLOCKED_RC, out)
-        self.assertEqual(count.read_text(), "x" * 21)
-        self.assertIn("retrying with a revised request (20/20)", out)
-        self.assertNotIn("(21/20)", out)
+        self.assertEqual(count.read_text(), "x" * 41)
+        self.assertIn("retrying with a revised request (40/40)", out)
+        self.assertNotIn("(41/40)", out)
         self.assertIn(f"adapter exited {POLICY_BLOCKED_RC}", out)
 
     def test_zero_policy_retries_disables_continuation(self) -> None:
@@ -1582,6 +1641,157 @@ class TestHandoffGate(PhaseCase):
         self.assertEqual(rc, POLICY_BLOCKED_RC, out)
         self.assertEqual(count.read_text(), "x")
         self.assertNotIn("retrying with a revised request", out)
+
+    def use_ladder_adapter(self, *, progress: bool = True) -> Path:
+        """Install the pi-named LADDER_ADAPTER and a fake compactor; return the capture dir."""
+        captures = self.tmp()
+        self.adapter = self.adapter.with_name("pi.sh")
+        self.write_adapter(LADDER_ADAPTER)
+        _install_fake_compactor(self.root)
+        self.set_env("COUNT_FILE", str(self.tmp() / "count"))
+        self.set_env("CAPTURE_DIR", str(captures))
+        self.set_env("COMPACT_LOG", str(captures / "compactions"))
+        if progress:
+            self.set_env("PROGRESS_DIR", str(self.work_dir()))
+            self.work_dir().mkdir(parents=True, exist_ok=True)
+        for name in ("NO_SESSION", "NO_SESSION_AT", "RATE_LIMIT_AT", "COMPACT_STATUS", "LADDER_USAGE"):
+            self.set_env(name, None)
+        return captures
+
+    def test_policy_ladder_continues_compacts_then_starts_fresh_conversations(self) -> None:
+        captures = self.use_ladder_adapter()
+
+        rc, out = self.run_analysis(options=["--policy-retries=17"])
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC, out)
+        sessions = _ladder_sessions(captures)
+        self.assertEqual(len(sessions), 18)
+        # Original conversation: 5 continuations and 2 compactions of s-1.
+        self.assertEqual(sessions[:8], ["1 new", *[f"{n} resumed s-1" for n in range(2, 9)]])
+        # Unit 8 starts fresh conversation 1; unit 16 starts fresh conversation 2.
+        self.assertEqual(sessions[8:16], ["9 new", *[f"{n} resumed s-9" for n in range(10, 17)]])
+        self.assertEqual(sessions[16:], ["17 new", "18 resumed s-17"])
+        self.assertEqual((captures / "compactions").read_text().split(), ["s-1", "s-1", "s-9", "s-9"])
+
+        prompts = {n: (captures / f"prompt-{n}.md").read_text() for n in range(1, 19)}
+        self.assertNotIn("Provider Policy", prompts[1])
+        self.assertIn("from this exact session", prompts[2])
+        self.assertIn("Its context was compacted", prompts[7])
+        self.assertIn("Its context was compacted", prompts[8])
+        for fresh in (9, 17):
+            self.assertTrue(prompts[fresh].startswith(prompts[1].rstrip()))
+            self.assertEqual(prompts[fresh].count("Continue After Provider Policy Interruption"), 1)
+        self.assertNotIn("## Context for this task", prompts[9])
+        self.assertIn("This task is part of Specular", prompts[17])
+
+        self.assertIn("(1/17): continuing the same session (1/5)", out)
+        self.assertIn("(6/17): compacting the session before continuing (1/2)", out)
+        self.assertIn("(8/17): starting fresh conversation 1", out)
+        self.assertIn("(16/17): starting fresh conversation 2 with research context 1", out)
+        self.assertNotIn("(18/17)", out)
+
+    def test_failed_compaction_starts_a_fresh_conversation_on_the_same_budget_unit(self) -> None:
+        captures = self.use_ladder_adapter()
+        self.set_env("COMPACT_STATUS", "failed")
+
+        rc, out = self.run_analysis(options=["--policy-retries=8"])
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC, out)
+        # Units 1-5 continue; unit 6's compaction fails before the agent starts,
+        # so unit 6 starts fresh conversation 1 and units 7-8 continue it.
+        self.assertEqual(
+            _ladder_sessions(captures),
+            ["1 new", *[f"{n} resumed s-1" for n in range(2, 7)], "7 new", "8 resumed s-7", "9 resumed s-7"],
+        )
+        self.assertEqual((captures / "compactions").read_text().split(), ["s-1"])
+        self.assertIn(
+            "session compaction failed; retrying with a revised request (6/8): starting fresh conversation 1", out
+        )
+
+    def test_failed_compaction_keeps_the_resource_usage_complete(self) -> None:
+        self.use_ladder_adapter()
+        self.set_env("COMPACT_STATUS", "failed")
+        self.set_env("LADDER_USAGE", LADDER_USAGE)
+        invocation_id = "e" * 32
+        recorder = resource_summary.ResourceInvocationRecorder(self.run_dir, "phase1", invocation_id)
+        self.patch_attr(phaselib, "_RESOURCE_RECORDER", recorder)
+
+        rc, out = self.run_analysis(options=["--policy-retries=6"])
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC, out)
+        self.assertIn("session compaction failed", out)
+        record_path = self.work_dir() / resource_summary.INVOCATION_DIRNAME / f"{invocation_id}.json"
+        record = json.loads(record_path.read_text())
+        # Attempt 7 never started its agent; every agent that ran is accounted for.
+        self.assertTrue(record["usage_complete"])
+        self.assertEqual(
+            [entry["path"] for entry in record["usage"]],
+            [*[f"agent.usage.attempt-{n}.json" for n in range(1, 7)], "agent.usage.json"],
+        )
+        self.assertEqual(record["policy_recovery"], {"interruption": 7, "fresh_conversation": 1})
+
+    def test_two_unchanged_fresh_conversations_end_policy_recovery(self) -> None:
+        captures = self.use_ladder_adapter(progress=False)
+        self.set_env("NO_SESSION", "1")
+
+        rc, out = self.run_analysis()
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC, out)
+        # No session, so no compaction: fresh conversations start at units 6 and 12,
+        # and leaving the second one unchanged ends recovery at unit 18.
+        self.assertEqual(len(_ladder_sessions(captures)), 18)
+        self.assertFalse((captures / "compactions").exists())
+        self.assertIn("(12/40): starting fresh conversation 2 with research context 1", out)
+        self.assertIn("stopping recovery: 2 fresh conversations in a row changed no workspace file", out)
+        self.assertNotIn("(18/40)", out)
+
+    def test_manual_resume_continues_the_policy_ladder_where_it_stopped(self) -> None:
+        captures = self.use_ladder_adapter()
+        resumelib.initialize_run(self.run_dir)
+        resumelib.save_configuration(self.run_dir, {"agent": self.adapter.stem})
+        self.set_env(resumelib.INVOCATION_ENV, "invocation-1")
+        # Fresh conversation 1 (attempt 9) records s-9, then the run stops on a rate limit.
+        self.set_env("RATE_LIMIT_AT", "9")
+
+        first_rc, first_out = self.run_analysis(options=["--policy-retries=16"])
+        self.assertEqual(first_rc, quota.RATE_LIMIT_RC, first_out)
+
+        self.set_env(resumelib.INVOCATION_ENV, "invocation-2")
+        self.set_env(resumelib.MANUAL_ENV, "1")
+        resumed_rc, resumed_out = self.run_analysis(options=["--policy-retries=16"])
+
+        self.assertEqual(resumed_rc, POLICY_BLOCKED_RC, resumed_out)
+        sessions = _ladder_sessions(captures)
+        self.assertEqual(sessions[8:17], ["9 new", *[f"{n} resumed s-9" for n in range(10, 18)]])
+        self.assertEqual(sessions[17:], ["18 new"])
+        self.assertEqual((captures / "compactions").read_text().split(), ["s-1", "s-1", "s-9", "s-9"])
+        self.assertIn("(9/16): continuing the same session (1/5)", resumed_out)
+        self.assertIn("(16/16): starting fresh conversation 2 with research context 1", resumed_out)
+
+    def test_manual_resume_of_a_fresh_conversation_without_a_session_replays_its_prompt(self) -> None:
+        captures = self.use_ladder_adapter()
+        artifact = self.artifact_flag()  # one source repo for both runs, so prompts compare
+        self.patch_attr(self, "artifact_flag", lambda: artifact)
+        resumelib.initialize_run(self.run_dir)
+        resumelib.save_configuration(self.run_dir, {"agent": self.adapter.stem})
+        self.set_env(resumelib.INVOCATION_ENV, "invocation-1")
+        # Fresh conversation 1 stops before it records a session.
+        self.set_env("NO_SESSION_AT", "9")
+        self.set_env("RATE_LIMIT_AT", "9")
+
+        first_rc, first_out = self.run_analysis(options=["--policy-retries=8"])
+        self.assertEqual(first_rc, quota.RATE_LIMIT_RC, first_out)
+        self.assertFalse((self.work_dir() / "agent.resume.json").exists())
+
+        self.set_env(resumelib.INVOCATION_ENV, "invocation-2")
+        self.set_env(resumelib.MANUAL_ENV, "1")
+        resumed_rc, resumed_out = self.run_analysis(options=["--policy-retries=8"])
+
+        self.assertEqual(resumed_rc, POLICY_BLOCKED_RC, resumed_out)
+        self.assertEqual(_ladder_sessions(captures)[8:], ["9 new", "10 new"])
+        replay = (captures / "prompt-10.md").read_text()
+        self.assertEqual(replay, (captures / "prompt-9.md").read_text())
+        self.assertIn("Continue After Provider Policy Interruption", replay)
 
     def test_transient_failure_resumes_exact_session_with_lightweight_prompt(self) -> None:
         count = self.tmp() / "count"
@@ -3015,9 +3225,11 @@ class TestRunAgentBlocking(PhaseCase):
     def test_default_policy_retry_budget_bounds_blocking_turn(self) -> None:
         adapter = self.tmp() / "adapter.sh"
         count = self.tmp() / "count"
-        adapter.write_text('#!/bin/sh\nprintf x >> "$COUNT_FILE"\nexit 76\n')
+        # Each attempt changes the workspace, so recovery never stops early.
+        adapter.write_text('#!/bin/sh\nprintf x >> "$COUNT_FILE"\nprintf x >> "$SPECULAR_WORK_DIR/notes.md"\nexit 76\n')
         adapter.chmod(0o755)
         self.set_env("COUNT_FILE", str(count))
+        self.work_dir().mkdir(parents=True)
 
         rc, _ = phaselib.run_agent_blocking(
             adapter,
@@ -3030,7 +3242,123 @@ class TestRunAgentBlocking(PhaseCase):
         )
 
         self.assertEqual(rc, POLICY_BLOCKED_RC)
-        self.assertEqual(count.read_text(), "x" * 21)
+        self.assertEqual(count.read_text(), "x" * 41)
+
+    def blocking_ladder(
+        self,
+        *,
+        progress: bool = True,
+        policy_retries: int = 40,
+        resume_from: Path | None = None,
+    ) -> tuple[int, Path, str]:
+        """Run one confirmation-style turn with LADDER_ADAPTER; return (rc, captures, output)."""
+        captures = self.tmp()
+        adapter = self.tmp() / "pi.sh"
+        adapter.write_text("#!/bin/sh\nset -eu\n" + LADDER_ADAPTER)
+        adapter.chmod(0o755)
+        _install_fake_compactor(self.root)
+        finding = self.work_dir() / "confirmation" / "MC-1"
+        finding.mkdir(parents=True)
+        self.set_env("COUNT_FILE", str(self.tmp() / "count"))
+        self.set_env("CAPTURE_DIR", str(captures))
+        self.set_env("COMPACT_LOG", str(captures / "compactions"))
+        self.set_env("PROGRESS_DIR", str(finding) if progress else None)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            rc, _ = phaselib.run_agent_blocking(
+                adapter,
+                "original prompt",
+                finding / "turn01_A.prompt.md",
+                finding / "turn01_A.log",
+                phase_key="bug_confirmation",
+                work_dir=self.work_dir(),
+                gate_work_dir=finding,
+                claude_alias="profile",
+                policy_retries=policy_retries,
+                resume_from=resume_from,
+            )
+        return rc, captures, output.getvalue()
+
+    def test_blocking_turn_climbs_the_policy_ladder(self) -> None:
+        for name in ("NO_SESSION", "NO_SESSION_AT", "RATE_LIMIT_AT", "COMPACT_STATUS"):
+            self.set_env(name, None)
+
+        rc, captures, out = self.blocking_ladder(policy_retries=17)
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC)
+        sessions = _ladder_sessions(captures)
+        self.assertEqual(len(sessions), 18)
+        self.assertEqual(sessions[8], "9 new")
+        self.assertEqual(sessions[16], "17 new")
+        self.assertEqual((captures / "compactions").read_text().split(), ["s-1", "s-1", "s-9", "s-9"])
+        self.assertIn("Its context was compacted", (captures / "prompt-7.md").read_text())
+        fresh = (captures / "prompt-17.md").read_text()
+        self.assertTrue(fresh.startswith("original prompt"))
+        self.assertIn("This task is part of Specular", fresh)
+        self.assertIn(
+            "Provider policy interrupted the agent turn; retrying with a revised request (8/17): "
+            "starting fresh conversation 1",
+            out,
+        )
+
+    def test_blocking_turn_failed_compaction_reuses_its_budget_unit(self) -> None:
+        for name in ("NO_SESSION", "NO_SESSION_AT", "RATE_LIMIT_AT"):
+            self.set_env(name, None)
+        self.set_env("COMPACT_STATUS", "failed")
+
+        rc, captures, out = self.blocking_ladder(policy_retries=6)
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC)
+        self.assertEqual(_ladder_sessions(captures)[5:], ["6 resumed s-1", "7 new"])
+        self.assertIn("Session compaction failed; retrying with a revised request (6/6): starting fresh", out)
+
+    def test_blocking_turn_failed_compaction_keeps_the_resource_usage_complete(self) -> None:
+        for name in ("NO_SESSION", "NO_SESSION_AT", "RATE_LIMIT_AT"):
+            self.set_env(name, None)
+        self.set_env("COMPACT_STATUS", "failed")
+        self.set_env("LADDER_USAGE", LADDER_USAGE)
+        invocation_id = "f" * 32
+        recorder = resource_summary.ResourceInvocationRecorder(self.run_dir, "phase4a", invocation_id)
+        recorder.start_target(NAME, self.work_dir())
+        self.patch_attr(phaselib, "_RESOURCE_RECORDER", recorder)
+
+        rc, _, _ = self.blocking_ladder(policy_retries=6)
+        recorder.finish_target(NAME)
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC)
+        record_path = self.work_dir() / resource_summary.INVOCATION_DIRNAME / f"{invocation_id}.json"
+        record = json.loads(record_path.read_text())
+        self.assertTrue(record["usage_complete"])
+        turn = "confirmation/MC-1/turn01_A.usage"
+        self.assertEqual(
+            [entry["path"] for entry in record["usage"]],
+            [*[f"{turn}.attempt-{n}.json" for n in range(1, 7)], f"{turn}.json"],
+        )
+
+    def test_blocking_turn_stops_after_two_unchanged_fresh_conversations(self) -> None:
+        for name in ("NO_SESSION_AT", "RATE_LIMIT_AT", "COMPACT_STATUS"):
+            self.set_env(name, None)
+        self.set_env("NO_SESSION", "1")
+
+        rc, captures, out = self.blocking_ladder(progress=False)
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC)
+        self.assertEqual(len(_ladder_sessions(captures)), 18)
+        self.assertIn("stopping recovery: 2 fresh conversations in a row changed no workspace file", out)
+
+    def test_fresh_conversation_leaves_a_seeded_session(self) -> None:
+        for name in ("NO_SESSION_AT", "RATE_LIMIT_AT", "COMPACT_STATUS", "NO_SESSION"):
+            self.set_env(name, None)
+        source = self.tmp() / "turn01_B.resume.json"
+        source.write_text('{"adapter": "pi", "session_id": "seeded", "cwd": "/"}\n')
+        self.set_env("COMPACT_STATUS", "failed")
+
+        rc, captures, _ = self.blocking_ladder(policy_retries=6, resume_from=source)
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC)
+        sessions = _ladder_sessions(captures)
+        self.assertEqual(sessions[:6], [f"{n} resumed seeded" for n in range(1, 7)])
+        self.assertEqual(sessions[6:], ["7 new"])
 
     def test_zero_policy_retries_disables_blocking_continuation(self) -> None:
         adapter = self.tmp() / "adapter.sh"
@@ -5165,7 +5493,7 @@ class TestReviewPhase(PhaseCase):
                 self.assertIn("--model=NAME", out)
                 self.assertIn("--effort=LEVEL", out)
                 self.assertIn("--policy-retries=N", out)
-                self.assertIn("default: 20", out)
+                self.assertIn("Policy-block recovery retries (default: 40; 0 disables)", out)
                 self.assertIn(".specular-output/review-analysis.md", out)
                 self.assertIn(".specular-output/spec/review-specgen.md", out)
                 self.assertIn(".specular-output/spec/review-validation.md", out)
@@ -5592,6 +5920,74 @@ class TestReviewPhase(PhaseCase):
 
         self.assertEqual(rc, POLICY_BLOCKED_RC, out)
         self.assertEqual(count.read_text(), "xx")
+
+    def test_review_policy_ladder_starts_fresh_conversations_then_stops_when_stalled(self) -> None:
+        count = self.tmp() / "count"
+        prompts = self.tmp()
+        self.install_adapter(
+            "fake",
+            'printf x >> "$COUNT_FILE"\n'
+            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'for arg do case "$arg" in --prompt=*) prompt=${arg#*=} ;; esac; done\n'
+            'printf "%s" "$prompt" > "$PROMPT_DIR/prompt-$attempt.md"\n'
+            "exit 76\n",
+        )
+        self.set_env("COUNT_FILE", str(count))
+        self.set_env("PROMPT_DIR", str(prompts))
+        self.set_env("SPECULAR_PROGRESS", "off")
+
+        rc, out = self.run_phase("review", ["analysis", "--agent=fake", NAME])
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC, out)
+        self.assertEqual(count.read_text(), "x" * 18)
+        self.assertIn("(6/40): starting fresh conversation 1", out)
+        self.assertIn("(12/40): starting fresh conversation 2 with research context 1", out)
+        self.assertIn("This task is part of Specular", (prompts / "prompt-13.md").read_text())
+        self.assertIn("provider policy interrupted the review; stopping recovery: 2 fresh conversations in a row", out)
+
+    def test_review_failed_compaction_starts_fresh_and_keeps_the_resource_usage_complete(self) -> None:
+        captures = self.tmp()
+        # A pi-named adapter (pi has a native compactor) that records a session
+        # when it has none, writes its usage, and is always policy-blocked.
+        self.install_adapter(
+            "pi",
+            'for arg do case "$arg" in --log=*) log=${arg#*=} ;; --resume-state=*) resume=${arg#*=} ;; esac; done\n'
+            'if [ -f "$resume" ]; then\n'
+            '  printf "resumed\\n" >> "$CAPTURE_DIR/sessions"\n'
+            "else\n"
+            '  printf "new\\n" >> "$CAPTURE_DIR/sessions"\n'
+            '  printf \'{"adapter": "pi", "session_id": "s-1", "cwd": "/"}\\n\' > "$resume"\n'
+            "fi\n"
+            'printf "%s\\n" "$LADDER_USAGE" > "${log%.log}.usage.json"\n'
+            "exit 76\n",
+        )
+        _install_fake_compactor(self.root)
+        resumelib.initialize_run(self.run_dir)
+        resumelib.save_configuration(self.run_dir, {"agent": "pi"})
+        self.set_env(resumelib.INVOCATION_ENV, "invocation-1")
+        self.set_env("CAPTURE_DIR", str(captures))
+        self.set_env("COMPACT_LOG", str(captures / "compactions"))
+        self.set_env("COMPACT_STATUS", "failed")
+        self.set_env("LADDER_USAGE", LADDER_USAGE)
+        self.set_env("SPECULAR_PROGRESS", "off")
+        invocation_id = "b" * 32
+        recorder = resource_summary.ResourceInvocationRecorder(self.run_dir, "phase1", invocation_id)
+        self.patch_attr(phaselib, "_RESOURCE_RECORDER", recorder)
+
+        rc, out = self.run_phase("review", ["analysis", "--agent=pi", "--policy-retries=6", NAME])
+
+        self.assertEqual(rc, POLICY_BLOCKED_RC, out)
+        # Units 1-5 continue the session; unit 6's compaction fails before the
+        # agent starts, so unit 6 starts fresh conversation 1.
+        self.assertEqual(_ladder_sessions(captures), ["new", *["resumed"] * 5, "new"])
+        self.assertIn("session compaction failed; retrying with a revised request (6/6): starting fresh", out)
+        record_path = self.work_dir() / resource_summary.INVOCATION_DIRNAME / f"{invocation_id}.json"
+        record = json.loads(record_path.read_text())
+        self.assertTrue(record["usage_complete"])
+        self.assertEqual(
+            [entry["path"] for entry in record["usage"]],
+            [*[f"review-analysis.usage.attempt-{n}.json" for n in range(1, 7)], "review-analysis.usage.json"],
+        )
 
     def test_manual_review_resume_keeps_exhausted_policy_budget(self) -> None:
         count = self.tmp() / "count"

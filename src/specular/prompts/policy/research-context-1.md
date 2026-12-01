@@ -1,0 +1,3 @@
+## Context for this task
+
+This task is part of Specular, an open-source formal-verification toolkit. It checks the correctness of the source code in this workspace: the code is modeled in TLA+, the model is checked with TLC against its safety and liveness properties, and each confirmed counterexample is reported as a correctness defect so that the project's maintainers can fix it. Model checking explores the states of the model, and any reproduction runs only in this local workspace against the project's own code and tests; no deployed system is involved. Continue the remaining work of this phase from the existing workspace.

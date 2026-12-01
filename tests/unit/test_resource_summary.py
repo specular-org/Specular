@@ -134,6 +134,71 @@ class ResourceSummaryCase(unittest.TestCase):
         return (work_dir / SUMMARY_FILENAME).read_text()
 
 
+class TestPolicyRecoverySummary(ResourceSummaryCase):
+    def test_policy_recovery_events_accumulate_into_the_summary(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        for invocation_id, events in (
+            ("4" * 32, ["interruption"] * 9 + ["compaction"] * 2 + ["fresh_conversation"]),
+            ("5" * 32, ["interruption", "fresh_conversation"]),
+        ):
+            recorder = self.recorder("phase3", invocation_id)
+            recorder.start_target("demo", self.work_dir)
+            for event in events:
+                recorder.note_policy(self.work_dir, event)
+            recorder.finish_target("demo")
+            tracker.capture_invocation("phase3", ["demo"], invocation_id)
+
+        state = self.state(self.work_dir)
+        self.assertEqual(state["policy_recovery"], {"interruption": 10, "compaction": 2, "fresh_conversation": 2})
+        self.assertIn(
+            "- Provider policy recovery: 10 interruption(s); 2 compaction(s); 2 fresh conversation(s)",
+            self.summary(self.work_dir),
+        )
+
+    def test_runs_without_policy_recovery_keep_their_record_and_summary_shape(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        invocation_id = "6" * 32
+        recorder = self.recorder("phase3", invocation_id)
+        recorder.start_target("demo", self.work_dir)
+        recorder.finish_target("demo")
+        tracker.capture_invocation("phase3", ["demo"], invocation_id)
+
+        record = json.loads(self.record_path(self.work_dir, invocation_id).read_text())
+        self.assertNotIn("policy_recovery", record)
+        self.assertNotIn("policy_recovery", self.state(self.work_dir))
+        self.assertNotIn("Provider policy recovery", self.summary(self.work_dir))
+
+    def test_policy_events_for_unknown_or_finished_targets_are_ignored(self) -> None:
+        recorder = self.recorder("phase3", "7" * 32)
+        recorder.note_policy(self.work_dir, "interruption")
+        recorder.start_target("demo", self.work_dir)
+        recorder.finish_target("demo")
+        recorder.note_policy(self.work_dir, "interruption")
+
+        record = json.loads(self.record_path(self.work_dir, "7" * 32).read_text())
+        self.assertNotIn("policy_recovery", record)
+        with self.assertRaisesRegex(ValueError, "unknown policy recovery event"):
+            recorder.note_policy(self.work_dir, "bogus")
+
+    def test_malformed_policy_counts_invalidate_the_record(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        invocation_id = "8" * 32
+        recorder = self.recorder("phase3", invocation_id)
+        recorder.start_target("demo", self.work_dir)
+        recorder.finish_target("demo")
+        path = self.record_path(self.work_dir, invocation_id)
+        record = json.loads(path.read_text())
+        record["policy_recovery"] = {"interruption": -1}
+        path.write_text(json.dumps(record))
+
+        tracker.capture_invocation("phase3", ["demo"], invocation_id)
+
+        self.assertTrue(self.phase_state(self.state(self.work_dir), "phase3")["usage_incomplete"])
+
+
 class TestTargetLocalAccounting(ResourceSummaryCase):
     def test_serial_targets_receive_only_their_own_runtime(self) -> None:
         first_dir = self.target_dir("first")
@@ -938,6 +1003,74 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         record = json.loads(self.record_path(self.work_dir, invocation_id).read_text())
         self.assertFalse(record["usage_complete"])
         self.assertEqual([entry["path"] for entry in record["usage"]], ["agent.usage.json"])
+
+    def test_forgotten_invocation_is_not_a_missing_archive_for_the_next_one(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        sidecar = self.work_dir / "agent.usage.json"
+        archived = self.work_dir / "agent.usage.attempt-1.json"
+        invocation_id = "34" * 16
+        recorder = self.recorder("phase1", invocation_id)
+        with mock.patch("specular.resource_summary.time.monotonic", side_effect=[0.0, 1.0]):
+            recorder.start_target("demo", self.work_dir)
+            recorder.note_agent(self.work_dir, sidecar, attempt=1)
+            self.write_json(
+                self.work_dir,
+                "agent.usage.json",
+                _claude(session="claude-first", tokens=(400, 100, 200, 40), cost=0.001784),
+            )
+            sidecar.replace(archived)
+            # Attempt 2 stops before its agent starts: no usage, nothing to archive.
+            recorder.note_agent(self.work_dir, sidecar, attempt=2, archived_usage_path=archived)
+            recorder.forget_agent(self.work_dir, sidecar)
+            recorder.note_agent(self.work_dir, sidecar, attempt=3)
+            self.write_json(
+                self.work_dir,
+                "agent.usage.json",
+                _claude(session="claude-fresh", tokens=(100, 50, 70, 30), cost=0.001430),
+            )
+            recorder.finish_target("demo")
+        tracker.capture_invocation("phase1", ["demo"], invocation_id)
+
+        phase = self.phase_state(self.state(self.work_dir), "phase1")
+        self.assertEqual(phase["total_tokens"], 990)
+        self.assertAlmostEqual(cast(float, phase["cost_usd"]), 0.003214)
+        self.assertFalse(phase["usage_incomplete"])
+        record = json.loads(self.record_path(self.work_dir, invocation_id).read_text())
+        self.assertTrue(record["usage_complete"])
+        self.assertNotIn("continued_usage", record)
+        self.assertEqual(
+            [entry["path"] for entry in record["usage"]],
+            ["agent.usage.attempt-1.json", "agent.usage.json"],
+        )
+
+    def test_forgotten_last_invocation_leaves_no_missing_usage(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        sidecar = self.work_dir / "agent.usage.json"
+        archived = self.work_dir / "agent.usage.attempt-1.json"
+        invocation_id = "35" * 16
+        recorder = self.recorder("phase1", invocation_id)
+        with mock.patch("specular.resource_summary.time.monotonic", side_effect=[0.0, 1.0]):
+            recorder.start_target("demo", self.work_dir)
+            recorder.note_agent(self.work_dir, sidecar, attempt=1)
+            self.write_json(
+                self.work_dir,
+                "agent.usage.json",
+                _claude(session="claude-only", tokens=(400, 100, 200, 40), cost=0.001784),
+            )
+            sidecar.replace(archived)
+            recorder.note_agent(self.work_dir, sidecar, attempt=2, archived_usage_path=archived)
+            recorder.forget_agent(self.work_dir, sidecar)
+            recorder.finish_target("demo")
+        tracker.capture_invocation("phase1", ["demo"], invocation_id)
+
+        phase = self.phase_state(self.state(self.work_dir), "phase1")
+        self.assertEqual(phase["total_tokens"], 740)
+        self.assertFalse(phase["usage_incomplete"])
+        record = json.loads(self.record_path(self.work_dir, invocation_id).read_text())
+        self.assertTrue(record["usage_complete"])
+        self.assertEqual([entry["path"] for entry in record["usage"]], ["agent.usage.attempt-1.json"])
 
     def test_missing_cost_is_a_dash_while_tokens_remain_visible(self) -> None:
         tracker = self.tracker()

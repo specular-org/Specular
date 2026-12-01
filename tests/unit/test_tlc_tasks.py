@@ -494,6 +494,26 @@ async def test_wait_timeout_and_cancellation_do_not_restart_or_stop_tlc(
 
 
 @pytest.mark.asyncio
+async def test_client_wait_limit_ends_long_waits_early(
+    runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_JAVA_SECONDS", "4")
+    started = await tasks.start_tlc(**start_args(runtime))
+    monkeypatch.setenv(tasks.WAIT_LIMIT_ENV, "1")
+    began = time.monotonic()
+    timed = await tasks.wait_tlc([started["task_id"]])  # default: up to an hour
+    assert timed["outcome"] == "wait_timeout" and "Call wait_tlc again" in timed["instruction"]
+    assert time.monotonic() - began < 3
+    assert tasks.status(started["task_id"])["status"] == "running"
+    for ignored in ("0", "-5", "junk", str(tasks.MAX_WAIT_SECONDS + 1)):
+        monkeypatch.setenv(tasks.WAIT_LIMIT_ENV, ignored)
+        assert tasks._client_wait_limit() == tasks.MAX_WAIT_SECONDS
+    monkeypatch.delenv(tasks.WAIT_LIMIT_ENV)
+    result = await tasks.wait_tlc([started["task_id"]], timeout_seconds=10)
+    assert result["tasks"][0]["exit_code"] == 0
+
+
+@pytest.mark.asyncio
 async def test_any_all_and_parallel_jobs_have_distinct_evidence(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1021,7 +1041,8 @@ def test_real_launcher_exit_releases_lock_across_namespace(
 @pytest.mark.parametrize("phase", ["spec_validation", "incremental"])
 @pytest.mark.parametrize(
     ("agent", "resume"),
-    [(agent, False) for agent in ("codex", "claude-code", "copilot-cli", "opencode", "pi")] + [("codex", True)],
+    [(agent, False) for agent in ("codex", "claude-code", "copilot-cli", "cursor-cli", "opencode", "pi")]
+    + [("codex", True)],
 )
 def test_all_adapters_receive_tools_without_skill_changes(tmp_path: Path, phase: str, agent: str, resume: bool) -> None:
     case = adapters.AdapterCase()
@@ -1031,7 +1052,7 @@ def test_all_adapters_receive_tools_without_skill_changes(tmp_path: Path, phase:
     env = {"SPECULAR_WORK_DIR": str(tmp_path / "work"), "SPECULAR_PHASE": phase, "SPECULAR_STOP_GATE": "off"}
     tasks.prepare_environment(env, tmp_path / "agent.log", tmp_path)
     env["COPILOT_HELP_TEXT"] = "--autopilot --additional-mcp-config"
-    fake = {"claude-code": "claude", "copilot-cli": "copilot"}.get(agent, agent)
+    fake = {"claude-code": "claude", "copilot-cli": "copilot", "cursor-cli": "cursor-agent"}.get(agent, agent)
     fixture = json.dumps(adapters.CLAUDE_JSON) if agent == "claude-code" else ""
     if agent == "opencode":
         fixture = json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": {}, "cost": 0}})
@@ -1039,6 +1060,8 @@ def test_all_adapters_receive_tools_without_skill_changes(tmp_path: Path, phase:
         fixture = json.dumps(
             {"type": "message_end", "message": {"role": "assistant", "content": [], "stopReason": "stop"}}
         )
+    elif agent == "cursor-cli":
+        fixture = json.dumps({"type": "result", "subtype": "success", "result": "ok", "session_id": "s"})
     flags = ["--prompt=tool registration smoke", "--max-turns=1", f"--log={tmp_path / 'agent.log'}"]
     if resume and agent == "codex":
         state = tmp_path / "resume.json"
@@ -1075,6 +1098,12 @@ def test_all_adapters_receive_tools_without_skill_changes(tmp_path: Path, phase:
         elif agent == "opencode":
             config = json.loads(observed["opencode_config"])
             assert config["mcp"]["specular_tlc"]["timeout"] == tasks.CLIENT_TIMEOUT_MS
+        elif agent == "cursor-cli":
+            # Passed for this launch only, as a temporary plugin.
+            assert "--approve-mcps" not in argv
+            assert "--plugin-dir" in argv
+            assert "specular_tlc" in json.loads(observed["cursor_mcp"])["mcpServers"]
+            assert "workspace .cursor" not in observed["stderr"]
         else:
             assert argv[argv.index("--extension") + 1] == env["SPECULAR_TLC_TOOL_EXTENSION"]
     finally:

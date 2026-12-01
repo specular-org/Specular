@@ -673,8 +673,10 @@ def reconcile(
             and inherited.get(fid) != record_digest(work, fid)
         ):
             # A successfully dispatched confirmation may replace its old
-            # dependencies using the worker's new proposal. Other findings
-            # still reject stale proposals that merely rehash changed inputs.
+            # dependencies using the worker's new proposal, and a violation
+            # that kept its verdict through a repair follows the repaired
+            # model. Other findings still reject stale proposals that merely
+            # rehash changed inputs.
             if (
                 not refreshed
                 and not set_aside

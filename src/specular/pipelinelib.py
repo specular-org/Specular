@@ -163,6 +163,8 @@ Options:
   --legacy-confirm       Phase 4a: single-agent confirmation instead of the default parallel per-finding
   --confirm-debate       Phase 4a: add the adversarial Challenger debate (parallel mode; default off)
   --max-repair-rounds=N  Global repair-loop round cap; unresolved requests are then filed under deferred/ (default: 10; 0 = unlimited)
+  --reconfirm-all        Repair loop: confirm every current violation again after each repair, instead of
+                         keeping the verdicts the repair did not change
   --enable-reviews        Enable review steps (disabled by default)
   --orchestration=MODE   phased (default): one agent session per phase. single-session (experimental): one
                          main agent session per target performs analysis through validation and repairs,
@@ -173,9 +175,9 @@ Options:
   --max-parallel=N       Hard limit for concurrent agents. When omitted, ordinary phases run 1 target
                          agent at a time and per-finding bug confirmation runs up to 4 at a time
   --max-turns=N          Max agent turns (default: 0 = unlimited)
-  --policy-retries=N     Policy-block continuation retries after the initial attempt (default: 20; 0 disables)
+  --policy-retries=N     Policy-block recovery retries after the initial attempt (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes after the initial attempt (default: 20; 0 disables)
-  --agent=NAME           Agent adapter to use (default: claude-code; e.g., claude-code, codex, copilot-cli, opencode, pi, agy)
+  --agent=NAME           Agent adapter to use (default: claude-code; e.g., claude-code, codex, copilot-cli, cursor-cli, opencode, pi, agy)
   --agent-config=PATH    JSON file selecting an agent/model profile per phase
   --claude-alias=NAME    Claude CLI profile (default: claude)
   --model=NAME           Model forwarded to every agent adapter
@@ -402,6 +404,7 @@ class Pipeline:
         # `or`: bash ${VAR:-default} treats an exported-but-empty var as unset
         self.max_repair_rounds = os.environ.get("MAX_REPAIR_ROUNDS") or "10"
         self._max_repair_rounds_given = False
+        self.reconfirm_all = False  # --reconfirm-all: repair rounds confirm every current violation again
         self._repair_loop_targets: list[str] = []
         self.skip_reviews = True
         self._enable_reviews_given = False
@@ -512,6 +515,8 @@ class Pipeline:
             elif arg.startswith("--max-repair-rounds="):
                 self.max_repair_rounds = arg.split("=", 1)[1]
                 self._max_repair_rounds_given = True
+            elif arg == "--reconfirm-all":
+                self.reconfirm_all = True
             elif arg == "--enable-reviews":
                 self.skip_reviews = False
                 self._enable_reviews_given = True
@@ -1118,6 +1123,7 @@ class Pipeline:
             "guidance": str(self.guidance_path) if self.guidance_path is not None else None,
             **({"ci_init": True} if self.ci_init else {}),
             **({"confirm_first": self.confirm_first} if self.confirm_first else {}),
+            **({"reconfirm_all": True} if self.reconfirm_all else {}),
             **({"orchestration": self.orchestration} if self.orchestration == "single-session" else {}),
             # Prompt toggles change every prompt and confirmation-cache digest,
             # so a run keeps the values it was created with. Absent = off, which
@@ -1198,6 +1204,11 @@ class Pipeline:
             raise resumelib.ResumeError("--confirm-first differs from this run; start a new run")
         self.confirm_first = stored_confirm_first
         self._apply_confirm_first()
+        stored_reconfirm_all = raw.get("reconfirm_all", False)
+        if not isinstance(stored_reconfirm_all, bool):
+            raise resumelib.ResumeError("invalid stored reconfirm_all")
+        # Confirming more is always safe, so the flag can be added to a run but not dropped from it.
+        self.reconfirm_all = self.reconfirm_all or stored_reconfirm_all
         stored_findings = raw.get("findings_from")
         if stored_findings is not None and (
             not isinstance(stored_findings, str) or not Path(stored_findings).is_absolute()
@@ -2036,6 +2047,7 @@ class Pipeline:
                     "claude-code": "CLAUDE_MODEL",
                     "codex": "CODEX_MODEL",
                     "copilot-cli": "COPILOT_MODEL",
+                    "cursor-cli": "CURSOR_MODEL",
                     "opencode": "OPENCODE_MODEL",
                     "pi": "PI_MODEL",
                 }.get(selected.agent)
@@ -2055,6 +2067,7 @@ class Pipeline:
                     effort_env = {
                         "agy": "AGY_EFFORT",
                         "codex": "CODEX_EFFORT",
+                        "cursor-cli": "CURSOR_EFFORT",
                         "opencode": "OPENCODE_EFFORT",
                         "pi": "PI_EFFORT",
                     }.get(selected.agent)
@@ -3673,18 +3686,50 @@ class Pipeline:
             pre.append("--debate")
         if self.confirm_first == "continue":
             pre.append("--after-scenarios")
-        if violation_ids:
+        if self.reconfirm_all:
+            pre.append("--reconfirm-all")
+        confirming = self._repair_confirmation_ids(name, violation_ids)
+        if not violation_ids:
+            banner = f"REPAIR ROUND {repair_round}: RESULT RECONCILIATION (0 violations; no Phase 4 finding agents)"
+        elif len(confirming) == len(violation_ids):
             banner = (
                 f"REPAIR ROUND {repair_round}: PHASE 4 "
                 f"({len(violation_ids)} current violation(s): {', '.join(violation_ids)})"
             )
+        elif confirming:
+            banner = (
+                f"REPAIR ROUND {repair_round}: PHASE 4 "
+                f"(confirming {len(confirming)} of {len(violation_ids)} current violation(s): "
+                f"{', '.join(confirming)}; the others keep their verdict)"
+            )
         else:
-            banner = f"REPAIR ROUND {repair_round}: RESULT RECONCILIATION (0 violations; no Phase 4 finding agents)"
+            banner = (
+                f"REPAIR ROUND {repair_round}: RESULT RECONCILIATION "
+                f"({len(violation_ids)} current violation(s) keep their verdict; no Phase 4 finding agents)"
+            )
         self._phase(
             banner,
             "launch_bug_confirmation.sh",
             self._phase_args([name], pre=pre, phase="confirm"),
         )
+
+    def _repair_confirmation_ids(self, name: str, violation_ids: list[str]) -> list[str]:
+        """The current violations a repair pass confirms again; the others keep their verdict.
+
+        This sizes the banner and the quota wait. The dispatcher makes the
+        decision itself from the same committed inputs.
+        """
+        if self.reconfirm_all or self.dry_run or not violation_ids:
+            return list(violation_ids)
+        commit = self.load_repair_phase3_commit(name)
+        if commit is None or commit["violation_ids"] != violation_ids:
+            return list(violation_ids)
+        from specular.confirmlib import ConfirmationFailed, repair_confirmation_ids
+
+        try:
+            return repair_confirmation_ids(Path(self.get_work_dir(name)), commit)
+        except (ConfirmationFailed, KeyError, TypeError, ValueError):
+            return list(violation_ids)  # The dispatcher reports what is wrong with the snapshot.
 
     def reconcile_repair_without_violations(
         self,
@@ -3725,7 +3770,8 @@ class Pipeline:
                 continue
             violation_ids = list(commit["violation_ids"])
             if violation_ids:
-                self.wait_for_phase_quota("confirm")
+                if self._repair_confirmation_ids(name, violation_ids):
+                    self.wait_for_phase_quota("confirm")
                 self.run_repair_confirmation(
                     name,
                     int(commit["repair_round"]),
@@ -3815,7 +3861,9 @@ class Pipeline:
         Phase 3 performs the existing full trace-validation/model-checking repair
         pass. Zero current violations are reconciled without a Phase-4 finding
         agent; otherwise Phase 4 receives exactly the current ``findings.json``
-        entries. Completed/code-review findings are preserved and never re-run.
+        entries and confirms again only those the repair can have changed (all
+        of them with ``--reconfirm-all``). Completed/code-review findings are
+        preserved and never re-run.
         Only a new PENDING REPAIR result creates the next back-edge. The global
         round cap still files any remaining OPEN request under deferred/.
 

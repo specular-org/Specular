@@ -21,6 +21,8 @@ Scaling formal specs for autonomous bug finding
   </a>
 </p>
 
+> **Cyberattack clearance.** Model providers may block bug replay as a cybersecurity risk. We recommend running bug replay (the `confirm` phase) on a model that does not block it, such as GLM-5.4, through a [hybrid configuration](docs/Usage.md#hybrid-agent-configuration). To replay bugs with the latest OpenAI or Anthropic models instead, apply for Trusted Access ([OpenAI](https://chatgpt.com/cyber), [Anthropic](https://portal.anthropic.com/programs/cvp)), or let Specular retry blocked agents with [`--policy-retries`](docs/Usage.md#agents-and-authentication).
+
 > **Specula is now Specular.** To update an existing install, follow [Switching from Specula](docs/Usage.md#switching-from-specula).
 
 Specular (formerly Specula) finds deep bugs in concurrent and distributed system code. 
@@ -36,7 +38,7 @@ Browse the [case-study archive](https://github.com/specular-org/specula-case-stu
 - [uv](https://docs.astral.sh/uv/)
 - Java 21+ with Maven
 - GitHub CLI `gh`
-- Supported agents (Claude Code, Codex, Copilot CLI, OpenCode, Pi, or Antigravity CLI `agy`). Please contribute [adapters](./scripts/launch/adapters) for new agents.
+- Supported agents (Claude Code, Codex, Copilot CLI, Cursor CLI, OpenCode, Pi, or Antigravity CLI `agy`). Please contribute [adapters](./scripts/launch/adapters) for new agents.
 - Coding agent. (Specular uses coding agents to read code, infer invariants, and reason about counterexamples.)
 - **Machine:** We recommend at least 32 GB of RAM and 100 GB of free disk space; more RAM is preferable. See the [Usage Guide](./docs/Usage.md).
 
@@ -65,7 +67,7 @@ specular setup          # installs the agent skills and MCP tools, builds the bu
 
 You need to set up the Specular Agent Skills and MCP with your coding agent.
 
-- Symlink [the Specular `skills` directory](https://github.com/specular-org/Specular/tree/main/skills) to the one read by your coding agent, e.g., `~/.claude/skills` or `.claude/skills` for Claude Code, `~/.codex/skills` or `.agents/skills` for Codex, and `.github/skills` for Copilot CLI.
+- Symlink [the Specular `skills` directory](https://github.com/specular-org/Specular/tree/main/skills) to the one read by your coding agent, e.g., `~/.claude/skills` or `.claude/skills` for Claude Code, `~/.codex/skills` or `.agents/skills` for Codex, `.github/skills` for Copilot CLI, and `~/.cursor/skills` for Cursor CLI.
 - Add the `trace_debugger`, `spec_analyzer`, and `inv_checking_tool` [MCP tools](https://github.com/specular-org/Specular/tree/main/tools/) to your agent config. Please [build the CFA tool](./tools/cfa) with Maven before adding `spec_analyzer`.
 
 ```bash

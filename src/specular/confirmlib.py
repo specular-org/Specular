@@ -84,6 +84,11 @@ FINDING = {"ENV_LIMITED", "MASKED"}
 # limit, malformed output). Recorded so the target still delivers, marked clearly,
 # and NOT cached so a retry re-attempts it. Deliberately outside CANON.
 INCOMPLETE = "INCOMPLETE"
+# A repair changes the model, not the system. After one, a current violation
+# with one of these verdicts keeps it unless the repair changed that finding.
+REPAIR_KEPT = frozenset(CANON) - {"PENDING REPAIR"}
+# findings.json key in which Phase 3 names the repair requests that changed a finding.
+REPAIR_AFFECTED_KEY = "affected_by_repair"
 VALID_SOURCES = {"model-checking", "code-review"}
 ID_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 _CACHE_VERSION = 3
@@ -629,6 +634,9 @@ class ConfirmConfig:
     # Initial Phase 4 leaves both unset and retains its existing behavior.
     repair_round: int | None = None
     repair_token: str | None = None
+    # Repair mode confirms again only the violations a repair can have changed
+    # (see ``_keeps_repair_verdict``). True confirms every current violation.
+    reconfirm_all: bool = False
     # --confirm-first: ``scenarios_only`` confirms the Phase 1 Scenarios before
     # any model exists; ``after_scenarios`` confirms model checking against the
     # sealed Scenario results (confirm_first.py).
@@ -2112,6 +2120,7 @@ def _tuning_identity(cfg: ConfirmConfig) -> dict[str, dict[str, str | None]]:
             "claude-code": "CLAUDE_MODEL",
             "codex": "CODEX_MODEL",
             "copilot-cli": "COPILOT_MODEL",
+            "cursor-cli": "CURSOR_MODEL",
             "opencode": "OPENCODE_MODEL",
             "pi": "PI_MODEL",
         }.get(adapter)
@@ -2127,6 +2136,7 @@ def _tuning_identity(cfg: ConfirmConfig) -> dict[str, dict[str, str | None]]:
         effort_env = {
             "agy": "AGY_EFFORT",
             "codex": "CODEX_EFFORT",
+            "cursor-cli": "CURSOR_EFFORT",
             "opencode": "OPENCODE_EFFORT",
             "pi": "PI_EFFORT",
         }.get(adapter)
@@ -3049,6 +3059,75 @@ def _repair_round_requests(
     return result
 
 
+def _repair_affecting_requests(data: dict[str, Any], round_requests: set[str]) -> list[str] | None:
+    """This round's repair requests that Phase 3 reports as changing the finding.
+
+    ``None`` means none did. Requests of earlier rounds are ignored, so a
+    marker left in ``findings.json`` does not confirm the finding again in every
+    later round. A marker that names no request cannot be dated, so it counts
+    for this round and yields an empty list.
+    """
+    value = data.get(REPAIR_AFFECTED_KEY)
+    if not value:
+        return None
+    named = list(dict.fromkeys(re.findall(r"RR-\d+", json.dumps(value))))
+    if not named:
+        return []
+    return [rid for rid in named if rid in round_requests] or None
+
+
+def _keeps_repair_verdict(f: Finding, prior: Outcome | None, round_requests: set[str]) -> bool:
+    """Whether a current violation keeps its verdict instead of being confirmed again.
+
+    REPRODUCED rests on a reproduction in the real system, which no model repair
+    changes. Any other settled verdict stands unless Phase 3 reports that this
+    round's repair changed the finding.
+    """
+    if prior is None or prior.status not in REPAIR_KEPT:
+        return False
+    return prior.status == "REPRODUCED" or _repair_affecting_requests(f.data, round_requests) is None
+
+
+def repair_confirmation_ids(work_dir: Path, commit: dict[str, Any]) -> list[str]:
+    """The committed Phase-3 violations a repair pass confirms again.
+
+    For the pipeline's banner and quota wait; ``_drive_confirmation`` applies
+    the same rule to the findings it dispatches.
+    """
+    round_requests = set(commit["request_ids"])
+    confirming: list[str] = []
+    for finding in _findings_in(work_dir, json.loads(commit["findings_json"])["findings"]):
+        if not _keeps_repair_verdict(finding, _load_stored_verdict(finding), round_requests):
+            confirming.append(finding.id)
+    return confirming
+
+
+def _settle_kept_issue_proposals(cfg: ConfirmConfig, kept: list[Finding], prior_by_id: dict[str, Outcome]) -> None:
+    """Set aside a kept finding's issue proposal that the repaired model no longer satisfies.
+
+    The proposal was written against the model before the repair. One that
+    cites a file the repair removed would fail registration when the run
+    finishes, so it costs a later reanalysis instead, as for a cached verdict.
+    """
+    for finding in kept:
+        prior = prior_by_id[finding.id]
+        error = _issue_proposal_error(cfg, finding, prior.status)
+        if error is None:
+            continue
+        prior.body += _drop_issue_proposal(cfg, finding, prior.status, error)
+        try:
+            _rewrite_stored_body(finding, prior.body)
+        except (OSError, ValueError) as exc:
+            _log(f"  WARNING: {finding.id}: could not record the persistence note in verdict.json ({exc})")
+
+
+def _interrupted_finding_ids(cfg: ConfirmConfig) -> list[str]:
+    """Findings whose confirmation conversation an earlier process left unfinished."""
+    source = resumelib.unfinished_entries if resumelib.manual_mode() else resumelib.previous_entries
+    entries = [entry for entry in source(phase=PHASE_KEY, target=cfg.name) if entry.get("kind") == "finding-turn"]
+    return list(dict.fromkeys(str(entry.get("finding_id") or "") for entry in entries))
+
+
 def _repair_evidence(
     cfg: ConfirmConfig,
     f: Finding,
@@ -3072,6 +3151,15 @@ def _repair_evidence(
             lines.append("  Read its updated `## Evidence` before confirming the current violation.")
         lines.append(f"- **Phase 3 result**: {history}")
     if current_violation:
+        results = {rid: history for rid, history in requests.values()}
+        own = request[0] if request is not None else None
+        for rid in _repair_affecting_requests(f.data, set(results)) or []:
+            if rid == own:
+                continue
+            path = cfg.ws.work_dir(cfg.name).absolute() / "spec" / "repair-requests" / f"{rid}.md"
+            lines.append(f"- **Changed by the repair of another finding**: `{path}`")
+            lines.append("  Read that request before confirming the current violation.")
+            lines.append(f"  Phase 3 result: {results[rid]}")
         summary = f.data.get("summary")
         if isinstance(summary, str) and summary.strip():
             lines.append(f"- **Current violation analysis**: {_concise_evidence(summary)}")
@@ -4359,7 +4447,11 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
 
 
 def _findings_from_data(cfg: ConfirmConfig, data: list[dict[str, Any]]) -> list[Finding]:
-    conf_root = cfg.ws.work_dir(cfg.name).absolute() / "confirmation"
+    return _findings_in(cfg.ws.work_dir(cfg.name), data)
+
+
+def _findings_in(work_dir: Path, data: list[dict[str, Any]]) -> list[Finding]:
+    conf_root = work_dir.absolute() / "confirmation"
     findings: list[Finding] = []
     for item in data:
         fid = str(item.get("id", ""))
@@ -4716,6 +4808,7 @@ def _drive_confirmation(cfg: ConfirmConfig, *, rate_limit_replay: bool = False) 
     prior_by_id: dict[str, Outcome] = {}
     repair_evidence_by_id: dict[str, str] = {}
     carried: dict[str, Outcome] = {}
+    kept: list[Finding] = []
     try:
         if cfg.repair_round is None:
             try:
@@ -4788,6 +4881,19 @@ def _drive_confirmation(cfg: ConfirmConfig, *, rate_limit_replay: bool = False) 
                     raise ConfirmationFailed(
                         f"repair request {request_id} has no matching prior PENDING REPAIR evidence for {finding_id}"
                     )
+            if not cfg.reconfirm_all:
+                # A finding whose conversation was interrupted was already being
+                # confirmed again; it finishes rather than fall back to its old verdict.
+                interrupted = set(_interrupted_finding_ids(cfg))
+                round_requests = set(commit["request_ids"])
+                kept = [
+                    finding
+                    for finding in findings
+                    if finding.id not in interrupted
+                    and _keeps_repair_verdict(finding, prior_by_id.get(finding.id), round_requests)
+                ]
+                kept_ids = {finding.id for finding in kept}
+                findings = [finding for finding in findings if finding.id not in kept_ids]
             for finding in findings:
                 finding.repair_context = _repair_prompt_context(
                     finding,
@@ -4819,8 +4925,16 @@ def _drive_confirmation(cfg: ConfirmConfig, *, rate_limit_replay: bool = False) 
         return _withhold(cfg, f"candidate loading failed ({exc}) — deliverable withheld")
     if carried:
         _log(f"  {cfg.name}: {len(carried)} sealed Scenario verdict(s) carried without another confirmation")
+    if kept:
+        _log(
+            f"  {cfg.name}: {len(kept)} current violation(s) keep their verdict without another confirmation: "
+            + ", ".join(f"{finding.id} ({prior_by_id[finding.id].status})" for finding in kept)
+        )
+        if not cfg.dry_run:
+            _settle_kept_issue_proposals(cfg, kept, prior_by_id)
+    scope = f"{len(findings)} of {len(findings) + len(kept)}" if kept else str(len(findings))
     _log(
-        f"Parallel confirmation: {cfg.name} — {len(findings)} "
+        f"Parallel confirmation: {cfg.name} — {scope} "
         f"{'current repair violations' if cfg.repair_round is not None else 'findings'}, "
         f"debate={'ON' if cfg.debate else 'OFF'}, max_parallel={cfg.max_parallel}"
     )
@@ -4844,11 +4958,7 @@ def _drive_confirmation(cfg: ConfirmConfig, *, rate_limit_replay: bool = False) 
     next_finding = 0
     rate_limit_seen = threading.Event()
 
-    recovery_source = resumelib.unfinished_entries if resumelib.manual_mode() else resumelib.previous_entries
-    recovery_entries = [
-        entry for entry in recovery_source(phase=PHASE_KEY, target=cfg.name) if entry.get("kind") == "finding-turn"
-    ]
-    recovery_ids = list(dict.fromkeys(str(entry.get("finding_id") or "") for entry in recovery_entries))
+    recovery_ids = _interrupted_finding_ids(cfg)
     if recovery_ids:
         by_id = {finding.id: finding for finding in findings}
         missing = [finding_id for finding_id in recovery_ids if finding_id not in by_id]
