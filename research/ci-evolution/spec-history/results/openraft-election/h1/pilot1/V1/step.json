@@ -1,0 +1,81 @@
+{
+  "arm": "h1",
+  "attempt": "attempt-1",
+  "chain": "openraft-election",
+  "changed_files": 39,
+  "cost_usd": 34.6292,
+  "final_response": {
+    "decision": "MODEL_UPDATED",
+    "workflow_status": "COMPLETED_WITH_LIMITED_COVERAGE",
+    "summary": "Pre-Vote update (0f6bb9a3): the reference model, MC and Trace specs gained the pre-candidate state, Pre-Vote messages and Actions; Update.tla adds the update properties and the full, focused, open, discharge and hunt configs. The prior harness was rebased, and 48 fresh traces from 16 scenarios pass real TLC trace validation; 11 mutations of the new trace fields are all rejected. All campaigns have an explicit outcome; only MC.cfg finished exhaustively, the rest stopped at their time budgets. Five runs cut off by the usage limit were rerun in full, and every update-scenario and discharge reachability canary was reached. Four defects were reproduced on the real implementation. MC-1 (High): a Pre-Vote round that outlives the node's own election makes the new Leader depose itself (debug panic, or no write commits in release). MC-2 (Medium, pre-existing): trigger().elect(false) on the current Leader keeps a stale Leader object. MC-3 (Medium, new in session 2): a grant from an earlier Pre-Vote round at the same term is counted by a later round after a membership change removed the voter, and Candidate::grant_by panics in debug and release builds. CR-1 (Medium, code review): a Pre-Vote node in a mixed cluster never learns a peer's higher term, so the cluster can stay leaderless. specular ci-result produced CI verdict FAIL, with 4 reusable persistent records.",
+    "findings_paths": [
+      "/work/current/.specular-output/spec/final-result.json",
+      "/work/current/.specular-output/ci-report.md",
+      "/work/current/.specular-output/confirmed-bugs.md",
+      "/work/current/.specular-output/ci-verdict.json",
+      "/work/current/.specular-output/spec/confirmation-report.md",
+      "/work/current/.specular-output/spec/confirmation-MC-1.md",
+      "/work/current/.specular-output/spec/confirmation-MC-2.md",
+      "/work/current/.specular-output/spec/confirmation-MC-3.md",
+      "/work/current/.specular-output/spec/confirmation-CR-1.md",
+      "/work/current/.specular-output/spec/bug-report.md",
+      "/work/current/.specular-output/spec/findings.json",
+      "/work/current/.specular-output/spec/model-checking-report.md",
+      "/work/current/.specular-output/spec/validation-handoff.md",
+      "/work/current/.specular-output/spec/step-record.md"
+    ],
+    "blockers": []
+  },
+  "findings": [
+    {
+      "id": "MC-1",
+      "source": "model-checking",
+      "status": "REPRODUCED"
+    },
+    {
+      "id": "MC-2",
+      "source": "model-checking",
+      "status": "REPRODUCED"
+    },
+    {
+      "id": "MC-3",
+      "source": "model-checking",
+      "status": "REPRODUCED"
+    },
+    {
+      "id": "CR-1",
+      "source": "code-review",
+      "status": "REPRODUCED"
+    }
+  ],
+  "finished_at_utc": "2026-12-01T02:06:39.137135+00:00",
+  "history_head": "20c843d1321484a6d4668be9f990f4b74bf49be8",
+  "label": "pilot1",
+  "previous_ci_step": "V0",
+  "reason": "ok",
+  "sessions": [
+    {
+      "cost_usd": 25.859457200000005,
+      "resume": false,
+      "status": "USAGE_LIMIT",
+      "void_cost_usd": 0.0,
+      "void_sessions": 1,
+      "wall_seconds": 4413.7
+    },
+    {
+      "cost_usd": 8.769727000000003,
+      "resume": true,
+      "status": "EXITED_0",
+      "void_cost_usd": 0.0,
+      "void_sessions": 0,
+      "wall_seconds": 5045.7
+    }
+  ],
+  "status": "COMPLETED",
+  "step": "V1",
+  "wall_seconds": 9459.4,
+  "notes": [
+    "final_response recovered from the result event after the runner fix (claude writes no final-response.json)",
+    "session 2 stayed alive ~17 min after its result because of a self-matching background wait loop; ended by hand"
+  ]
+}

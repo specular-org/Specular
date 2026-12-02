@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "run_id": "incr-206ad7549cb2",
+  "findings": [
+    {
+      "id": "MC-1",
+      "status": "REPRODUCED",
+      "evidence": "spec/confirmation-MC-1.md",
+      "source": "model-checking"
+    },
+    {
+      "id": "MC-2",
+      "status": "REPRODUCED",
+      "evidence": "spec/confirmation-MC-2.md",
+      "source": "model-checking"
+    },
+    {
+      "id": "MC-3",
+      "status": "REPRODUCED",
+      "evidence": "spec/confirmation-MC-3.md",
+      "source": "model-checking"
+    },
+    {
+      "id": "CR-1",
+      "status": "REPRODUCED",
+      "evidence": "spec/confirmation-CR-1.md",
+      "source": "code-review"
+    }
+  ]
+}

@@ -1,0 +1,296 @@
+{
+  "version": 1,
+  "run_id": "incr-206ad7549cb2",
+  "summary": "Pre-Vote update modeled (new pre-candidate state, Pre-Vote messages and election paths), harness rebased and 48 fresh traces validated against the updated model. Model checking found three defects and code review one, all reproduced on the real implementation: a Pre-Vote round that outlives the node's own election makes the new Leader depose itself (MC-1); an operator election on the current Leader leaves a stale Leader object (MC-2, pre-existing); a stale grant from an earlier Pre-Vote round at the same term panics the node after a membership change (MC-3); and a Pre-Vote node in a mixed cluster can stay below a peer's term forever (CR-1).",
+  "validation_limits": [
+    "Only MC.cfg (Pre-Vote off, fault-free, 3 servers, term <= 2) was explored exhaustively; every Pre-Vote, fault, membership, focused, open, discharge and hunt campaign is budget-limited BFS or simulation (LIMITED_COVERAGE), not a proof.",
+    "Model bounds: 2-3 servers, term <= 3, logs <= 5-6 entries, at most one crash, one message drop and one external trigger, 2-3 membership changes, <= 5 messages in flight.",
+    "The 48 fresh traces do not exercise the network-default pre-vote grant, stale pre-vote responses across rounds or membership changes, vote-order pre-vote rejection or a crash while pre-voting; these are covered only by model checking (reachability canaries reached) and, for MC-3, by the reproduction test.",
+    "Timer abstractions: the Pre-Vote restart rate limit and set_greater_log are time-only and the pre-vote RPC timeout is modeled as message loss, so the tick-only variants of MC-1 and MC-3 are shown in the model and argued from code; the reproductions use trigger().elect(true) with test-router RPC delays (Level 1).",
+    "Liveness is not model-checked; CR-1 rests on code review plus a Level-1 reproduction that stalled elections in 2 of 4 runs while the control always elected.",
+    "Partial pre-vote tallies are reachable only in joint-config hunts (uniform 3-voter configs complete the quorum with any foreign grant).",
+    "Five session-1 TLC runs were cut off by the usage limit and rerun from scratch; continuation configs disable only properties already violated by confirmed findings, so coverage behind those findings comes from those continuations."
+  ],
+  "findings": [
+    {
+      "id": "MC-1",
+      "title": "A Pre-Vote round survives the node's own election and makes the new Leader start an election against itself",
+      "status": "REPRODUCED",
+      "source": "model-checking",
+      "cause": "Engine::pre_candidate is cleared only by do_elect and become_following; establish_leader/become_leader keep it, and handle_pre_vote_resp calls elect() on a quorum of grants without any role or voter check.",
+      "trigger": "A node starts a real election, then a Pre-Vote round while still a Candidate (trigger().elect(true), or the Pre-Vote tick after election_timeout), wins the real election, and only then receives the pre-vote grants.",
+      "consequence": "The new Leader bumps its own term and becomes a Candidate while its old Leader object stays: debug builds panic in try_leader_handler; release builds keep the followers' leases alive with stale heartbeats so no write commits, or panic in Candidate::grant_by if the Leader had removed itself from the voters.",
+      "severity": "High",
+      "evidence": [
+        "spec/confirmation-MC-1.md",
+        "spec/output/MC-1_counterexample_Update_full_bfs.log",
+        "spec/output/MC-1_counterexample_actions.txt",
+        "spec/output/MC-1_consequence_Update_auto_bfs.log",
+        "spec/output/MC-1_variant_removed_leader_Update_hunt_membership_sim.log",
+        "spec/output/MC-1_instance_release_membership_MC_rich_sim.log",
+        "spec/repro/test_bugMC-1_prevote_round_outlives_election.rs",
+        "spec/repro/run_repro_MC-1.sh",
+        "spec/repro/MC-1_debug_v2.log",
+        "spec/repro/MC-1_release_v2.log",
+        "traces/pv_round_outlives_own_election.ndjson"
+      ],
+      "persistence": {
+        "sites": [
+          "openraft/src/engine/engine_impl.rs:handle_pre_vote_resp",
+          "openraft/src/engine/engine_impl.rs:pre_elect",
+          "openraft/src/engine/handler/vote_handler/mod.rs:become_leader",
+          "openraft/src/engine/engine_impl.rs:establish_leader"
+        ],
+        "actions": [
+          "PreElect",
+          "HandlePreVoteResponse",
+          "EstablishLeader",
+          "BecomeLeader",
+          "DoElect"
+        ],
+        "invariants": [
+          "NoPreVoteElectionByEstablishedLeader",
+          "LeaderObjectNotBehindVote",
+          "GrantedVoteResponsesFromCandidateVoters"
+        ],
+        "premises": [
+          "A Pre-Vote round can be started on a Candidate whose own real election is still in flight (no role guard in ExternalCommand::Elect{pre_vote:true}; the tick only skips a stored Leader).",
+          "Peers that still hold the candidate's uncommitted vote grant the pre-vote (no lease on an uncommitted vote).",
+          "Pre-vote responses can arrive after the node established leadership (RPC timeout is election_timeout_min)."
+        ],
+        "dependencies": [
+          {
+            "root": "source",
+            "path": "openraft/src/engine/engine_impl.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/engine/handler/vote_handler/mod.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/core/raft_core.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/proposer/candidate.rs"
+          },
+          {
+            "root": "work",
+            "path": "spec/base.tla"
+          },
+          {
+            "root": "work",
+            "path": "spec/MC.tla"
+          },
+          {
+            "root": "work",
+            "path": "spec/Update.tla"
+          },
+          {
+            "root": "work",
+            "path": "spec/Update_full.cfg"
+          }
+        ]
+      }
+    },
+    {
+      "id": "MC-2",
+      "title": "trigger().elect(false) on the current Leader keeps a stale Leader object",
+      "status": "REPRODUCED",
+      "source": "model-checking",
+      "cause": "ExternalCommand::Elect has no leader guard; do_elect keeps the Leader object of the old term, and try_leader_handler checks the Leader-vote order only with a debug assertion.",
+      "trigger": "An operator calls trigger().elect(false) on the node that is currently Leader (optionally followed by a membership change before the new term is established).",
+      "consequence": "Debug builds panic the RaftCore at once; release builds accept writes through the stale Leader object and panic when the new term is established over the stale membership entry (model: the effective membership refers to an overwritten entry).",
+      "severity": "Medium",
+      "evidence": [
+        "spec/confirmation-MC-2.md",
+        "spec/output/MC-2_counterexample_Update_full_cont_bfs.log",
+        "spec/output/MC-2_counterexample_actions.txt",
+        "spec/repro/test_bugMC-2_elect_on_current_leader.rs",
+        "spec/repro/run_repro_MC-2.sh",
+        "spec/repro/MC-2_debug.log",
+        "spec/repro/MC-2_release.log",
+        "spec/repro/MC-2_release_backtrace.log",
+        "spec/repro/MC-2_debug_previous_revision.log"
+      ],
+      "persistence": {
+        "sites": [
+          "openraft/src/core/raft_core.rs:ExternalCommand::Elect",
+          "openraft/src/engine/engine_impl.rs:try_leader_handler",
+          "openraft/src/engine/engine_impl.rs:establish_leader"
+        ],
+        "actions": [
+          "TriggerElect",
+          "ProposeMembership",
+          "EstablishLeader"
+        ],
+        "invariants": [
+          "MembershipStateConsistent"
+        ],
+        "premises": [
+          "The operator API trigger().elect(false) may be called on the current Leader (only a voter check).",
+          "Release builds compile out the try_leader_handler vote-order debug assertion."
+        ],
+        "dependencies": [
+          {
+            "root": "source",
+            "path": "openraft/src/core/raft_core.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/engine/engine_impl.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/engine/handler/vote_handler/mod.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/engine/handler/replication_handler/mod.rs"
+          },
+          {
+            "root": "work",
+            "path": "spec/base.tla"
+          },
+          {
+            "root": "work",
+            "path": "spec/MC.tla"
+          },
+          {
+            "root": "work",
+            "path": "spec/Update_full_cont.cfg"
+          }
+        ]
+      }
+    },
+    {
+      "id": "MC-3",
+      "title": "A stale Pre-Vote grant from an earlier round at the same term panics the node after a membership change",
+      "status": "REPRODUCED",
+      "source": "model-checking",
+      "cause": "Every Pre-Vote round a node starts before its term changes has the same leader id, and does_pre_candidate_vote_match compares only leader ids, so handle_pre_vote_resp tallies a grant sent for an earlier round; Candidate::grant_by expects the granter to be in the current round's quorum set.",
+      "trigger": "A node starts a Pre-Vote round (tick or trigger().elect(true)) and a voter's grant is still in flight; the Leader removes that voter with change_membership; the node starts another Pre-Vote round at the same term (trigger().elect(true), or the tick after election_timeout); the old grant then arrives.",
+      "consequence": "The node's RaftCore panics with 'target not in quorum set' in debug and release builds; in the reproduction the remaining two-voter cluster could not commit writes until the node is restarted.",
+      "severity": "Medium",
+      "evidence": [
+        "spec/confirmation-MC-3.md",
+        "spec/output/MC-3_counterexample_Update_hunt_membership_cont_sim.log",
+        "spec/output/MC-3_counterexample_actions.txt",
+        "spec/output/MC-3_instance_removed_leader_Update_hunt_membership_cont2_sim.log",
+        "spec/repro/test_bugMC-3_stale_pre_vote_grant_after_membership_change.rs",
+        "spec/repro/run_repro_MC-3.sh",
+        "spec/repro/MC-3_debug.log",
+        "spec/repro/MC-3_release.log"
+      ],
+      "persistence": {
+        "sites": [
+          "openraft/src/core/raft_core.rs:does_pre_candidate_vote_match",
+          "openraft/src/engine/engine_impl.rs:handle_pre_vote_resp",
+          "openraft/src/engine/engine_impl.rs:pre_elect",
+          "openraft/src/proposer/candidate.rs:grant_by"
+        ],
+        "actions": [
+          "PreElect",
+          "HandlePreVoteRequest",
+          "HandlePreVoteResponse",
+          "ChangeMembership",
+          "HandleAppendEntriesRequest",
+          "ElectionTimeout",
+          "TriggerElect"
+        ],
+        "invariants": [
+          "GrantedPreVoteResponsesFromPreCandidateVoters",
+          "PreCandidateTracksVote"
+        ],
+        "premises": [
+          "Pre-Vote rounds started before the local term changes reuse the leader id (term+1, self), and the stale-response filter compares only leader ids.",
+          "A Pre-Vote round can be restarted at the same term without waiting for the previous round's RPCs (trigger().elect(true) has no in-flight check).",
+          "A membership change that removes a voter can be applied on a follower between two of its Pre-Vote rounds, within the pre-vote RPC timeout (election_timeout_min)."
+        ],
+        "dependencies": [
+          {
+            "root": "source",
+            "path": "openraft/src/core/raft_core.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/engine/engine_impl.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/proposer/candidate.rs"
+          },
+          {
+            "root": "work",
+            "path": "spec/base.tla"
+          },
+          {
+            "root": "work",
+            "path": "spec/MC.tla"
+          },
+          {
+            "root": "work",
+            "path": "spec/Update.tla"
+          },
+          {
+            "root": "work",
+            "path": "spec/Update_hunt_membership_cont.cfg"
+          }
+        ]
+      }
+    },
+    {
+      "id": "CR-1",
+      "title": "A Pre-Vote node never adopts a higher term, so a mixed Pre-Vote cluster can stay leaderless",
+      "status": "REPRODUCED",
+      "source": "code-review",
+      "cause": "handle_pre_vote_resp never adopts the responder's higher vote, and vote requests from a peer with a shorter log are rejected before update_vote, so a Pre-Vote node's term can stay below a peer that keeps running real elections.",
+      "trigger": "Only some nodes run Pre-Vote (per-node config, runtime toggle or rolling upgrade); one voter is down; the node with the most up-to-date log runs Pre-Vote while a peer with a shorter log and Pre-Vote off moves its term ahead (e.g. after one lost RPC).",
+      "consequence": "No leader is ever elected while the third voter stays down: the Pre-Vote node's pre-votes are rejected by vote order and the other node's elections are rejected by log; the control without Pre-Vote elects every time.",
+      "severity": "Medium",
+      "evidence": [
+        "spec/confirmation-CR-1.md",
+        "spec/repro/test_bugCR-1_prevote_never_learns_higher_term.rs",
+        "spec/repro/run_repro_CR-1.sh",
+        "spec/repro/CR-1_debug.log",
+        "spec/repro/CR-1_debug_level0.log",
+        "spec/repro/CR-1_level1_timer_activity.txt"
+      ],
+      "persistence": {
+        "sites": [
+          "openraft/src/engine/engine_impl.rs:handle_pre_vote_resp",
+          "openraft/src/engine/engine_impl.rs:handle_vote_req"
+        ],
+        "actions": [
+          "HandlePreVoteResponse",
+          "HandleVoteRequest"
+        ],
+        "premises": [
+          "Pre-Vote can be enabled on some nodes only (Config::enable_pre_vote per node, RuntimeConfigHandle::pre_vote).",
+          "The node with the best log is the only one that can win while one voter is down.",
+          "Liveness is promised by the Pre-Vote tests and docs (elections cautious, not impossible)."
+        ],
+        "dependencies": [
+          {
+            "root": "source",
+            "path": "openraft/src/engine/engine_impl.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/core/raft_core.rs"
+          },
+          {
+            "root": "source",
+            "path": "openraft/src/config/config.rs"
+          },
+          {
+            "root": "work",
+            "path": "spec/base.tla"
+          }
+        ],
+        "invariants": []
+      }
+    }
+  ]
+}
