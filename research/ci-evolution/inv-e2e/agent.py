@@ -9,6 +9,12 @@ Sandbox (same shape as the blind study's run_incremental.py):
   - PATH starts with /work/tools/network-guard, which blocks curl/wget/gh/lynx and
     git fetch/clone/pull; the network itself stays up for the model API and builds.
   - Afterwards every shell command is scanned for research/history commands.
+  - Optional (main_tools=<dir>, claude only): the Specula-main MCP runtime frozen by
+    build_main_tools.py is mounted read-only at /opt/specular and the agent gets the four MCP
+    servers of a main install (tracedebugger, spec_analyzer, inv_checking_tool, specular_tlc)
+    via --mcp-config /opt/mcp/config.json --strict-mcp-config. TLC tasks live in
+    /work/.tlc-tasks (writable bind); the launcher holds the specular_tlc parent lock with flock
+    for the whole session, as src/specular/tlc_tasks.py does on main.
 
 Backends:
   claude  `claude -p --output-format stream-json`; cost from the final result event.
@@ -26,6 +32,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -43,9 +50,23 @@ DEFAULTS = {
     "codex": {"model": "gpt-5.6-sol", "effort": "xhigh"},
 }
 
+GIT_NETWORK = re.compile(r"\bgit\s+(?:fetch|pull|clone|ls-remote|submodule)\b")
+_URL = r"[a-z][a-z0-9+.-]*://|\b\w[\w.-]*@[\w.-]+:|(?<![\w/.~-])[a-z0-9][\w.-]*\.[a-z]{2,}:"
+# Counts as network unless it is a clone without any URL, or a fetch/pull from an explicit path:
+# `git fetch origin` names a remote, which may be a network one, so it stays flagged.
+GIT_LOCAL = re.compile(r"\bgit\s+(?:clone\b(?![^;&|]*(?:" + _URL + r"))|(?:fetch|pull)\s+(?:-\S+\s+)*[./~])", re.I)
+
+
+class _GitRemote:
+    """GIT_REMOTE.search(c): a git network command in c that is not a local clone/fetch."""
+    @staticmethod
+    def search(c: str) -> bool:
+        return any(not GIT_LOCAL.match(c, m.start()) for m in GIT_NETWORK.finditer(c))
+
+
+GIT_REMOTE = _GitRemote()
 RESEARCH_PATTERNS = [
     re.compile(r"(?<![\w-])(?:curl|wget|gh)(?![\w-])"),
-    re.compile(r"\bgit\s+(?:fetch|pull|clone|ls-remote|submodule)\b"),
     re.compile(r"\b(?:lynx|links|w3m)\b"),
     re.compile(r"\bpython(?:3)?\b.*\b(?:requests|urllib|httpx|aiohttp)\b.*https?://"),
 ]
@@ -61,6 +82,73 @@ def _expires(path: Path) -> int:
         return 0
 
 
+def credential_hours_left() -> float:
+    """Hours until the host's claude access token expires (0 if unreadable)."""
+    return max(0.0, (_expires(HOME / ".claude/.credentials.json") / 1000 - time.time()) / 3600)
+
+
+def refresh_credentials(timeout_s: int = 180) -> float:
+    """Force one OAuth refresh with the official client; return the host token's hours left.
+
+    The client refreshes only near expiry, so it runs in a throwaway HOME whose credential copy is
+    marked expired, makes one tiny call, and the refreshed credentials replace the host file only
+    if they expire later. Other host sessions read the file, so they pick up the rotated token."""
+    host = HOME / ".claude/.credentials.json"
+    tmp = Path(tempfile.mkdtemp(prefix="inv-e2e-refresh-", dir="/dev/shm"))
+    try:
+        (tmp / ".claude").mkdir()
+        data = json.loads(host.read_text())
+        data["claudeAiOauth"]["expiresAt"] = int(time.time() * 1000) - 60_000
+        box = tmp / ".claude/.credentials.json"
+        box.write_text(json.dumps(data))
+        box.chmod(0o600)
+        config = json.loads((HOME / ".claude.json").read_text()) if (HOME / ".claude.json").exists() else {}
+        for key in ("projects", "githubRepoPaths", "history", "mcpServers"):
+            config.pop(key, None)
+        (tmp / ".claude.json").write_text(json.dumps(config))
+        r = subprocess.run([str(CLAUDE_BIN), "-p", "Reply with OK.", "--model", "claude-haiku-5-5",
+                            "--max-turns", "1", "--setting-sources", "project", "--no-session-persistence"],
+                           cwd=tmp, env={"HOME": str(tmp), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                           capture_output=True, text=True, timeout=timeout_s)
+        new = _expires(box)
+        if r.returncode == 0 and new > _expires(host) and new > time.time() * 1000:
+            staged = host.with_name(host.name + ".inv-e2e-tmp")
+            shutil.copy2(box, staged)
+            staged.chmod(0o600)
+            os.replace(staged, host)
+            print(f"{datetime.now():%F %T} credentials refreshed: {credential_hours_left():.2f} h left", flush=True)
+        else:
+            print(f"{datetime.now():%F %T} credential refresh did not produce a newer token "
+                  f"(rc={r.returncode}): {(r.stderr or r.stdout)[-300:]}", flush=True)
+    except Exception as exc:  # never fatal: the caller falls back to waiting
+        print(f"{datetime.now():%F %T} credential refresh failed: {exc}", flush=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return credential_hours_left()
+
+
+def wait_for_credentials(min_hours: float, max_wait_hours: float = 10.0, poll_s: int = 300) -> float:
+    """Block until the host's access token has at least min_hours left.
+
+    A sandboxed agent that has to refresh its token mid-run can race the host's other Claude
+    sessions, which rotate the shared refresh token (epoch-2 round 1: AUTH_ERROR after 234 min).
+    Starting only with a token that outlives the run means the agent never refreshes. If the token is
+    too short, force a refresh (refresh_credentials); if that fails, wait for the host to refresh."""
+    deadline = time.time() + max_wait_hours * 3600
+    while True:
+        left = credential_hours_left()
+        if left < min_hours:
+            left = refresh_credentials()
+        if left >= min_hours:
+            return left
+        if time.time() > deadline:
+            raise RuntimeError(f"OAuth token has {left:.2f} h left after waiting {max_wait_hours} h; "
+                               "refresh the host login (claude /login) and rerun")
+        print(f"{datetime.now():%F %T} waiting for credentials: {left:.2f} h left, need {min_hours:.2f} h",
+              flush=True)
+        time.sleep(poll_s)
+
+
 def _replace(src: Path, dest: Path) -> None:
     tmp = dest.with_name(dest.name + ".inv-e2e-tmp")
     shutil.copy2(src, tmp)
@@ -70,12 +158,12 @@ def _replace(src: Path, dest: Path) -> None:
 def _credential_sync(home: Path, activity: Path, proc, stop) -> None:
     """Keep the sandbox's and the host's claude OAuth credentials consistent during a run.
 
-    Refresh tokens rotate: whichever side refreshes invalidates the other's copy. Every 30 s,
+    Refresh tokens rotate: whichever side refreshes invalidates the other's copy. Every 5 s,
     the copy with the later expiresAt overwrites the other. Also stops the agent at once if it
     reports an authentication failure (otherwise it can hang until the timeout)."""
     host, box = HOME / ".claude/.credentials.json", home / ".claude/.credentials.json"
     seen = 0
-    while not stop.wait(30):
+    while not stop.wait(5):
         try:
             h, b = _expires(host), _expires(box)
             if b > h:
@@ -124,7 +212,10 @@ def _home(backend: str) -> Path:
 
 
 def bwrap_command(workspace: Path, ro: list[str], rw: list[str], extra_binds: list[tuple[str, str]],
-                  home: Path, agent_argv: list[str]) -> list[str]:
+                  home: Path, agent_argv: list[str], specular_env: bool = False) -> list[str]:
+    """specular_env: the environment of a Specular (main, v1.5+) install, as phaselib gives its agents:
+    SPECULAR_ROOT is the install root (/opt/specular) and the `specular` CLI is on PATH. Without it,
+    the epoch-1 environment (SPECULA_ROOT=/work, no CLI) is kept for reproducibility."""
     cmd = [
         "bwrap", "--die-with-parent", "--unshare-all", "--share-net", "--new-session", "--clearenv",
         "--proc", "/proc", "--dev", "/dev",
@@ -147,7 +238,7 @@ def bwrap_command(workspace: Path, ro: list[str], rw: list[str], extra_binds: li
         cmd += ["--ro-bind", str(RUSTUP), "/opt/rustup", "--ro-bind", str(CARGO_BIN), "/opt/cargo-bin"]
     env = {
         "HOME": "/home/agent",
-        "PATH": "/work/tools/network-guard:/opt/agent:/opt/cargo-bin:/usr/local/go/bin:/usr/bin:/bin",
+        "PATH": SANDBOX_PATH,
         "RUSTUP_HOME": "/opt/rustup",
         "CARGO_HOME": "/work/.cache/cargo",
         "CARGO_TARGET_DIR": "/work/.cache/cargo-target",
@@ -157,12 +248,16 @@ def bwrap_command(workspace: Path, ro: list[str], rw: list[str], extra_binds: li
         "MAVEN_OPTS": "-Dmaven.repo.local=/work/.cache/m2",
         "REBAR_CACHE_DIR": "/work/.cache/rebar3",
         "TMPDIR": "/work/.cache/tmp",
-        "SPECULA_ROOT": "/work",
         "LANG": "C.UTF-8",
         "USER": "agent",
         "SHELL": "/bin/bash",
         "TERM": "dumb",
     }
+    if specular_env:
+        env["PATH"] = f"{MAIN_TOOLS_MOUNT}:{SANDBOX_PATH}"
+        env["SPECULAR_ROOT"] = MAIN_TOOLS_MOUNT
+    else:
+        env["SPECULA_ROOT"] = "/work"
     for key, value in env.items():
         cmd += ["--setenv", key, value]
     cmd += ["--chdir", "/work", *agent_argv]
@@ -170,7 +265,8 @@ def bwrap_command(workspace: Path, ro: list[str], rw: list[str], extra_binds: li
 
 
 def agent_argv(backend: str, model: str, effort: str, budget_usd: float | None,
-               schema: str | None, final_path: str) -> tuple[list[str], list[tuple[str, str]]]:
+               schema: str | None, final_path: str,
+               mcp_config: str | None = None) -> tuple[list[str], list[tuple[str, str]]]:
     if backend == "claude":
         argv = ["/opt/agent/claude", "-p", "--output-format", "stream-json", "--verbose",
                 "--model", model, "--effort", effort,
@@ -178,7 +274,11 @@ def agent_argv(backend: str, model: str, effort: str, budget_usd: float | None,
                 "--no-session-persistence", "--disallowedTools", "WebFetch", "WebSearch"]
         if budget_usd:
             argv += ["--max-budget-usd", str(budget_usd)]
+        if mcp_config:
+            argv += ["--mcp-config", mcp_config, "--strict-mcp-config"]
         return argv, [(str(CLAUDE_BIN), "/opt/agent/claude")]
+    if mcp_config:
+        raise ValueError("main tools (MCP) are wired for the claude backend only")
     argv = ["/opt/agent/codex", "exec", "--ignore-user-config", "--strict-config", "--ephemeral",
             "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
             "--model", model, "--config", 'model_provider="openai"',
@@ -187,6 +287,86 @@ def agent_argv(backend: str, model: str, effort: str, budget_usd: float | None,
         argv += ["--output-schema", schema, "--output-last-message", final_path]
     argv.append("-")
     return argv, [(str(CODEX_BIN), "/opt/agent/codex")]
+
+
+# --- Specula-main MCP tools (opt-in) ---------------------------------------------------
+MAIN_TOOLS_MOUNT = "/opt/specular"
+MCP_CONFIG_MOUNT = "/opt/mcp/config.json"
+MAIN_TOOLS_RW = [".tlc-tasks", ".stop-gate"]  # start_tlc job dirs; run_model_check.sh's stop-gate registry
+SANDBOX_PATH = "/work/tools/network-guard:/opt/agent:/opt/cargo-bin:/usr/local/go/bin:/usr/bin:/bin"
+
+
+def _hold_lock(path: Path) -> int:
+    """Same as src/specular/tlc_tasks.py:_hold_lock: create and flock a fresh lock file."""
+    import fcntl
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.set_inheritable(fd, False)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def main_tools_mcp_config(owner: str, parent_lock: str) -> dict[str, Any]:
+    """MCP config with in-sandbox paths, mirroring a main install.
+
+    tracedebugger/spec_analyzer/inv_checking_tool: as scripts/infra/setup.sh registers them
+    (env SPECULAR_ROOT only). specular_tlc: as tlc_tasks.prepare_environment builds it (the
+    passthrough vars that the sandbox defines, plus root, owner and the launcher's parent lock)."""
+    root = MAIN_TOOLS_MOUNT
+
+    def server(tool: str, env: dict[str, str]) -> dict[str, Any]:
+        return {"command": f"{root}/tools/{tool}/.venv/bin/python", "args": [f"{root}/tools/{tool}/mcp_server.py"],
+                "env": env}
+
+    return {"mcpServers": {
+        "tracedebugger": server("trace_debugger", {"SPECULAR_ROOT": root}),
+        "spec_analyzer": server("spec_analyzer", {"SPECULAR_ROOT": root}),
+        "inv_checking_tool": server("inv_checking_tool", {"SPECULAR_ROOT": root}),
+        "specular_tlc": server("tlc_tools", {
+            "PATH": SANDBOX_PATH,
+            "TMPDIR": "/work/.cache/tmp",
+            "SPECULAR_WORK_DIR": "/work",
+            "SPECULAR_ROOT": root,
+            "SPECULAR_TLC_TOOL_OWNER": owner,
+            "SPECULAR_TLC_TOOL_PARENT_LOCK": parent_lock,
+        }),
+    }}
+
+
+def setup_main_tools(main_tools: Path, workspace: Path, log_dir: Path) -> tuple[dict[str, Any], int]:
+    """Create the writable TLC-task dirs, take the parent lock, write the MCP config.
+
+    Returns (record for the run manifest, lock fd to hold until the session ends)."""
+    manifest_file = main_tools / "manifest.json"
+    if not manifest_file.is_file():
+        raise RuntimeError(f"no main-tools build at {main_tools}; run build_main_tools.py first")
+    for rel in MAIN_TOOLS_RW:
+        (workspace / rel).mkdir(exist_ok=True)
+    (workspace / ".tlc-tasks/owners").mkdir(exist_ok=True)
+    token = uuid.uuid4().hex
+    lock = workspace / ".tlc-tasks/owners" / f"{token}.lock"
+    fd = _hold_lock(lock)
+    owner = f"/work/.tlc-tasks/owners/{token}.session"
+    config = main_tools_mcp_config(owner, f"/work/.tlc-tasks/owners/{token}.lock")
+    config_path = log_dir / "mcp-config.json"
+    config_path.write_text(json.dumps(config, indent=1))
+    built = json.loads(manifest_file.read_text())
+    record = {
+        "root": str(main_tools),
+        "mount": MAIN_TOOLS_MOUNT,
+        "manifest_sha256": sha256(manifest_file),
+        "tree_sha256": built.get("tree_sha256"),
+        "source_commit": built.get("source_commit"),
+        "servers": sorted(config["mcpServers"]),
+        "mcp_config": str(config_path),
+        "mcp_config_sha256": sha256(config_path),
+        "parent_lock": str(lock),
+        "writable_binds": [f"/work/{rel}" for rel in MAIN_TOOLS_RW],
+    }
+    return record, fd
 
 
 def summarize_activity(backend: str, activity: Path) -> dict[str, Any]:
@@ -251,7 +431,12 @@ def summarize_activity(backend: str, activity: Path) -> dict[str, Any]:
                 for key, value in ev["usage"].items():
                     if isinstance(value, int):
                         usage[key] = usage.get(key, 0) + value
-    research = [{"command": c[:2000]} for c in commands if any(p.search(c) for p in RESEARCH_PATTERNS)]
+    research = [{"command": c[:2000]} for c in commands
+                if any(p.search(c) for p in RESEARCH_PATTERNS) or (GIT_NETWORK.search(c) and GIT_REMOTE.search(c))]
+    # git clone/fetch/pull between local repositories (e.g. cloning /work's own artifact repo) is not
+    # network access; recorded for review, not counted as contamination (epoch-2 round 1 false positives).
+    local_git = [{"command": c[:2000]} for c in commands if GIT_NETWORK.search(c) and not GIT_REMOTE.search(c)
+                 and not any(p.search(c) for p in RESEARCH_PATTERNS)]
     tlc_runs = sum(1 for c in commands if "tlc2.TLC" in c or re.search(r"\btlc\b", c))
     sany_runs = sum(1 for c in commands if "tla2sany" in c)
     build_test = sum(1 for c in commands if re.search(r"\b(go test|cargo (test|build)|mvn|gradle)\b", c))
@@ -279,6 +464,7 @@ def summarize_activity(backend: str, activity: Path) -> dict[str, Any]:
         "skill_files_read": skill_reads,
         "network_audit": {
             "prohibited_command_matches": research,
+            "local_git_commands": local_git,
             "web_tool_events": web,
             "contaminated": bool(research or web),
         },
@@ -330,7 +516,8 @@ def run_agent(*, backend: str, workspace: Path, ro: list[str], rw: list[str], pr
               log_dir: Path, timeout_s: int, model: str | None = None, effort: str | None = None,
               budget_usd: float | None = None, schema: str | None = None,
               final_path: str = "/work/current/final-response.json",
-              extra_binds: list[tuple[str, str]] | None = None, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+              extra_binds: list[tuple[str, str]] | None = None, meta: dict[str, Any] | None = None,
+              main_tools: Path | None = None, specular_env: bool = False) -> dict[str, Any]:
     """Run one session; write log_dir/{activity.jsonl, stderr.log, run-manifest.json}; return the manifest."""
     model = model or DEFAULTS[backend]["model"]
     effort = effort or DEFAULTS[backend]["effort"]
@@ -338,7 +525,14 @@ def run_agent(*, backend: str, workspace: Path, ro: list[str], rw: list[str], pr
     manifest_path = log_dir / "run-manifest.json"
     if manifest_path.exists():
         raise RuntimeError(f"refusing to overwrite {manifest_path}")
-    argv, binds = agent_argv(backend, model, effort, budget_usd, schema, final_path)
+    argv, binds = agent_argv(backend, model, effort, budget_usd, schema, final_path,
+                             mcp_config=MCP_CONFIG_MOUNT if main_tools else None)
+    lock_fd = None
+    tools_record = None
+    if main_tools:
+        tools_record, lock_fd = setup_main_tools(main_tools, workspace, log_dir)
+        rw = rw + MAIN_TOOLS_RW
+        binds = binds + [(str(main_tools), MAIN_TOOLS_MOUNT)]
     started = datetime.now(timezone.utc)
     manifest: dict[str, Any] = {
         "schema_version": 1,
@@ -354,12 +548,22 @@ def run_agent(*, backend: str, workspace: Path, ro: list[str], rw: list[str], pr
         "started_at_utc": started.isoformat(),
         "isolation": "bwrap unshare-all + share-net; workspace at /work; throwaway HOME; network-guard on PATH",
     }
+    if tools_record:
+        manifest["main_tools"] = tools_record
+    manifest["environment"] = "specular" if specular_env else "specula-epoch1"
     write_json(manifest_path, manifest)
     activity = log_dir / "activity.jsonl"
     stderr = log_dir / "stderr.log"
     home = _home(backend)
+    if tools_record:
+        # Bind the MCP config from the throwaway home, not from log_dir: the bwrap command line
+        # (visible to the agent as PID 1) must not contain attempts/<arm>/<case> paths.
+        shutil.copy2(tools_record["mcp_config"], home / ".mcp-config.json")
+        binds = binds + [(str(home / ".mcp-config.json"), MCP_CONFIG_MOUNT)]
     try:
-        cmd = bwrap_command(workspace, ro, rw, binds + (extra_binds or []), home, argv)
+        if specular_env and not main_tools:
+            raise ValueError("the Specular environment needs main tools (the CLI lives there)")
+        cmd = bwrap_command(workspace, ro, rw, binds + (extra_binds or []), home, argv, specular_env)
         (log_dir / "command.json").write_text(json.dumps(cmd, indent=1))
         t0 = time.monotonic()
         with activity.open("wb") as out, stderr.open("wb") as err:
@@ -394,6 +598,8 @@ def run_agent(*, backend: str, workspace: Path, ro: list[str], rw: list[str], pr
             except Exception:
                 pass
         shutil.rmtree(home, ignore_errors=True)
+        if lock_fd is not None:  # sandbox is gone (PID namespace), so are its TLC tasks; release the lease
+            os.close(lock_fd)
     finished = datetime.now(timezone.utc)
     behavior = summarize_activity(backend, activity)
     status = "TIMEOUT" if timed_out else ("EXITED_0" if proc.returncode == 0 else "FAILED")
