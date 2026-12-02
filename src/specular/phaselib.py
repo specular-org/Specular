@@ -1026,22 +1026,30 @@ class Phase:
         return True
 
     @classmethod
+    def _group_alive(cls, proc: subprocess.Popen[bytes]) -> bool:
+        # Reap an exited leader first: until then macOS reports its group with
+        # EPERM, which _group_exists counts as alive.
+        proc.poll()
+        return cls._group_exists(proc.pid)
+
+    @classmethod
     def _terminate_processes(cls, processes: list[subprocess.Popen[bytes]], *, announce: bool = True) -> None:
         groups = [proc for proc in processes if cls._group_exists(proc.pid)]
         if groups:
             # Signal first. A closed stdout/tee must never prevent cleanup.
+            # PermissionError: on macOS, a group left with only unreaped zombies.
             for proc in groups:
-                with contextlib.suppress(ProcessLookupError):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(proc.pid, signal.SIGTERM)
             if announce:
                 with contextlib.suppress(OSError, ValueError):
                     print(f"\n[{_ts()}] Interrupt received; stopping {len(groups)} agent(s)...")
             deadline = time.monotonic() + AGENT_TERMINATION_GRACE_SECONDS
-            while time.monotonic() < deadline and any(cls._group_exists(proc.pid) for proc in groups):
+            while time.monotonic() < deadline and any(cls._group_alive(proc) for proc in groups):
                 time.sleep(0.05)
             for proc in groups:
-                if cls._group_exists(proc.pid):
-                    with contextlib.suppress(ProcessLookupError):
+                if cls._group_alive(proc):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
                         os.killpg(proc.pid, signal.SIGKILL)
 
         # poll() normally reaps completed leaders, but an exception can enter
