@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running tests/life_cycle/main.rs (/work/.cache/cargo-target/debug/deps/life_cycle-33de758e4c007992)
+
+running 1 test
+test t50_single_follower_restart::single_follower_restart ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.39s
+

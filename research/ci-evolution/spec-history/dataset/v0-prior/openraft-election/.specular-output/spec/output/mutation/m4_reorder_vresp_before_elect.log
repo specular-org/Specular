@@ -1,0 +1,247 @@
+TLC2 Version 2026.11.06.222357 (rev: d8fb231)
+Running breadth-first search Model-Checking with fp 44 and seed -2433187842294811902 with 1 worker on 40 cores with 3641MB heap and 64MB offheap memory [pid: 505332] (Linux 5.15.0-203-generic amd64, Ubuntu 21.0.13.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /work/prior/.specular-output/spec/Trace.tla
+Parsing file /work/prior/.specular-output/spec/base.tla
+Parsing file /tmp/tlc-17586772753919017645/Json.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Parsing file /tmp/tlc-17586772753919017645/IOUtils.tla (jar:file:/work/lib/CommunityModules-deps.jar!/IOUtils.tla)
+Parsing file /tmp/tlc-17586772753919017645/Sequences.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-17586772753919017645/TLC.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-17586772753919017645/_TLCTrace.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-17586772753919017645/Naturals.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-17586772753919017645/Integers.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-17586772753919017645/FiniteSets.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-17586772753919017645/Bags.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-17586772753919017645/TLCExt.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Bags
+Semantic processing of module TLC
+Semantic processing of module base
+Semantic processing of module Json
+Semantic processing of module IOUtils
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module Trace
+Linting of module base
+Linting of module Json
+Linting of module IOUtils
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module Trace
+Starting... (2026-11-26 16:33:07)
+Implied-temporal checking--satisfiability problem has 1 branches.
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-26 16:33:09.
+Progress(3) at 2026-11-26 16:33:09: 3 states generated, 3 distinct states found, 0 states left on queue.
+Checking temporal properties for the complete state space with 3 total distinct states at (2026-11-26 16:33:09)
+Error: Temporal property TraceMatched was violated.
+
+Error: The following behavior constitutes a counter-example:
+
+State 1: <Initial predicate>
+/\ msgs = <<>>
+/\ leader = (0 :> Nil @@ 1 :> Nil @@ 2 :> Nil)
+/\ vote = ( 0 :> [term |-> 0, node |-> 0, committed |-> FALSE] @@
+  1 :> [term |-> 0, node |-> 1, committed |-> FALSE] @@
+  2 :> [term |-> 0, node |-> 2, committed |-> FALSE] )
+/\ l = 1
+/\ candidate = (0 :> Nil @@ 1 :> Nil @@ 2 :> Nil)
+/\ accepted = ( 0 :>
+      [ vote |-> [term |-> 0, node |-> 0, committed |-> FALSE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        kind |-> "vote" ] @@
+  1 :>
+      [ vote |-> [term |-> 0, node |-> 1, committed |-> FALSE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        kind |-> "vote" ] @@
+  2 :>
+      [ vote |-> [term |-> 0, node |-> 2, committed |-> FALSE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        kind |-> "vote" ] )
+/\ serverState = (0 :> "Learner" @@ 1 :> "Learner" @@ 2 :> "Learner")
+/\ committed = ( 0 :> [term |-> 0, node |-> -1, idx |-> 0] @@
+  1 :> [term |-> 0, node |-> -1, idx |-> 0] @@
+  2 :> [term |-> 0, node |-> -1, idx |-> 0] )
+/\ memb = ( 0 :>
+      [ committed |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ],
+        effective |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ] ] @@
+  1 :>
+      [ committed |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ],
+        effective |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ] ] @@
+  2 :>
+      [ committed |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ],
+        effective |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ] ] )
+/\ up = (0 :> FALSE @@ 1 :> FALSE @@ 2 :> FALSE)
+/\ clusterCommitted = ( 0 :>
+      [ vote |-> [term |-> 0, node |-> -1, committed |-> TRUE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        has |-> FALSE ] @@
+  1 :>
+      [ vote |-> [term |-> 0, node |-> -1, committed |-> TRUE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        has |-> FALSE ] @@
+  2 :>
+      [ vote |-> [term |-> 0, node |-> -1, committed |-> TRUE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        has |-> FALSE ] )
+/\ log = (0 :> <<>> @@ 1 :> <<>> @@ 2 :> <<>>)
+
+State 2: <TraceNext line 277, col 8 to line 295, col 20 of module Trace>
+/\ msgs = <<>>
+/\ leader = (0 :> Nil @@ 1 :> Nil @@ 2 :> Nil)
+/\ vote = ( 0 :> [term |-> 0, node |-> 0, committed |-> FALSE] @@
+  1 :> [term |-> 0, node |-> 1, committed |-> FALSE] @@
+  2 :> [term |-> 0, node |-> 2, committed |-> FALSE] )
+/\ l = 2
+/\ candidate = (0 :> Nil @@ 1 :> Nil @@ 2 :> Nil)
+/\ accepted = ( 0 :>
+      [ vote |-> [term |-> 0, node |-> 0, committed |-> FALSE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        kind |-> "vote" ] @@
+  1 :>
+      [ vote |-> [term |-> 0, node |-> 1, committed |-> FALSE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        kind |-> "vote" ] @@
+  2 :>
+      [ vote |-> [term |-> 0, node |-> 2, committed |-> FALSE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        kind |-> "vote" ] )
+/\ serverState = (0 :> "Learner" @@ 1 :> "Learner" @@ 2 :> "Learner")
+/\ committed = ( 0 :> [term |-> 0, node |-> -1, idx |-> 0] @@
+  1 :> [term |-> 0, node |-> -1, idx |-> 0] @@
+  2 :> [term |-> 0, node |-> -1, idx |-> 0] )
+/\ memb = ( 0 :>
+      [ committed |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ],
+        effective |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ] ] @@
+  1 :>
+      [ committed |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ],
+        effective |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ] ] @@
+  2 :>
+      [ committed |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ],
+        effective |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ] ] )
+/\ up = (0 :> TRUE @@ 1 :> FALSE @@ 2 :> FALSE)
+/\ clusterCommitted = ( 0 :>
+      [ vote |-> [term |-> 0, node |-> -1, committed |-> TRUE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        has |-> FALSE ] @@
+  1 :>
+      [ vote |-> [term |-> 0, node |-> -1, committed |-> TRUE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        has |-> FALSE ] @@
+  2 :>
+      [ vote |-> [term |-> 0, node |-> -1, committed |-> TRUE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        has |-> FALSE ] )
+/\ log = (0 :> <<>> @@ 1 :> <<>> @@ 2 :> <<>>)
+
+State 3: <TraceNext line 277, col 8 to line 295, col 20 of module Trace>
+/\ msgs = ( [ type |-> "VResp",
+    vote |-> [term |-> 1, node |-> 0, committed |-> FALSE],
+    last |-> [term |-> 0, node |-> -1, idx |-> 0],
+    granted |-> TRUE,
+    from |-> 0,
+    to |-> 0,
+    candVote |-> [term |-> 1, node |-> 0, committed |-> FALSE] ] :>
+      1 )
+/\ leader = (0 :> Nil @@ 1 :> Nil @@ 2 :> Nil)
+/\ vote = ( 0 :> [term |-> 1, node |-> 0, committed |-> FALSE] @@
+  1 :> [term |-> 0, node |-> 1, committed |-> FALSE] @@
+  2 :> [term |-> 0, node |-> 2, committed |-> FALSE] )
+/\ l = 3
+/\ candidate = ( 0 :>
+      [ vote |-> [term |-> 1, node |-> 0, committed |-> FALSE],
+        cfg |-> [cfgs |-> <<{0}>>, nodes |-> {0}],
+        lastLog |-> [term |-> 0, node |-> 0, idx |-> 1],
+        granted |-> {} ] @@
+  1 :> Nil @@
+  2 :> Nil )
+/\ accepted = ( 0 :>
+      [ vote |-> [term |-> 1, node |-> 0, committed |-> FALSE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        kind |-> "vote" ] @@
+  1 :>
+      [ vote |-> [term |-> 0, node |-> 1, committed |-> FALSE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        kind |-> "vote" ] @@
+  2 :>
+      [ vote |-> [term |-> 0, node |-> 2, committed |-> FALSE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        kind |-> "vote" ] )
+/\ serverState = (0 :> "Candidate" @@ 1 :> "Learner" @@ 2 :> "Learner")
+/\ committed = ( 0 :> [term |-> 0, node |-> -1, idx |-> 0] @@
+  1 :> [term |-> 0, node |-> -1, idx |-> 0] @@
+  2 :> [term |-> 0, node |-> -1, idx |-> 0] )
+/\ memb = ( 0 :>
+      [ committed |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ],
+        effective |->
+            [ cfg |-> [cfgs |-> <<{0}>>, nodes |-> {0}],
+              lid |-> [term |-> 0, node |-> 0, idx |-> 1] ] ] @@
+  1 :>
+      [ committed |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ],
+        effective |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ] ] @@
+  2 :>
+      [ committed |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ],
+        effective |->
+            [ cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+              lid |-> [term |-> 0, node |-> -1, idx |-> 0] ] ] )
+/\ up = (0 :> TRUE @@ 1 :> FALSE @@ 2 :> FALSE)
+/\ clusterCommitted = ( 0 :>
+      [ vote |-> [term |-> 0, node |-> -1, committed |-> TRUE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        has |-> FALSE ] @@
+  1 :>
+      [ vote |-> [term |-> 0, node |-> -1, committed |-> TRUE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        has |-> FALSE ] @@
+  2 :>
+      [ vote |-> [term |-> 0, node |-> -1, committed |-> TRUE],
+        lid |-> [term |-> 0, node |-> -1, idx |-> 0],
+        has |-> FALSE ] )
+/\ log = ( 0 :>
+      << [ term |-> 0,
+           node |-> 0,
+           type |-> "membership",
+           cfg |-> [cfgs |-> <<{0}>>, nodes |-> {0}] ] >> @@
+  1 :> <<>> @@
+  2 :> <<>> )
+
+State 4: Stuttering
+Finished checking temporal properties in 00s at 2026-11-26 16:33:09
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+Finished in 04s at (2026-11-26 16:33:09)
+Trace exploration spec path: ./Trace_TTrace_1795710785.tla

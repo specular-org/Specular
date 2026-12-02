@@ -1,0 +1,38 @@
+TLC2 Version 2026.11.06.222357 (rev: d8fb231)
+Running Random Simulation with seed 4637779194138734901 with 16 workers on 40 cores with 10923MB heap and 64MB offheap memory [pid: 382755] (Linux 5.15.0-203-generic amd64, Ubuntu 21.0.13.0.3 64bit).
+Parsing file /work/prior/.specular-output/spec/MC.tla
+Parsing file /work/prior/.specular-output/spec/base.tla
+Parsing file /tmp/tlc-614819297373615984/_TLCTrace.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-614819297373615984/Naturals.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-614819297373615984/Integers.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-614819297373615984/Sequences.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-614819297373615984/FiniteSets.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-614819297373615984/Bags.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-614819297373615984/TLC.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-614819297373615984/TLCExt.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Bags
+Semantic processing of module TLC
+Semantic processing of module base
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MC
+Linting of module base
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MC
+Starting... (2026-11-26 15:57:44)
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-26 15:57:44.
+Progress: 5161593 states checked, 39309 traces generated (trace length: mean=63, var(x)=2538, sd=50)
+Progress: 10635624 states checked, 81030 traces generated (trace length: mean=63, var(x)=2539, sd=50)
+Progress: 16156445 states checked, 123074 traces generated (trace length: mean=63, var(x)=2540, sd=50)
+Progress: 21512714 states checked, 163987 traces generated (trace length: mean=63, var(x)=2536, sd=50)
+Progress: 26904948 states checked, 205098 traces generated (trace length: mean=63, var(x)=2535, sd=50)
+Progress: 32232136 states checked, 245634 traces generated (trace length: mean=63, var(x)=2537, sd=50)
+Progress: 37653208 states checked, 286903 traces generated (trace length: mean=63, var(x)=2538, sd=50)
+Progress: 43024287 states checked, 327758 traces generated (trace length: mean=63, var(x)=2539, sd=50)
+Progress: 48194821 states checked, 367203 traces generated (trace length: mean=63, var(x)=2538, sd=50)

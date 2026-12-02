@@ -1,0 +1,32 @@
+TLC2 Version 2026.11.06.222357 (rev: d8fb231)
+Running Random Simulation with seed -1527148743421882200 with 2 workers on 40 cores with 3641MB heap and 64MB offheap memory [pid: 413209] (Linux 5.15.0-203-generic amd64, Ubuntu 21.0.13.0.3 64bit).
+Parsing file /work/prior/.specular-output/spec/base.tla
+Parsing file /tmp/tlc-4852154043821620667/Naturals.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-4852154043821620667/Integers.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-4852154043821620667/Sequences.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-4852154043821620667/FiniteSets.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-4852154043821620667/Bags.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-4852154043821620667/TLC.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-4852154043821620667/_TLCTrace.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-4852154043821620667/TLCExt.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Bags
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module base
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module base
+Starting... (2026-11-26 16:08:43)
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-26 16:08:43.
+Progress: 416235 states checked, 2603 traces generated (trace length: mean=52, var(x)=65, sd=8)
+Progress: 842716 states checked, 5227 traces generated (trace length: mean=52, var(x)=64, sd=8)
+Progress: 966472 states checked, 6000 traces generated (trace length: mean=52, var(x)=64, sd=8)
+The number of states generated: 966472
+Simulation using seed -1527148743421882200 and aril 0
+Finished in 02min 19s at (2026-11-26 16:11:00)

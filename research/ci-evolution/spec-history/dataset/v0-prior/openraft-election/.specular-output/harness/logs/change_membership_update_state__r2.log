@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.17s
+     Running tests/membership/main.rs (/work/.cache/cargo-target/debug/deps/membership-85aa73c6199e5382)
+
+running 1 test
+test t20_change_membership::update_membership_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 43 filtered out; finished in 0.52s
+

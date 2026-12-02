@@ -1,0 +1,3510 @@
+TLC2 Version 2026.11.06.222357 (rev: d8fb231)
+Running Random Simulation with seed 6152982516251169016 with 16 workers on 40 cores with 10923MB heap and 64MB offheap memory [pid: 408378] (Linux 5.15.0-203-generic amd64, Ubuntu 21.0.13.0.3 64bit).
+Parsing file /work/prior/.specular-output/spec/MC.tla
+Parsing file /work/prior/.specular-output/spec/base.tla
+Parsing file /tmp/tlc-16994629839430118972/_TLCTrace.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-16994629839430118972/Naturals.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-16994629839430118972/Integers.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-16994629839430118972/Sequences.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-16994629839430118972/FiniteSets.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-16994629839430118972/Bags.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-16994629839430118972/TLC.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-16994629839430118972/TLCExt.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Bags
+Semantic processing of module TLC
+Semantic processing of module base
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MC
+Linting of module base
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MC
+Starting... (2026-11-26 16:07:26)
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-26 16:07:26.
+Error: Invariant ProbeNoConflictingAppend is violated.
+Error: The behavior up to this point is:
+State 1: <MCInit line 27, col 5 to line 28, col 87 of module MC>
+/\ msgs = <<>>
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 0, committed |-> FALSE, node |-> 1],
+   [term |-> 0, committed |-> FALSE, node |-> 2],
+   [term |-> 0, committed |-> FALSE, node |-> 3] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 0, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 0, committed |-> FALSE, node |-> 2],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 0, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 0, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 0, drop |-> 0]
+/\ serverState = <<"Learner", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = <<<<>>, <<>>, <<>>>>
+
+State 2: <MCInitialize line 33, col 5 to line 34, col 20 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VReq",
+    from |-> 1,
+    to |-> 2,
+    last |-> [term |-> 0, idx |-> 1, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VReq",
+    from |-> 1,
+    to |-> 3,
+    last |-> [term |-> 0, idx |-> 1, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 1, committed |-> FALSE, node |-> 1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 0, committed |-> FALSE, node |-> 2],
+   [term |-> 0, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lastLog |-> [term |-> 0, node |-> 1, idx |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {} ],
+   Nil,
+   Nil >>
+/\ accepted = << [ kind |-> "vote",
+     vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ],
+   [ vote |-> [term |-> 0, committed |-> FALSE, node |-> 2],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 0, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 0, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 0, drop |-> 0]
+/\ serverState = <<"Candidate", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, node |-> 1, idx |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 3: <MCHandleVoteRequest(2) line 48, col 5 to line 50, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VReq",
+    from |-> 1,
+    to |-> 3,
+    last |-> [term |-> 0, idx |-> 1, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 1, committed |-> FALSE, node |-> 1] ] :>
+      1 @@
+  [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 2,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 1, committed |-> FALSE, node |-> 1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 0, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {},
+     lastLog |-> [term |-> 0, idx |-> 1, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ accepted = << [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 0, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 0, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 0, drop |-> 0]
+/\ serverState = <<"Candidate", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 4: <MCHandleVoteRequest(3) line 48, col 5 to line 50, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 1, committed |-> FALSE, node |-> 1] ] :>
+      1 @@
+  [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 2,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 1, committed |-> FALSE, node |-> 1] ] :>
+      1 @@
+  [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 1, committed |-> FALSE, node |-> 1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1] >>
+/\ candidate = << [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {},
+     lastLog |-> [term |-> 0, idx |-> 1, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ accepted = << [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 0, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 0, drop |-> 0]
+/\ serverState = <<"Candidate", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 5: <MCHandleVoteResponse(1) line 53, col 5 to line 55, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 1, committed |-> FALSE, node |-> 1] ] :>
+      1 @@
+  [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 2,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 1, committed |-> FALSE, node |-> 1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1] >>
+/\ candidate = << [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lastLog |-> [term |-> 0, idx |-> 1, node |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {3} ],
+   Nil,
+   Nil >>
+/\ accepted = << [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 0, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 0, drop |-> 0]
+/\ serverState = <<"Candidate", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 6: <MCCrash(1) line 133, col 5 to line 135, col 19 of module MC>
+/\ msgs = <<>>
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 0, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 0]
+/\ serverState = <<"Learner", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<FALSE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 7: <MCRestart(1) line 138, col 5 to line 139, col 20 of module MC>
+/\ msgs = <<>>
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 0, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 0]
+/\ serverState = <<"Follower", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 8: <MCTriggerElect(1) line 42, col 5 to line 45, col 21 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VReq",
+    from |-> 1,
+    to |-> 2,
+    last |-> [term |-> 0, idx |-> 1, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VReq",
+    from |-> 1,
+    to |-> 3,
+    last |-> [term |-> 0, idx |-> 1, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 2, committed |-> FALSE, node |-> 1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1] >>
+/\ candidate = << [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lastLog |-> [term |-> 0, node |-> 1, idx |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {} ],
+   Nil,
+   Nil >>
+/\ accepted = << [ kind |-> "vote",
+     vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 0]
+/\ serverState = <<"Candidate", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 9: <MCDrop line 142, col 5 to line 145, col 22 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VReq",
+    from |-> 1,
+    to |-> 2,
+    last |-> [term |-> 0, idx |-> 1, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VReq",
+    from |-> 1,
+    to |-> 3,
+    last |-> [term |-> 0, idx |-> 1, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1] >>
+/\ candidate = << [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {},
+     lastLog |-> [term |-> 0, idx |-> 1, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Candidate", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 10: <MCHandleVoteRequest(3) line 48, col 5 to line 50, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VReq",
+    from |-> 1,
+    to |-> 2,
+    last |-> [term |-> 0, idx |-> 1, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 2, committed |-> FALSE, node |-> 1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 1, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1] >>
+/\ candidate = << [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {},
+     lastLog |-> [term |-> 0, idx |-> 1, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 1, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ kind |-> "vote",
+     vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Candidate", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 11: <MCHandleVoteRequest(2) line 48, col 5 to line 50, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 2,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 2, committed |-> FALSE, node |-> 1] ] :>
+      1 @@
+  [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 2, committed |-> FALSE, node |-> 1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1] >>
+/\ candidate = << [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {},
+     lastLog |-> [term |-> 0, idx |-> 1, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ kind |-> "vote",
+     vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Candidate", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 12: <MCHandleVoteResponse(1) line 53, col 5 to line 55, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 1,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 2, committed |-> FALSE, node |-> 1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1] >>
+/\ candidate = << [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lastLog |-> [term |-> 0, idx |-> 1, node |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {2} ],
+   Nil,
+   Nil >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Candidate", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 13: <MCHandleVoteResponse(1) line 53, col 5 to line 55, col 24 of module MC>
+/\ msgs = <<>>
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 2, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ kind |-> "log",
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1] ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 14: <MCHandleLocalIO(1) line 102, col 5 to line 103, col 20 of module MC>
+/\ msgs = <<>>
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 2, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 2, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ has |-> TRUE,
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 15: <MCSendAppendEntries(1,2) line 81, col 5 to line 84, col 20 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 2, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 2, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 16: <MCSendAppendEntries(1,3) line 81, col 5 to line 84, col 20 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 3,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 2, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 2, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 0, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 17: <MCSendHeartbeat(1,2) line 96, col 5 to line 99, col 16 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 3,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |-> <<>>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 2, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 2, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Learner">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   <<>> >>
+
+State 18: <MCHandleAppendEntriesRequest(3) line 58, col 5 to line 60, col 24 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |-> <<>>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    type |-> "AEResp",
+    from |-> 3,
+    to |-> 1,
+    lvote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+    result |-> "ok",
+    hvote |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 2, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 2, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> TRUE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ kind |-> "log",
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, node |-> 1, idx |-> 2] ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Follower">>
+/\ committed = << [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ has |-> TRUE,
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 19: <MCHandleAppendEntriesResponse(1) line 63, col 5 to line 65, col 24 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |-> <<>>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 2, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 2, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> TRUE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 0, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Follower">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ has |-> TRUE,
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1] ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 20: <MCChangeMembership(1) line 114, col 9 to line 118, col 21 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |-> <<>>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 2, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> TRUE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ kind |-> "log",
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Follower">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 21: <MCHandleLocalIO(1) line 102, col 5 to line 103, col 20 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |-> <<>>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> FALSE, node |-> 1],
+   [term |-> 2, committed |-> TRUE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 2, committed |-> FALSE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Follower">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 0, committed |-> TRUE, node |-> -1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> FALSE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 22: <MCHandleAppendEntriesRequest(2) line 58, col 5 to line 60, col 24 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    type |-> "AEResp",
+    from |-> 2,
+    to |-> 1,
+    lvote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+    result |-> "ok",
+    hvote |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> TRUE, node |-> 1] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+     kind |-> "log" ],
+   [ kind |-> "log",
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     kind |-> "log" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Follower">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ has |-> TRUE,
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 23: <MCElectionTimeout(3) line 37, col 5 to line 39, col 20 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VReq",
+    from |-> 3,
+    to |-> 1,
+    last |-> [term |-> 2, idx |-> 2, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VReq",
+    from |-> 3,
+    to |-> 2,
+    last |-> [term |-> 2, idx |-> 2, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    type |-> "AEResp",
+    from |-> 2,
+    to |-> 1,
+    lvote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+    result |-> "ok",
+    hvote |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lastLog |-> [term |-> 2, node |-> 1, idx |-> 2],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {} ] >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "log" ],
+   [ kind |-> "vote",
+     vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 24: <MCHandleVoteRequest(2) line 48, col 5 to line 50, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VReq",
+    from |-> 3,
+    to |-> 1,
+    last |-> [term |-> 2, idx |-> 2, node |-> 1],
+    transfer |-> FALSE ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 2,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    type |-> "AEResp",
+    from |-> 2,
+    to |-> 1,
+    lvote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+    result |-> "ok",
+    hvote |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {},
+     lastLog |-> [term |-> 2, idx |-> 2, node |-> 1] ] >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+     kind |-> "log" ],
+   [ kind |-> "vote",
+     vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 25: <MCHandleVoteRequest(1) line 48, col 5 to line 50, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 3,
+    granted |-> FALSE,
+    last |-> [term |-> 2, idx |-> 3, node |-> 1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 2,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    type |-> "AEResp",
+    from |-> 2,
+    to |-> 1,
+    lvote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+    result |-> "ok",
+    hvote |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {},
+     lastLog |-> [term |-> 2, idx |-> 2, node |-> 1] ] >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 26: <MCHandleVoteResponse(3) line 53, col 5 to line 55, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 3,
+    granted |-> FALSE,
+    last |-> [term |-> 2, idx |-> 3, node |-> 1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    type |-> "AEResp",
+    from |-> 2,
+    to |-> 1,
+    lvote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+    result |-> "ok",
+    hvote |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lastLog |-> [term |-> 2, idx |-> 2, node |-> 1],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {2} ] >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 27: <MCSendAppendEntries(1,3) line 81, col 5 to line 84, col 20 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 3,
+    granted |-> FALSE,
+    last |-> [term |-> 2, idx |-> 3, node |-> 1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 3,
+    entries |->
+        << [ term |-> 2,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 2, idx |-> 2, node |-> 1],
+    commit |-> [term |-> 2, idx |-> 2, node |-> 1] ] :>
+      1 @@
+  [ hb |-> TRUE,
+    type |-> "AEResp",
+    from |-> 2,
+    to |-> 1,
+    lvote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+    result |-> "ok",
+    hvote |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {2},
+     lastLog |-> [term |-> 2, idx |-> 2, node |-> 1] ] >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 28: <MCHandleAppendEntriesResponse(1) line 63, col 5 to line 65, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 3,
+    granted |-> FALSE,
+    last |-> [term |-> 2, idx |-> 3, node |-> 1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 3,
+    entries |->
+        << [ term |-> 2,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 2, idx |-> 2, node |-> 1],
+    commit |-> [term |-> 2, idx |-> 2, node |-> 1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 3, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {2},
+     lastLog |-> [term |-> 2, idx |-> 2, node |-> 1] ] >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 0, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 29: <MCClientWrite(1) line 106, col 5 to line 110, col 19 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 3,
+    granted |-> FALSE,
+    last |-> [term |-> 2, idx |-> 3, node |-> 1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 3,
+    entries |->
+        << [ term |-> 2,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 2, idx |-> 2, node |-> 1],
+    commit |-> [term |-> 2, idx |-> 2, node |-> 1] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 4, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {2},
+     lastLog |-> [term |-> 2, idx |-> 2, node |-> 1] ] >>
+/\ accepted = << [ kind |-> "log",
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 4, node |-> 1] ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 1, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        node |-> 1,
+        type |-> "normal",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 30: <MCHandleAppendEntriesRequest(3) line 58, col 5 to line 60, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 3,
+    granted |-> FALSE,
+    last |-> [term |-> 2, idx |-> 3, node |-> 1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    type |-> "AEResp",
+    from |-> 3,
+    to |-> 1,
+    lvote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+    result |-> "higher",
+    hvote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 )
+/\ leader = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     match |->
+         << [term |-> 2, idx |-> 3, node |-> 1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 2, idx |-> 2, node |-> 1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 2, idx |-> 2, node |-> 1],
+     last |-> [term |-> 2, idx |-> 4, node |-> 1] ],
+   Nil,
+   Nil >>
+/\ vote = << [term |-> 2, committed |-> TRUE, node |-> 1],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {2},
+     lastLog |-> [term |-> 2, idx |-> 2, node |-> 1] ] >>
+/\ accepted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 4, node |-> 1],
+     kind |-> "log" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 1, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Leader", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ has |-> TRUE,
+     vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1] ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "normal",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 31: <MCHandleAppendEntriesResponse(1) line 63, col 5 to line 65, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "VResp",
+    from |-> 1,
+    to |-> 3,
+    granted |-> FALSE,
+    last |-> [term |-> 2, idx |-> 3, node |-> 1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {2},
+     lastLog |-> [term |-> 2, idx |-> 2, node |-> 1] ] >>
+/\ accepted = << [ kind |-> "vote",
+     vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1] ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 1, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Follower", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "normal",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 32: <MCHandleVoteResponse(3) line 53, col 5 to line 55, col 24 of module MC>
+/\ msgs = ( [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+    type |-> "VResp",
+    from |-> 3,
+    to |-> 3,
+    granted |-> TRUE,
+    last |-> [term |-> 0, idx |-> 0, node |-> -1],
+    candVote |-> [term |-> 3, committed |-> FALSE, node |-> 3] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = <<Nil, Nil, Nil>>
+/\ vote = << [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3] >>
+/\ candidate = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     granted |-> {2},
+     lastLog |-> [term |-> 2, idx |-> 2, node |-> 1] ] >>
+/\ accepted = << [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ] >>
+/\ cnt = [trigger |-> 1, write |-> 1, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Follower", "Learner", "Candidate">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "normal",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >> >>
+
+State 33: <MCHandleVoteResponse(3) line 53, col 5 to line 55, col 24 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> TRUE, node |-> 3],
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     last |-> [term |-> 3, node |-> 3, idx |-> 3],
+     noop |-> [term |-> 3, node |-> 3, idx |-> 3],
+     match |->
+         << [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1] >> ] >>
+/\ vote = << [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> TRUE, node |-> 3] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ kind |-> "log",
+     vote |-> [term |-> 3, committed |-> TRUE, node |-> 3],
+     lid |-> [term |-> 3, node |-> 3, idx |-> 3] ] >>
+/\ cnt = [trigger |-> 1, write |-> 1, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Follower", "Learner", "Leader">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "normal",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 3,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 3 ] >> >>
+
+State 34: <MCSendAppendEntries(3,2) line 81, col 5 to line 84, col 20 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 3, committed |-> TRUE, node |-> 3],
+    type |-> "AEReq",
+    from |-> 3,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ],
+           [ term |-> 3,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 3 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> TRUE, node |-> 3],
+     match |->
+         << [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 3, idx |-> 3, node |-> 3],
+     last |-> [term |-> 3, idx |-> 3, node |-> 3] ] >>
+/\ vote = << [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> TRUE, node |-> 3] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> TRUE, node |-> 3],
+     lid |-> [term |-> 3, idx |-> 3, node |-> 3],
+     kind |-> "log" ] >>
+/\ cnt = [trigger |-> 1, write |-> 1, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Follower", "Learner", "Leader">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "normal",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 3,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 3 ] >> >>
+
+State 35: <MCSendAppendEntries(3,1) line 81, col 5 to line 84, col 20 of module MC>
+/\ msgs = ( [ hb |-> FALSE,
+    vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+    type |-> "AEReq",
+    from |-> 1,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 3, committed |-> TRUE, node |-> 3],
+    type |-> "AEReq",
+    from |-> 3,
+    to |-> 1,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ],
+           [ term |-> 3,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 3 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 @@
+  [ hb |-> FALSE,
+    vote |-> [term |-> 3, committed |-> TRUE, node |-> 3],
+    type |-> "AEReq",
+    from |-> 3,
+    to |-> 2,
+    entries |->
+        << [ term |-> 0,
+             type |-> "membership",
+             cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+             node |-> 1 ],
+           [ term |-> 2,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 1 ],
+           [ term |-> 3,
+             type |-> "blank",
+             cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+             node |-> 3 ] >>,
+    prev |-> [term |-> 0, idx |-> 0, node |-> -1],
+    commit |-> [term |-> 0, idx |-> 0, node |-> -1] ] :>
+      1 )
+/\ leader = << Nil,
+   Nil,
+   [ vote |-> [term |-> 3, committed |-> TRUE, node |-> 3],
+     match |->
+         << [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1],
+            [term |-> 0, idx |-> 0, node |-> -1] >>,
+     cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+     noop |-> [term |-> 3, idx |-> 3, node |-> 3],
+     last |-> [term |-> 3, idx |-> 3, node |-> 3] ] >>
+/\ vote = << [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> FALSE, node |-> 3],
+   [term |-> 3, committed |-> TRUE, node |-> 3] >>
+/\ candidate = <<Nil, Nil, Nil>>
+/\ accepted = << [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> FALSE, node |-> 3],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     kind |-> "vote" ],
+   [ vote |-> [term |-> 3, committed |-> TRUE, node |-> 3],
+     lid |-> [term |-> 3, idx |-> 3, node |-> 3],
+     kind |-> "log" ] >>
+/\ cnt = [trigger |-> 1, write |-> 1, mbr |-> 1, hb |-> 1, crash |-> 1, drop |-> 1]
+/\ serverState = <<"Follower", "Learner", "Leader">>
+/\ committed = << [term |-> 2, idx |-> 2, node |-> 1],
+   [term |-> 0, idx |-> 0, node |-> -1],
+   [term |-> 0, idx |-> 0, node |-> -1] >>
+/\ memb = << [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ],
+     effective |->
+         [ lid |-> [term |-> 2, idx |-> 3, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ] ],
+   [ committed |->
+         [ lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+           cfg |-> [cfgs |-> <<>>, nodes |-> {}] ],
+     effective |->
+         [ lid |-> [term |-> 0, idx |-> 1, node |-> 1],
+           cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}] ] ] >>
+/\ up = <<TRUE, TRUE, TRUE>>
+/\ clusterCommitted = << [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 0, idx |-> 0, node |-> -1],
+     has |-> TRUE ],
+   [ vote |-> [term |-> 2, committed |-> TRUE, node |-> 1],
+     lid |-> [term |-> 2, idx |-> 2, node |-> 1],
+     has |-> TRUE ] >>
+/\ log = << << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}, {1, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "normal",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ] >>,
+   <<>>,
+   << [ term |-> 0,
+        type |-> "membership",
+        cfg |-> [cfgs |-> <<{1, 2, 3}>>, nodes |-> {1, 2, 3}],
+        node |-> 1 ],
+      [ term |-> 2,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 1 ],
+      [ term |-> 3,
+        type |-> "blank",
+        cfg |-> [cfgs |-> <<>>, nodes |-> {}],
+        node |-> 3 ] >> >>
+
+The number of states generated: 1378
+Simulation using seed 6152982516251169016 and aril 0
+Progress: 1395 states checked, 25 traces generated (trace length: mean=6, var(x)=241, sd=16)
+Finished in 01s at (2026-11-26 16:07:27)
+Trace exploration spec path: ./MC_TTrace_1795709245.tla

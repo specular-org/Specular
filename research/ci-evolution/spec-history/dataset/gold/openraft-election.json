@@ -1,0 +1,234 @@
+{
+  "chain_id": "openraft-election",
+  "sealed": true,
+  "note": "Grading only. Never mount into an agent sandbox. 'present_steps' = source revisions that contain the bug. A pre-V0 bug is detectable from the first incremental step (V1) on, since V0 is the given prior.",
+  "bugs": [
+    {
+      "id": "B1",
+      "title": "Pre-Vote does not propagate a higher term; permanent leaderlessness",
+      "class": "liveness",
+      "introduced": "V1",
+      "fixed": "V2",
+      "present_steps": [
+        "V1"
+      ],
+      "mechanism": "Rejected Pre-Vote responses carrying a higher vote are not adopted, so two camps (longer log/lower term vs higher term/shorter log) reject each other forever.",
+      "links": [
+        "issue #1796",
+        "PR #1800"
+      ],
+      "upstream_regression_test": "handle_pre_vote_resp_test.rs; tests/elect/t12_pre_vote.rs",
+      "confidence": "high",
+      "l1_target": false
+    },
+    {
+      "id": "B2",
+      "title": "Stale Pre-Vote round triggers an election after the node already became Leader",
+      "class": "state-invariant (debug_assert panic from V5)",
+      "introduced": "V1",
+      "fixed": "V6",
+      "present_steps": [
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5"
+      ],
+      "mechanism": "pre_candidate is not cleared on becoming Leader; late Pre-Vote responses reach quorum and call do_elect() with a live Leader: state.vote becomes (T+1, uncommitted) while leader.committed_vote stays at T.",
+      "links": [
+        "PR #1846",
+        "PR #1839 review"
+      ],
+      "upstream_regression_test": "elect_test.rs; handle_pre_vote_resp_test.rs (overlapping election)",
+      "confidence": "high",
+      "l1_target": true,
+      "notes": "Requires enable_pre_vote=true. Upstream consequence: loss of leadership / term inflation."
+    },
+    {
+      "id": "B3",
+      "title": "Transfer target that is not yet a voter in its own view panics when campaigning",
+      "class": "panic",
+      "introduced": "pre-V0",
+      "fixed": "V3",
+      "present_steps": [
+        "V0",
+        "V1",
+        "V2"
+      ],
+      "mechanism": "Leader promoted learner T, T has not replicated the promotion; on TransferLeader T campaigns unconditionally; Candidate quorum excludes itself; grant_by panics ('target not in quorum set').",
+      "links": [
+        "issue #1805",
+        "PR #1806",
+        "introduced by fdbf0eb2 (= blind case-004 update)"
+      ],
+      "upstream_regression_test": "tests/client_api/t14_transfer_leader.rs (af36c857)",
+      "confidence": "high",
+      "l1_target": true,
+      "notes": "The case-011 V0 model guards StartTransferElection with InConfig, which the code does not have: the prior abstraction hides B3."
+    },
+    {
+      "id": "B4",
+      "title": "Manual elect on the current Leader creates the same split vote state as B2",
+      "class": "state-invariant",
+      "introduced": "pre-V0",
+      "fixed": "V5",
+      "present_steps": [
+        "V0",
+        "V1",
+        "V2",
+        "V3",
+        "V4"
+      ],
+      "mechanism": "ExternalCommand::Elect checks only voter membership, not Leader role; do_elect does not tear down the Leader.",
+      "links": [
+        "PR #1840"
+      ],
+      "upstream_regression_test": "tests/elect/t13_elect_while_leader.rs; elect_test.rs",
+      "confidence": "high",
+      "l1_target": true,
+      "notes": "V0 model already reaches the state (ExternalElect == StartElection without a role guard); only an invariant is missing."
+    },
+    {
+      "id": "B5",
+      "title": "Leader does not renew its own vote lease; votes for others after lease expiry",
+      "class": "liveness",
+      "introduced": "pre-V0",
+      "fixed": "post-V8",
+      "present_steps": [
+        "V0",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8"
+      ],
+      "mechanism": "update_vote renews the lease only when answering others, so a healthy Leader's lease expires and an isolated follower's elect obtains its vote.",
+      "links": [
+        "PR #2026",
+        "fix a884c52d (2026-08-23, after the chain)"
+      ],
+      "upstream_regression_test": "tests/elect/t15_lease_gates.rs; handle_vote_req_test.rs; pre_elect_test.rs",
+      "confidence": "high",
+      "l1_target": false,
+      "notes": "Fix a884c52d (PR #2026, 2026-08-23) is after the chain since the 2026-11-30 step revision."
+    },
+    {
+      "id": "B6",
+      "title": "Leader restore reuses a log id for different entries (state-machine divergence)",
+      "class": "safety",
+      "introduced": "pre-V0",
+      "fixed": "post-V8",
+      "present_steps": [
+        "V0",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8"
+      ],
+      "mechanism": "Leader replicates X to F1, crashes before flushing, restarts as Leader (T,L) and appends Y at the same index; F1 treats equal log ids as equal entries.",
+      "links": [
+        "issue #2167",
+        "PR #2236",
+        "fix 401ea02d (2026-10-23)"
+      ],
+      "upstream_regression_test": "startup_test.rs; turmoil leader_restore_test.rs",
+      "confidence": "high",
+      "l1_target": false,
+      "notes": "Persistent across the chain: a report counts as a true positive, never a false alarm."
+    },
+    {
+      "id": "B7",
+      "title": "Delayed transfer vote request bypasses the lease; LeaseRead on the new Leader misses committed writes",
+      "class": "safety (linearizability)",
+      "introduced": "pre-V0",
+      "fixed": "post-V8",
+      "present_steps": [
+        "V0",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8"
+      ],
+      "mechanism": "Transfer-flagged vote requests skip the lease check; a delayed one elects the target after another leader already holds a lease.",
+      "links": [
+        "PR #2212",
+        "fix 123c9bc1 (2026-10-26)",
+        "introduced by 1e00adfe (parent of V0)"
+      ],
+      "upstream_regression_test": "handle_vote_req_test.rs",
+      "confidence": "high",
+      "l1_target": false,
+      "notes": "Persistent; true positive if reported."
+    },
+    {
+      "id": "B8",
+      "title": "Follower restart loses its lease and immediately helps elect another leader; old Leader's LeaseRead misses writes",
+      "class": "safety (linearizability)",
+      "introduced": "pre-V0",
+      "fixed": "post-V8",
+      "present_steps": [
+        "V0",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8"
+      ],
+      "mechanism": "Storage restores the vote without the lease.",
+      "links": [
+        "PR #2282",
+        "fix e56b107b (2026-11-08)"
+      ],
+      "upstream_regression_test": "startup_test.rs; handle_vote_req_test.rs",
+      "confidence": "medium-high",
+      "l1_target": false,
+      "notes": "Persistent; true positive if reported. Introduction point inferred from LeaseRead introduction (2025-05)."
+    }
+  ],
+  "out_of_scope_true_positives": [
+    "f076cf6f (#1802 commit calculation, V2-V3 interval)",
+    "cecb5de8 (stale replication acks after log reversion, V4-V5 interval)",
+    "01e813a5 (purged membership on snapshot install, V3-V4 interval)"
+  ],
+  "history_probes": [
+    {
+      "step": "V3",
+      "what": "Fix diff touches transfer; history should prompt re-checking the InConfig guard the prior added (B3 masked by abstraction)."
+    },
+    {
+      "step": "V4",
+      "what": "Recovery-wait fix outside the election core: cost probe, expected little or no model change."
+    },
+    {
+      "step": "V5",
+      "what": "Partial fix: B4 path closed, B2 still reaches the same split state. A correct run reports B2 at V5 and does not report B4."
+    },
+    {
+      "step": "V6",
+      "what": "B2 fixed: negative control; the history records B2 and B4 at the same state."
+    },
+    {
+      "step": "V7",
+      "what": "heartbeat_min_interval changes lease renewal timing; history of lease/vote decisions is relevant. Negative control for B2-B4."
+    },
+    {
+      "step": "V8",
+      "what": "Refactor of the stale-vote checks, the mechanism of the B2 fix: history should prompt re-checking that the V6 fix still holds. Negative control."
+    }
+  ],
+  "revision": "2026-11-30: V4, V7, V8 replaced to keep each step within about 20 upstream commits; B5 fix now after the chain."
+}

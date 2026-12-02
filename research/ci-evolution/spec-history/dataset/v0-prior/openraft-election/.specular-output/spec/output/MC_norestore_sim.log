@@ -1,0 +1,67 @@
+TLC2 Version 2026.11.06.222357 (rev: d8fb231)
+Running Random Simulation with seed 1090126763276874449 with 10 workers on 40 cores with 11776MB heap and 12288MB offheap memory [pid: 475339] (Linux 5.15.0-203-generic amd64, Ubuntu 21.0.13.0.3 64bit).
+Parsing file /work/prior/.specular-output/spec/MC.tla
+Parsing file /work/prior/.specular-output/spec/base.tla
+Parsing file /tmp/tlc-5303328878896855603/_TLCTrace.tla (jar:file:/opt/specular/lib/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-5303328878896855603/Naturals.tla (jar:file:/opt/specular/lib/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-5303328878896855603/Integers.tla (jar:file:/opt/specular/lib/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-5303328878896855603/Sequences.tla (jar:file:/opt/specular/lib/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-5303328878896855603/FiniteSets.tla (jar:file:/opt/specular/lib/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-5303328878896855603/Bags.tla (jar:file:/opt/specular/lib/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-5303328878896855603/TLC.tla (jar:file:/opt/specular/lib/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-5303328878896855603/TLCExt.tla (jar:file:/opt/specular/lib/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Bags
+Semantic processing of module TLC
+Semantic processing of module base
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MC
+Linting of module base
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MC
+Starting... (2026-11-26 16:27:22)
+Computed 1 initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-26 16:27:23.
+Progress: 492825 states checked, 3725 traces generated (trace length: mean=79, var(x)=1530, sd=39)
+Progress: 996795 states checked, 7553 traces generated (trace length: mean=79, var(x)=1523, sd=39)
+Progress: 1479050 states checked, 11225 traces generated (trace length: mean=79, var(x)=1520, sd=39)
+Progress: 1950569 states checked, 14797 traces generated (trace length: mean=79, var(x)=1519, sd=39)
+Progress: 2429516 states checked, 18450 traces generated (trace length: mean=79, var(x)=1517, sd=39)
+Progress: 2950142 states checked, 22430 traces generated (trace length: mean=79, var(x)=1516, sd=39)
+Progress: 3506498 states checked, 26659 traces generated (trace length: mean=79, var(x)=1514, sd=39)
+Progress: 4066805 states checked, 30924 traces generated (trace length: mean=79, var(x)=1514, sd=39)
+Progress: 4635156 states checked, 35270 traces generated (trace length: mean=79, var(x)=1513, sd=39)
+Progress: 5208707 states checked, 39660 traces generated (trace length: mean=79, var(x)=1512, sd=39)
+Progress: 6155818 states checked, 46859 traces generated (trace length: mean=79, var(x)=1512, sd=39)
+Progress: 7213176 states checked, 54932 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 8287237 states checked, 63095 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 9358736 states checked, 71237 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 10433827 states checked, 79414 traces generated (trace length: mean=79, var(x)=1512, sd=39)
+Progress: 11487172 states checked, 87459 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 12556272 states checked, 95598 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 13629021 states checked, 103755 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 14705921 states checked, 111979 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+ length: mean=79, var(x)=1517, sd=39)
+Progress: 2950142 states checked, 22430 traces generated (trace length: mean=79, var(x)=1516, sd=39)
+Progress: 3506498 states checked, 26659 traces generated (trace length: mean=79, var(x)=1514, sd=39)
+Progress: 4066805 states checked, 30924 traces generated (trace length: mean=79, var(x)=1514, sd=39)
+Progress: 4635156 states checked, 35270 traces generated (trace length: mean=79, var(x)=1513, sd=39)
+Progress: 5208707 states checked, 39660 traces generated (trace length: mean=79, var(x)=1512, sd=39)
+Progress: 6155818 states checked, 46859 traces generated (trace length: mean=79, var(x)=1512, sd=39)
+Progress: 7213176 states checked, 54932 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 8287237 states checked, 63095 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 9358736 states checked, 71237 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 10433827 states checked, 79414 traces generated (trace length: mean=79, var(x)=1512, sd=39)
+Progress: 11487172 states checked, 87459 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 12556272 states checked, 95598 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 13629021 states checked, 103755 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+Progress: 14705921 states checked, 111979 traces generated (trace length: mean=79, var(x)=1511, sd=39)
+
+[0;32m================================[0m
+[1;33m⚠ Timed out[0m
+[0;32m================================[0m

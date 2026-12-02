@@ -1,0 +1,188 @@
+{
+  "chain": "openraft-election",
+  "steps": [
+    {
+      "step": "V0",
+      "checks": [
+        {
+          "cmd": "cargo test -p openraft --lib --no-run",
+          "rc": 0,
+          "seconds": 21.4,
+          "log": "openraft-election/V0/build-logs/lib.log"
+        },
+        {
+          "cmd": "cargo test -p tests --no-run",
+          "rc": 0,
+          "seconds": 30.8,
+          "log": "openraft-election/V0/build-logs/tests.log"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "step": "V1",
+      "checks": [
+        {
+          "cmd": "cargo test -p openraft --lib --no-run",
+          "rc": 0,
+          "seconds": 21.6,
+          "log": "openraft-election/V1/build-logs/lib.log"
+        },
+        {
+          "cmd": "cargo test -p tests --no-run",
+          "rc": 0,
+          "seconds": 30.0,
+          "log": "openraft-election/V1/build-logs/tests.log"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "step": "V2",
+      "checks": [
+        {
+          "cmd": "cargo test -p openraft --lib --no-run",
+          "rc": 0,
+          "seconds": 21.5,
+          "log": "openraft-election/V2/build-logs/lib.log"
+        },
+        {
+          "cmd": "cargo test -p tests --no-run",
+          "rc": 0,
+          "seconds": 31.7,
+          "log": "openraft-election/V2/build-logs/tests.log"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "step": "V3",
+      "checks": [
+        {
+          "cmd": "cargo test -p openraft --lib --no-run",
+          "rc": 0,
+          "seconds": 21.5,
+          "log": "openraft-election/V3/build-logs/lib.log"
+        },
+        {
+          "cmd": "cargo test -p tests --no-run",
+          "rc": 0,
+          "seconds": 31.9,
+          "log": "openraft-election/V3/build-logs/tests.log"
+        },
+        {
+          "cmd": "cargo test -p tests --test client_api -- t14_transfer_leader",
+          "rc": 0,
+          "seconds": 1.5,
+          "log": "openraft-election/V3/build-logs/regression-t14_transfer_leader.log",
+          "passed": 6
+        }
+      ],
+      "ok": true
+    },
+    {
+      "step": "V4",
+      "checks": [
+        {
+          "cmd": "cargo test -p openraft --lib --no-run",
+          "rc": 0,
+          "seconds": 21.6,
+          "log": "openraft-election/V4/build-logs/lib.log"
+        },
+        {
+          "cmd": "cargo test -p tests --no-run",
+          "rc": 0,
+          "seconds": 30.3,
+          "log": "openraft-election/V4/build-logs/tests.log"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "step": "V5",
+      "checks": [
+        {
+          "cmd": "cargo test -p openraft --lib --no-run",
+          "rc": 0,
+          "seconds": 23.2,
+          "log": "openraft-election/V5/build-logs/lib.log"
+        },
+        {
+          "cmd": "cargo test -p tests --no-run",
+          "rc": 0,
+          "seconds": 32.0,
+          "log": "openraft-election/V5/build-logs/tests.log"
+        },
+        {
+          "cmd": "cargo test -p tests --test elect -- t13_elect_while_leader",
+          "rc": 0,
+          "seconds": 3.2,
+          "log": "openraft-election/V5/build-logs/regression-t13_elect_while_leader.log",
+          "passed": 1
+        }
+      ],
+      "ok": true
+    },
+    {
+      "step": "V6",
+      "checks": [
+        {
+          "cmd": "cargo test -p openraft --lib --no-run",
+          "rc": 0,
+          "seconds": 22.6,
+          "log": "openraft-election/V6/build-logs/lib.log"
+        },
+        {
+          "cmd": "cargo test -p tests --no-run",
+          "rc": 0,
+          "seconds": 31.2,
+          "log": "openraft-election/V6/build-logs/tests.log"
+        },
+        {
+          "cmd": "cargo test -p openraft --lib elect_test",
+          "rc": 0,
+          "seconds": 0.1,
+          "log": "openraft-election/V6/build-logs/regression-elect_test.log",
+          "passed": 11
+        }
+      ],
+      "ok": true
+    },
+    {
+      "step": "V7",
+      "checks": [
+        {
+          "cmd": "cargo test -p openraft --lib --no-run",
+          "rc": 0,
+          "seconds": 22.7,
+          "log": "openraft-election/V7/build-logs/lib.log"
+        },
+        {
+          "cmd": "cargo test -p tests --no-run",
+          "rc": 0,
+          "seconds": 30.4,
+          "log": "openraft-election/V7/build-logs/tests.log"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "step": "V8",
+      "checks": [
+        {
+          "cmd": "cargo test -p openraft --lib --no-run",
+          "rc": 0,
+          "seconds": 25.3,
+          "log": "openraft-election/V8/build-logs/lib.log"
+        },
+        {
+          "cmd": "cargo test -p tests --no-run",
+          "rc": 0,
+          "seconds": 29.8,
+          "log": "openraft-election/V8/build-logs/tests.log"
+        }
+      ],
+      "ok": true
+    }
+  ]
+}

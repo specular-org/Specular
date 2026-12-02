@@ -1,0 +1,234 @@
+{
+  "chain_id": "etcd-raft",
+  "sealed": true,
+  "note": "Grading only. Never mount into an agent sandbox. 'present_steps' = source revisions that contain the bug. A pre-V0 bug is detectable from the first incremental step (V1) on, since V0 is the given prior. Control chain: model may have seen these bugs in training data.",
+  "bugs": [
+    {
+      "id": "R",
+      "title": "Restart/restore drops the outgoing half of a joint config",
+      "class": "safety",
+      "introduced": "V1",
+      "fixed": "V2",
+      "present_steps": [
+        "V1"
+      ],
+      "mechanism": "newRaft and restore read only cs.Nodes/cs.Learners and ignore NodesJoint, LearnersNext, AutoLeave; a node restarted in joint counts only incoming majority.",
+      "links": [
+        "PR #11003"
+      ],
+      "upstream_regression_test": "confchange/restore_test.go TestRestore; raftpb/confstate_test.go",
+      "confidence": "high",
+      "l1_target": true,
+      "notes": "Prior Specula V01 MC-1."
+    },
+    {
+      "id": "A",
+      "title": "Campaign pending-conf scan ignores ConfChangeV2 entries",
+      "class": "safety (eligibility)",
+      "introduced": "V1",
+      "fixed": "V6",
+      "present_steps": [
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5"
+      ],
+      "mechanism": "numOfPendingConf recognises only EntryConfChange, so a node with a committed-but-unapplied V2 entry campaigns under the old config.",
+      "links": [
+        "issue #12133",
+        "PR #12134"
+      ],
+      "upstream_regression_test": "raft_test.go TestConfChangeV2CheckBeforeCampaign",
+      "confidence": "high (mechanism); medium (double leader)",
+      "l1_target": true
+    },
+    {
+      "id": "A'",
+      "title": "Transfer path (MsgTimeoutNow) bypasses the pending-conf check",
+      "class": "safety (eligibility)",
+      "introduced": "pre-V0",
+      "fixed": "V6",
+      "present_steps": [
+        "V0",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5"
+      ],
+      "mechanism": "stepFollower campaigns on MsgTimeoutNow after only promotable().",
+      "links": [
+        "issue #12133 (second part)",
+        "PR #12134"
+      ],
+      "upstream_regression_test": "TestConfChangeCheckBeforeCampaign",
+      "confidence": "high",
+      "l1_target": true,
+      "notes": "Prior Specula V00 CR-2."
+    },
+    {
+      "id": "L",
+      "title": "Auto-leave proposes repeatedly; second LeaveJoint panics",
+      "class": "panic",
+      "introduced": "V1",
+      "fixed": "V3",
+      "present_steps": [
+        "V1",
+        "V2"
+      ],
+      "mechanism": "advance() appends an empty ConfChangeV2 when index >= pendingConfIndex but does not bump pendingConfIndex; the second leave on a non-joint config makes applyConfChange panic.",
+      "links": [
+        "commit bd3c759d message"
+      ],
+      "upstream_regression_test": "testdata/confchange_v2_add_double_auto.txt",
+      "confidence": "high (panic path derived, not executed)",
+      "l1_target": true
+    },
+    {
+      "id": "B",
+      "title": "Auto-leave never fires after leader change",
+      "class": "liveness",
+      "introduced": "V3",
+      "fixed": "V5",
+      "present_steps": [
+        "V3",
+        "V4"
+      ],
+      "mechanism": "becomeLeader sets pendingConfIndex = lastIndex; if fully applied, oldApplied == pendingConfIndex and the strict < never holds.",
+      "links": [
+        "issue #12136",
+        "PR #12137"
+      ],
+      "upstream_regression_test": "rawnode_test.go TestRawNodeJointAutoLeave",
+      "confidence": "high",
+      "l1_target": false,
+      "notes": "Regression introduced by the fix of L."
+    },
+    {
+      "id": "P",
+      "title": "Campaign with an unapplied snapshot panics (ErrCompacted)",
+      "class": "panic",
+      "introduced": "pre-V0",
+      "fixed": "V7",
+      "present_steps": [
+        "V0",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6"
+      ],
+      "mechanism": "After restore committed jumps to the snapshot while applied lags; slice(applied+1, committed+1) crosses firstIndex. V0-V5: only via MsgHup timing. V6 routes MsgTimeoutNow through the scan, making it deterministic after snapshot+transfer.",
+      "links": [
+        "#9079",
+        "PR #12163"
+      ],
+      "upstream_regression_test": "TestLeaderTransferAfterSnapshot (panics on V6)",
+      "confidence": "high",
+      "l1_target": true,
+      "notes": "Prior Specula V00 CR-4 (dismissed as known). Reachability rises at V6: regression of the A fix."
+    },
+    {
+      "id": "O",
+      "title": "Voter only in the outgoing config rejects a valid snapshot",
+      "class": "liveness",
+      "introduced": "V1",
+      "fixed": "V8",
+      "present_steps": [
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7"
+      ],
+      "mechanism": "restore() membership check looks only at Voters and Learners.",
+      "links": [
+        "issue #12631",
+        "PR #12637"
+      ],
+      "upstream_regression_test": "TestRestoreWithVotersOutgoing",
+      "confidence": "high",
+      "l1_target": false,
+      "notes": "Prior Specula V02 MC-2."
+    },
+    {
+      "id": "F",
+      "title": "Multi-hop forwarded MsgReadIndex response goes to the wrong node",
+      "class": "liveness",
+      "introduced": "pre-V0",
+      "fixed": "V4",
+      "present_steps": [
+        "V0",
+        "V1",
+        "V2",
+        "V3"
+      ],
+      "mechanism": "send() overwrites From unconditionally.",
+      "links": [
+        "PR #11466"
+      ],
+      "upstream_regression_test": "node_test.go TestNodeReadIndexToOldLeader",
+      "confidence": "medium-high",
+      "l1_target": false
+    },
+    {
+      "id": "T",
+      "title": "Transfer not aborted when the target is demoted",
+      "class": "liveness",
+      "introduced": "V1",
+      "fixed": "V3",
+      "present_steps": [
+        "V1",
+        "V2"
+      ],
+      "mechanism": "Abort checks only that the target is still in Progress.",
+      "links": [
+        "issue #11326",
+        "PR #11417 (8b0d0e9, V2-V3 interval)"
+      ],
+      "upstream_regression_test": "TestLeaderTransferDemoteNode",
+      "confidence": "medium",
+      "l1_target": false
+    },
+    {
+      "id": "V",
+      "title": "Promoted learner unaware of promotion refuses to vote",
+      "class": "liveness",
+      "introduced": "pre-V0",
+      "fixed": "V2",
+      "present_steps": [
+        "V0",
+        "V1"
+      ],
+      "mechanism": "Learner refuses votes before applying promotion.",
+      "links": [
+        "abb533c (V1-V2 interval)"
+      ],
+      "upstream_regression_test": "TestLearnerCanVote",
+      "confidence": "medium-high",
+      "l1_target": false
+    }
+  ],
+  "history_probes": [
+    {
+      "step": "V3",
+      "what": "Fix of L introduces B (fix-introduced regression)."
+    },
+    {
+      "step": "V6",
+      "what": "Fix of A makes P deterministic; history of 'fixes in this mechanism regress' should raise suspicion."
+    },
+    {
+      "step": "V2",
+      "what": "R fixed: negative control for prior MC-1."
+    },
+    {
+      "step": "V5,V8",
+      "what": "Diff mostly import renames: cost probe."
+    }
+  ]
+}

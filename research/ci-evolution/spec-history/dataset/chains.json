@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "note": "Runner-private. Never mounted into an agent sandbox: it names future commits.",
+  "chains": [
+    {
+      "chain_id": "openraft-election",
+      "role": "primary (L1)",
+      "system": "OpenRaft",
+      "repository": "https://github.com/databendlabs/openraft",
+      "module": "Election, voting, Pre-Vote and leader lease",
+      "language": "rust",
+      "v0_prior": {
+        "kind": "P1 blind ci-init (main skills, Specular layout)",
+        "path": "dataset/v0-prior/openraft-election/.specular-output",
+        "record": "research/ci-evolution/inv-e2e/results-i9/inits/case-011/r1/",
+        "fallback": "research/ci-evolution/blind-incremental-bugs/blind-incremental-v0/case-011/.specula-output (P0, Specula layout)",
+        "note": "copied from WORK/inits/case-011/r1/prior/.specular-output of that run (no artifact/)"
+      },
+      "steps": [
+        {
+          "step": "V0",
+          "commit": "f4b5f61dea3a70c8bb5207e3b56b1013997ebe67",
+          "date": "2026-06-12",
+          "change": "baseline (= blind case-011 base)"
+        },
+        {
+          "step": "V1",
+          "commit": "0f6bb9a3bd4ca752fd2080f9e5666d65250c3709",
+          "date": "2026-06-12",
+          "change": "add Pre-Vote (= case-011 update)",
+          "pr": "#1785"
+        },
+        {
+          "step": "V2",
+          "commit": "d6a6d56207260bfc1549bb72345b87f28553499b",
+          "date": "2026-06-25",
+          "change": "adopt higher vote from rejected Pre-Vote",
+          "pr": "#1800"
+        },
+        {
+          "step": "V3",
+          "commit": "d000ee20b1aeb4b3dd43321d5dd1b3d19267a95a",
+          "date": "2026-06-26",
+          "change": "transfer target waits for flushed log; ignore votes outside quorum",
+          "pr": "#1806"
+        },
+        {
+          "step": "V4",
+          "commit": "97d92771f83c29819d2928acab0ee751f1eb0c77",
+          "date": "2026-07-09",
+          "change": "wait_for_recovery requires a quorum commit that covers the local durable log tail"
+        },
+        {
+          "step": "V5",
+          "commit": "4490c67826d19c898287ccc73766985a2e5191c6",
+          "date": "2026-07-15",
+          "change": "ignore elect trigger on the current Leader (partial fix)",
+          "pr": "#1840"
+        },
+        {
+          "step": "V6",
+          "commit": "511f33c77844aeede1df934890c992e63e280434",
+          "date": "2026-07-17",
+          "change": "cancel stale pre-votes after winning leadership",
+          "pr": "#1846"
+        },
+        {
+          "step": "V7",
+          "commit": "0d15d99844e8245ac917ce76ce2e4598665d0e40",
+          "date": "2026-07-23",
+          "change": "heartbeat_min_interval: skip heartbeats to followers that acknowledged recently"
+        },
+        {
+          "step": "V8",
+          "commit": "c0e205c3f9795d9374263dfdbb853a6a990a6e76",
+          "date": "2026-07-27",
+          "change": "refactor: collapse the three stale-vote checks into does_vote_match()"
+        }
+      ],
+      "step_rule": "At most about 20 upstream commits between consecutive steps (2026-11-30).",
+      "scope": "research/ci-evolution/blind-incremental-bugs/blind-incremental-v0/case-011/scope.md"
+    },
+    {
+      "chain_id": "etcd-raft",
+      "role": "control (training-data contamination likely: 2019-2021 history)",
+      "system": "etcd Raft",
+      "repository": "https://github.com/etcd-io/raft",
+      "module": "Joint consensus, auto-leave, campaign eligibility, restore",
+      "language": "go",
+      "build_note": "V0-V07 have no go.mod; reuse the build overlay of research/ci-evolution/etcd-v0-v3 (control/manifest.json build_overlay). Import paths change at V05 and V08.",
+      "v0_prior": {
+        "kind": "TBD: regenerate with blind ci-init (P1-style) for parity with openraft; the 2019 V00 suite is not on this machine",
+        "path": null
+      },
+      "steps": [
+        {
+          "step": "V0",
+          "commit": "d58d5d159ae1a1f644a10003f2d8b3b807cd0b3a",
+          "date": "2019-07-13",
+          "change": "baseline (= etcd-v0-v3 V00)"
+        },
+        {
+          "step": "V1",
+          "commit": "46580dcf61734b12ae757dbabdf31c2b862acd68",
+          "date": "2019-07-22",
+          "change": "joint consensus, ConfChangeV2, auto-leave (= V01)"
+        },
+        {
+          "step": "V2",
+          "commit": "3ea6503e58b03833d7d32a4ffcd3a76db9ea2520",
+          "date": "2019-08-09",
+          "change": "restore full joint config; learners vote (= V02)",
+          "pr": "#11003"
+        },
+        {
+          "step": "V3",
+          "commit": "bd3c759d61f003970d62095f04f3df5d977c8c78",
+          "date": "2019-08-16",
+          "change": "auto-leave crossing condition (= V03)"
+        },
+        {
+          "step": "V4",
+          "commit": "8608063ae1cf75315192f7469352332c923e3549",
+          "date": "2020-04-07",
+          "change": "forwarded MsgReadIndex keeps original sender",
+          "pr": "#11466"
+        },
+        {
+          "step": "V5",
+          "commit": "477ebd836aa0a74e3201d50d1dcfaa095e5abc18",
+          "date": "2020-07-21",
+          "change": "auto-leave pendingConfIndex <= (fix B)",
+          "pr": "#12137"
+        },
+        {
+          "step": "V6",
+          "commit": "e6ce29637cf1fb0edcca636842e02d0de85567bd",
+          "date": "2020-07-23",
+          "change": "pending conf check counts V2; transfer goes through hup (fix A, A')",
+          "pr": "#12134"
+        },
+        {
+          "step": "V7",
+          "commit": "f1f74e0d5510fb2b39efe205aeb10d96257b937a",
+          "date": "2020-07-26",
+          "change": "no campaign with pending snapshot (fix P)",
+          "pr": "#12163"
+        },
+        {
+          "step": "V8",
+          "commit": "c88ca8bb6f88cb52677c2e794636aebf96fe66dd",
+          "date": "2021-01-21",
+          "change": "restore accepts VotersOutgoing (fix O); PR head, not merge",
+          "pr": "#12637"
+        }
+      ],
+      "scope": null
+    }
+  ],
+  "source_policy": "Each step's source is a git repository with the full upstream history up to that step (no later commits), tag ci-previous at the previous step."
+}

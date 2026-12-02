@@ -1,0 +1,9 @@
+source: traces/elect_seize_leadership.ndjson (68 events)
+m1_vote_term: mutated event at line 62
+m2_server_state: mutated event at line 60
+m3_committed: mutated event at line 10
+m4_reorder_vresp_before_elect: mutated event at line 60
+m5_granted_flip: mutated event at line 62
+m6_drop_send: mutated event at line 8
+m7_membership: mutated event at line 6
+m8_matching: mutated event at line 15

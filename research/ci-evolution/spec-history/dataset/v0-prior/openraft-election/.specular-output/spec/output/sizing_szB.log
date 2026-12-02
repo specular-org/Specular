@@ -1,0 +1,35 @@
+TLC2 Version 2026.11.06.222357 (rev: d8fb231)
+Running breadth-first search Model-Checking with fp 120 and seed -8049954152722875371 with 19 workers on 40 cores with 21845MB heap and 64MB offheap memory [pid: 9544] (Linux 5.15.0-203-generic amd64, Ubuntu 21.0.13.0.3 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /work/prior/.specular-output/spec/MC.tla
+Parsing file /work/prior/.specular-output/spec/base.tla
+Parsing file /tmp/tlc-7207073741930754888/_TLCTrace.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /tmp/tlc-7207073741930754888/Naturals.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-7207073741930754888/Integers.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /tmp/tlc-7207073741930754888/Sequences.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-7207073741930754888/FiniteSets.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-7207073741930754888/Bags.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/Bags.tla)
+Parsing file /tmp/tlc-7207073741930754888/TLC.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-7207073741930754888/TLCExt.tla (jar:file:/work/lib/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module Bags
+Semantic processing of module TLC
+Semantic processing of module base
+Semantic processing of module TLCExt
+Semantic processing of module _TLCTrace
+Semantic processing of module MC
+Linting of module base
+Linting of module TLCExt
+Linting of module _TLCTrace
+Linting of module MC
+Starting... (2026-11-26 14:04:07)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-26 14:04:07.
+Progress(13) at 2026-11-26 14:04:10: 106,468 states generated (106,468 s/min), 38,579 distinct states found (38,579 ds/min), 23,823 states left on queue.
+Progress(17) at 2026-11-26 14:05:10: 4,604,490 states generated (4,498,022 s/min), 1,322,864 distinct states found (1,284,285 ds/min), 737,519 states left on queue.
+Progress(18) at 2026-11-26 14:06:10: 8,843,440 states generated (4,238,950 s/min), 2,449,474 distinct states found (1,126,610 ds/min), 1,326,675 states left on queue.
+Progress(18) at 2026-11-26 14:07:10: 13,056,782 states generated (4,213,342 s/min), 3,546,204 distinct states found (1,096,730 ds/min), 1,898,805 states left on queue.
+Progress(19) at 2026-11-26 14:08:10: 16,948,123 states generated (3,891,341 s/min), 4,523,257 distinct states found (977,053 ds/min), 2,394,474 states left on queue.
+Progress(19) at 2026-11-26 14:09:10: 21,492,042 states generated (4,543,919 s/min), 5,613,748 distinct states found (1,090,491 ds/min), 2,903,720 states left on queue.

@@ -1,0 +1,12 @@
+   Compiling openraft v0.10.0-alpha.21 (/work/work-source/openraft)
+   Compiling openraft-legacy v0.10.0-alpha.21 (/work/work-source/legacy)
+   Compiling openraft-memstore v0.10.0-alpha.21 (/work/work-source/stores/memstore)
+   Compiling tests v0.10.0-alpha.21 (/work/work-source/tests)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.77s
+     Running tests/elect/main.rs (/work/.cache/cargo-target/debug/deps/elect-5d6c2b86d24a8dc2)
+
+running 1 test
+test t10_elect_compare_last_log::elect_compare_last_log ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.35s
+

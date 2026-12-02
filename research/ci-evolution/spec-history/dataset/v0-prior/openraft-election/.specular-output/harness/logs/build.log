@@ -1,0 +1,4 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s
+  Executable tests/elect/main.rs (/work/.cache/cargo-target/debug/deps/elect-5d6c2b86d24a8dc2)
+  Executable tests/life_cycle/main.rs (/work/.cache/cargo-target/debug/deps/life_cycle-33de758e4c007992)
+  Executable tests/membership/main.rs (/work/.cache/cargo-target/debug/deps/membership-85aa73c6199e5382)
