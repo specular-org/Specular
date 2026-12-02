@@ -1,0 +1,1 @@
+- `/work/history/`: read-only git repository of the earlier CI runs on this repository (see the skill's CI History reference);
