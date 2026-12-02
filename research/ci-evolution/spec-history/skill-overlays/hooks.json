@@ -1,0 +1,20 @@
+{
+  "note": "Each hook inserts one line after an anchor that must match exactly one whole line of the base file. H0 is the base skills unchanged; H1 adds the h1 layer. Anchors match both the Specula and Specular naming.",
+  "layers": {
+    "h1": {
+      "files": ["h1/references/ci-history.md"],
+      "hooks": [
+        {
+          "file": "guide.md",
+          "after_prefix": "- the prior `.specula",
+          "insert": "- the read-only CI history of earlier runs at `/work/history`, described in [CI History](references/ci-history.md);"
+        },
+        {
+          "file": "guide.md",
+          "after_prefix": "Once ready, follow the output contract in the CI task.",
+          "insert": "\nBefore that, write the step record described in [CI History](references/ci-history.md#step-record)."
+        }
+      ]
+    }
+  }
+}
