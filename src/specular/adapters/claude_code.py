@@ -269,6 +269,10 @@ def _result_transient_failure(record: object) -> bool:
         return False
     if record.get("api_error_status") in (500, 502, 503, 504, 529, "500", "502", "503", "504", "529"):
         return True
+    # Claude Code's label for a request that never reached the API: DNS,
+    # refused, unreachable, dropped or timed-out connections.
+    if record.get("api_error") == "connection_failed":
+        return True
     return looks_transient(record) or looks_transient(record.get("result"))
 
 

@@ -35,6 +35,7 @@ _TRANSIENT_CODES = {
     "enetdown",
     "enetreset",
     "enetunreach",
+    "enotfound",
     "epipe",
     "etimedout",
     "engine_overloaded",
@@ -66,7 +67,7 @@ _TRANSIENT_TEXT_RE = re.compile(
     r"connection (?:reset|closed|refused|terminated)|"
     r"transport (?:error|closed)|network error|socket hang up|fetch failed|"
     r"\b(?:eai_again|econnaborted|econnrefused|econnreset|ehostunreach|"
-    r"enetdown|enetreset|enetunreach|epipe|etimedout|und_err_connect_timeout|und_err_socket)\b)",
+    r"enetdown|enetreset|enetunreach|enotfound|epipe|etimedout|und_err_connect_timeout|und_err_socket)\b)",
     re.IGNORECASE,
 )
 
@@ -86,7 +87,7 @@ _PLAIN_TRANSIENT_DIAGNOSTIC_RE = re.compile(
     r"transport (?:error|closed)\b|network error\b|socket hang up\b|"
     r"typeerror\s*:\s*fetch failed\s*\Z|fetch failed\b|"
     r"(?:(?:read|write|connect|getaddrinfo)\s+)?(?:eai_again|econnaborted|econnrefused|econnreset|ehostunreach|"
-    r"enetdown|enetreset|enetunreach|epipe|etimedout|und_err_connect_timeout|und_err_socket)\b"
+    r"enetdown|enetreset|enetunreach|enotfound|epipe|etimedout|und_err_connect_timeout|und_err_socket)\b"
     r")",
     re.IGNORECASE,
 )

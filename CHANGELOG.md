@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Trace validation reports a trace spec that has no initial state as a failure.
+- When Claude Code cannot reach the API, for example after a DNS failure (`ENOTFOUND`) or a dropped connection, Specular now resumes the session like other transient failures instead of failing the phase.
 
 ## [1.5.0] - 2026-11-19
 

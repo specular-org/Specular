@@ -1205,6 +1205,39 @@ class ClaudeCodeAdapter(AdapterCase):
         )
         self.assertEqual(r["returncode"], 74, r["stderr"])
 
+    def test_unreachable_api_server_exits_shared_transient_status(self) -> None:
+        # Claude Code labels a request that never reached the API (DNS, refused,
+        # unreachable, dropped) api_error=connection_failed, whatever the code.
+        def connection_failure(api_error: str, message: str, *, failed: bool = True) -> str:
+            record = {
+                "type": "result",
+                **CLAUDE_JSON,
+                "subtype": "success",
+                "is_error": failed,
+                "terminal_reason": "api_error" if failed else "completed",
+                "api_error_status": None,
+                "api_error": api_error,
+                "result": f"API Error: {message}",
+            }
+            return json.dumps(record) + "\n"
+
+        cases = (
+            ("connection_failed", "Can't reach the API server — check your internet or DNS (ENOTFOUND)", 74),
+            ("connection_failed", "No internet route — check your connection or VPN (EHOSTDOWN)", 74),
+            ("connection_failed", "Connection dropped (ConnectionClosed)", 74),
+            ("tls_untrusted_ca", "Unable to connect to API: SSL error (SELF_SIGNED_CERT_IN_CHAIN)", 1),
+        )
+        for api_error, message, expected in cases:
+            for streaming in (False, True):
+                with self.subTest(message=message, streaming=streaming):
+                    r = self._failed_run(connection_failure(api_error, message), "1", streaming=streaming)
+                    self.assertEqual(r["returncode"], expected, r["stderr"])
+        # Only a failed result is retried; a finished one keeps its status.
+        finished = connection_failure("connection_failed", "Retried after a dropped connection", failed=False)
+        for streaming in (False, True):
+            with self.subTest(finished=True, streaming=streaming):
+                self.assertEqual(self._failed_run(finished, "0", streaming=streaming)["returncode"], 0)
+
     def test_policy_block_wins_over_transient_failure(self) -> None:
         base = self.sandbox()
         record = {
