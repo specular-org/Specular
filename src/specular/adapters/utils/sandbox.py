@@ -46,7 +46,7 @@ def wrap(cmd: list[str], work_dir: str, *, write: Iterable[str] = (), allow_pty:
 
 
 # The agents whose adapter runs them in the sandbox.
-SUPPORTED_AGENTS = ("agy", "claude-code", "codex", "cursor-cli")
+SUPPORTED_AGENTS = ("agy", "claude-code", "codex", "copilot-cli", "cursor-cli")
 
 
 def warn_unsupported(agents: Iterable[str]) -> None:

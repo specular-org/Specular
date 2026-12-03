@@ -222,6 +222,64 @@ if [[ -n "$MAX_TURNS" && "$MAX_TURNS" != "0" ]]; then
   CMD+=(--max-autopilot-continues "$MAX_TURNS")
 fi
 
+# ── Optional outer srt sandbox ──
+# Opt-in via SPECULAR_SANDBOX=on; off/unset leaves the copilot argv unchanged.
+# Copilot exits when it cannot register its session, so the launch may write
+# this one session's directory and lock in $COPILOT_HOME/session-state, chosen
+# up front with --session-id for a new session. Other sessions, which a later
+# run may resume, stay read-only, as do settings, MCP configuration, agents,
+# skills, hooks and plugins. The session database (the token usage that
+# .usage.json reports) is writable too; Copilot keeps it in WAL mode, and the
+# WAL files are created first because srt skips a write path that does not
+# exist on Linux.
+SANDBOX_PREFIX=()
+NEW_SESSION_DIR=""  # removed on exit if Copilot never wrote to it
+if [[ "${SPECULAR_SANDBOX:-}" == "on" ]]; then
+  if ! grep -q -- '--session-id' <<< "$COPILOT_HELP"; then
+    echo "copilot-cli adapter: SPECULAR_SANDBOX=on requires Copilot CLI --session-id (1.0.51+); upgrade Copilot CLI" >&2
+    exit 1
+  fi
+  copilot_home="${COPILOT_HOME:-}"
+  if [[ -z "$copilot_home" ]]; then
+    if [[ -z "${HOME:-}" ]]; then
+      echo "copilot-cli adapter: SPECULAR_SANDBOX=on needs HOME or COPILOT_HOME to find Copilot's state" >&2
+      exit 1
+    fi
+    copilot_home="$HOME/.copilot"
+  fi
+  sandbox_session_id="$RESUME_SESSION_ID"
+  if [[ -z "$sandbox_session_id" ]]; then
+    sandbox_session_id="$(python3 -I -c 'import uuid; print(uuid.uuid4())')"
+    CMD+=(--session-id "$sandbox_session_id")
+  fi
+  # srt matches physical paths, so resolve a relative or symlinked COPILOT_HOME.
+  if ! mkdir -p "$copilot_home/session-state/$sandbox_session_id" "$copilot_home/session-state/.session-operation-locks" \
+     || ! copilot_home="$(cd "$copilot_home" && pwd -P)"; then
+    echo "copilot-cli adapter: cannot prepare Copilot's session state for the sandbox" >&2
+    exit 1
+  fi
+  session_dir="$copilot_home/session-state/$sandbox_session_id"
+  session_lock="$copilot_home/session-state/.session-operation-locks/$sandbox_session_id.lock"
+  store="$copilot_home/session-store.db"
+  if [[ -z "$RESUME_SESSION_ID" ]]; then
+    NEW_SESSION_DIR="$session_dir"
+  fi
+  if ! touch "$session_lock" || { [[ -f "$store" ]] && ! touch "$store-wal" "$store-shm"; }; then
+    [[ -z "$NEW_SESSION_DIR" ]] || rmdir -- "$NEW_SESSION_DIR" 2>/dev/null || true
+    echo "copilot-cli adapter: cannot prepare Copilot's session state for the sandbox" >&2
+    exit 1
+  fi
+  SANDBOX_PREFIX=(node "${SPECULAR_SANDBOX_BACKEND:-$ADAPTER_DIR/../sandbox/backend.mjs}" --workspace "${SPECULAR_WORK_DIR:-$PWD}")
+  if [[ -n "${SPECULAR_SANDBOX_CONFIG:-}" ]]; then
+    SANDBOX_PREFIX+=(--config "$SPECULAR_SANDBOX_CONFIG")
+  fi
+  # The rollback journal matters only while Copilot creates a new database (macOS).
+  for path in "$session_dir" "$session_lock" "$store" "$store-wal" "$store-shm" "$store-journal"; do
+    SANDBOX_PREFIX+=(--write "$path")
+  done
+  SANDBOX_PREFIX+=(--)
+fi
+
 ACTIVITY_LOG="${SPECULAR_ACTIVITY_LOG:-}"
 TEMP_ACTIVITY_LOG=""
 USAGE_SESSION_FILE=""
@@ -235,6 +293,10 @@ cleanup_temporary_files() {
   fi
   if [[ -n "$system_prompt_dir" ]]; then
     rm -rf -- "$system_prompt_dir"
+  fi
+  if [[ -n "$NEW_SESSION_DIR" ]]; then
+    # rmdir only removes it while empty, i.e. when Copilot never started the session.
+    rmdir -- "$NEW_SESSION_DIR" 2>/dev/null || true
   fi
 }
 trap cleanup_temporary_files EXIT
@@ -286,7 +348,9 @@ failed_log_is_transient_failure() {
 
 if [[ -z "$ACTIVITY_LOG" ]]; then
   set +e
-  "${CMD[@]}" > "$LOG_FILE" 2>&1
+  # SANDBOX_PREFIX is empty unless sandboxed; bash < 4.4 (macOS /bin/bash) treats
+  # an empty "${SANDBOX_PREFIX[@]}" as unbound under `set -u`.
+  ${SANDBOX_PREFIX[@]+"${SANDBOX_PREFIX[@]}"} "${CMD[@]}" > "$LOG_FILE" 2>&1
   COPILOT_RC=$?
   collect_usage ""
   USAGE_RC=$?
@@ -335,7 +399,7 @@ STREAM_ARGS=("$STREAM_ADAPTER" "$ACTIVITY_LOG" "$LOG_FILE" "$USAGE_SESSION_FILE"
 if [[ -n "$RESUME_STATE" ]]; then
   STREAM_ARGS+=("$RESUME_STATE" "$(pwd -P)" "$MODEL" "$EFFORT")
 fi
-"${CMD[@]}" 2>&1 | python3 -I -c \
+${SANDBOX_PREFIX[@]+"${SANDBOX_PREFIX[@]}"} "${CMD[@]}" 2>&1 | python3 -I -c \
   'import sys; sys.path.insert(0, sys.argv.pop(1)); from specular.adapters.utils.event_stream import main; raise SystemExit(main(sys.argv[1:]))' \
   "$SPECULAR_SRC" "${STREAM_ARGS[@]}"
 PIPELINE_STATUS=("${PIPESTATUS[@]}")

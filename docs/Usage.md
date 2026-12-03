@@ -38,7 +38,7 @@ Model checking can be long-running and memory-intensive. On machines with limite
 
 The agent sandbox is **disabled by default** and its dependencies are **not installed** by `specular setup`. Normal runs do not need SRT or Bubblewrap.
 
-To enable the sandbox for Claude Code, Codex, Cursor CLI, or Antigravity CLI, install Node.js 20.11+ and SRT:
+To enable the sandbox for Claude Code, Codex, Cursor CLI, Antigravity CLI, or GitHub Copilot CLI, install Node.js 20.11+ and SRT:
 
 ```bash
 npm install -g @anthropic-ai/sandbox-runtime
@@ -53,9 +53,9 @@ Linux and WSL2 also require:
 
 macOS uses the built-in Seatbelt sandbox instead of Bubblewrap. The sandbox is a guardrail rather than a security boundary; its default policy restricts writes but leaves reads and network access open.
 
-With the network open, the sandbox also lets Go programs such as `gh` and Antigravity CLI verify TLS certificates on macOS, which they do through the system's `trustd` service.
+With the network open, the sandbox also lets `gh`, Antigravity CLI and GitHub Copilot CLI verify TLS certificates on macOS, which they do through the system's `trustd` service.
 
-Enable it per run with `SPECULAR_SANDBOX=on`. Antigravity CLI saves its conversations, transcripts, caches and logs in `~/.gemini/antigravity-cli`, so the sandbox also allows writes there; the rest of `~/.gemini`, including its settings, skills, hooks and MCP configuration, stays read-only. On macOS, Antigravity CLI runs are also allowed to open pseudo-terminals, which it uses to run shell commands. The other agents do not support the sandbox yet: with `SPECULAR_SANDBOX=on` they print a warning and run without it. A full pipeline also needs write access to the target checkout and its build caches, for example:
+Enable it per run with `SPECULAR_SANDBOX=on`. Antigravity CLI saves its conversations, transcripts, caches and logs in `~/.gemini/antigravity-cli`, so the sandbox also allows writes there; the rest of `~/.gemini`, including its settings, skills, hooks and MCP configuration, stays read-only. On macOS, Antigravity CLI runs are also allowed to open pseudo-terminals, which it uses to run shell commands. GitHub Copilot CLI exits unless it can register its session, so the sandbox allows writes to that one session in `~/.copilot/session-state` (or `$COPILOT_HOME`; the adapter picks a new session's ID with `--session-id`) and to the session database `session-store.db`, which holds the token usage reported in `.usage.json`; other sessions, settings, MCP configuration, agents, skills, hooks and plugins stay read-only. On Linux, Copilot cannot create that database inside the sandbox, so sandboxed runs report no token usage until Copilot has run once outside it. The other agents do not support the sandbox yet: with `SPECULAR_SANDBOX=on` they print a warning and run without it. A full pipeline also needs write access to the target checkout and its build caches, for example:
 
 ```bash
 export SPECULAR_SANDBOX=on

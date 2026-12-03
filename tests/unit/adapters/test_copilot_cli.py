@@ -1079,6 +1079,182 @@ class CopilotAdapter(AdapterCase):
         self.assertEqual(log.read_text(), r["stderr"])
         self.assertNotIn("stale output", log.read_text())
 
+    SANDBOX_HELP = "--autopilot\n--output-format\n--stream\n--session-id\n--resume"
+
+    def run_sandboxed(
+        self, base: Path, flags: list[str], fixture: str, env_extra: dict[str, str] | None = None
+    ) -> tuple[AdapterRun, list[str], set[str]]:
+        """Run the adapter under SPECULAR_SANDBOX=on with a fake `node` that records
+        the backend's arguments and which write paths exist when it starts (srt skips
+        a missing one on Linux), then runs the wrapped command. With
+        SANDBOX_COPILOT_WRITES set it first writes to the session, as Copilot does."""
+        bindir = base / "bin"
+        bindir.mkdir(exist_ok=True)
+        node = bindir / "node"
+        node.write_text(
+            "#!/usr/bin/env bash\n"
+            'printf "%s\\n" "$@" > "$SANDBOX_ARGS"\n'
+            ': > "$SANDBOX_EXISTING"; session=""\n'
+            'while [[ "$1" != "--" ]]; do\n'
+            '  if [[ "$1" == "--write" ]]; then\n'
+            '    [[ -e "$2" ]] && printf "%s\\n" "$2" >> "$SANDBOX_EXISTING"\n'
+            '    [[ -n "$session" ]] || session="$2"\n'
+            "  fi\n"
+            "  shift\n"
+            "done\n"
+            "shift\n"
+            '[[ -z "${SANDBOX_COPILOT_WRITES:-}" ]] || touch "$session/events.jsonl"\n'
+            'exec "$@"\n'
+        )
+        node.chmod(0o755)
+        env = {
+            "COPILOT_HELP_TEXT": self.SANDBOX_HELP,
+            "SPECULAR_SANDBOX": "on",
+            "SPECULAR_SANDBOX_BACKEND": "/x/backend.mjs",
+            "SPECULAR_WORK_DIR": str(base),
+            "SANDBOX_ARGS": str(base / "sandbox-args.txt"),
+            "SANDBOX_EXISTING": str(base / "sandbox-existing.txt"),
+            "TMPDIR": str(base),
+            **(env_extra or {}),
+        }
+        result = self.run_adapter(
+            self.CMD, flags, fake_name="copilot", fixture_text=fixture, env_extra=env, run_dir=base
+        )
+        args_file, existing = base / "sandbox-args.txt", base / "sandbox-existing.txt"
+        return (
+            result,
+            args_file.read_text().splitlines() if args_file.exists() else [],
+            set(existing.read_text().splitlines()) if existing.exists() else set(),
+        )
+
+    @staticmethod
+    def sandbox_writes(home: Path, session_id: str) -> list[str]:
+        store = home / "session-store.db"
+        return [
+            "/x/backend.mjs",
+            "--workspace",
+            str(home.parent),
+            "--write",
+            str(home / "session-state" / session_id),
+            "--write",
+            str(home / "session-state" / ".session-operation-locks" / f"{session_id}.lock"),
+            *(item for suffix in ("", "-wal", "-shm", "-journal") for item in ("--write", f"{store}{suffix}")),
+        ]
+
+    def test_sandbox_new_session_writes_only_its_own_state(self) -> None:
+        base = self.sandbox()
+        home = base / ".copilot"
+        other = home / "session-state" / "44444444-4444-4444-8444-444444444444"
+        other.mkdir(parents=True)
+        result, args, existing = self.run_sandboxed(base, self.base_flags(base), "copilot ran\n")
+        self.assertEqual(result["returncode"], 0, result["stderr"])
+
+        # The adapter picks the new session's ID, so only that session is writable;
+        # other sessions, which a later run may resume, stay read-only.
+        session_id = result["argv"][result["argv"].index("--session-id") + 1]
+        self.assertRegex(session_id, r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+        separator = args.index("--")
+        self.assertEqual(args[:separator], self.sandbox_writes(home, session_id))
+        self.assertEqual(args[separator + 1 :], ["copilot", *result["argv"]])
+        self.assertNotIn(str(other), args)
+        # The session's paths exist when the sandbox starts; with no session database
+        # yet, the adapter does not create one for Copilot.
+        session_dir = home / "session-state" / session_id
+        lock = home / "session-state" / ".session-operation-locks" / f"{session_id}.lock"
+        self.assertEqual(existing, {str(session_dir), str(lock)})
+        self.assertEqual(sorted(p.name for p in home.iterdir()), ["session-state"])
+        # Copilot never wrote to the session, so the empty directory is not left behind.
+        self.assertFalse(session_dir.exists())
+        self.assertTrue(other.is_dir())
+
+    def test_sandbox_keeps_a_session_copilot_wrote(self) -> None:
+        base = self.sandbox()
+        result, _, _ = self.run_sandboxed(base, self.base_flags(base), "copilot ran\n", {"SANDBOX_COPILOT_WRITES": "1"})
+        self.assertEqual(result["returncode"], 0, result["stderr"])
+        session_id = result["argv"][result["argv"].index("--session-id") + 1]
+        self.assertTrue((base / ".copilot" / "session-state" / session_id / "events.jsonl").is_file())
+
+    def test_sandbox_resume_writes_the_saved_session(self) -> None:
+        base = self.sandbox()
+        state = base / "resume.json"
+        session_id = "55555555-5555-4555-8555-555555555555"
+        state.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "adapter": "copilot-cli",
+                    "session_id": session_id,
+                    "cwd": str(base),
+                    "model": "",
+                    "effort": "",
+                }
+            )
+        )
+        fixture = json.dumps({"type": "result", "sessionId": session_id, "exitCode": 0, "usage": {}})
+        result, args, _ = self.run_sandboxed(base, [*self.base_flags(base), f"--resume-state={state}"], fixture)
+        self.assertEqual(result["returncode"], 0, result["stderr"])
+        self.assertEqual(result["argv"][result["argv"].index("--resume") + 1], session_id)
+        self.assertNotIn("--session-id", result["argv"])
+        self.assertEqual(args[: args.index("--")], self.sandbox_writes(base / ".copilot", session_id))
+        # Only a new session's directory is ever removed.
+        self.assertTrue((base / ".copilot" / "session-state" / session_id).is_dir())
+
+    def test_sandbox_keeps_the_session_database_writable(self) -> None:
+        base = self.sandbox()
+        home = base / ".copilot"
+        home.mkdir()
+        (home / "session-store.db").write_bytes(b"db")
+        (home / "session-store.db-wal").write_bytes(b"pending")
+        result, args, existing = self.run_sandboxed(base, self.base_flags(base), "copilot ran\n")
+        self.assertEqual(result["returncode"], 0, result["stderr"])
+        session_id = result["argv"][result["argv"].index("--session-id") + 1]
+        self.assertEqual(args[: args.index("--")], self.sandbox_writes(home, session_id))
+        # Copilot keeps the database in WAL mode; the WAL files must exist for srt
+        # on Linux, and an existing WAL is never truncated.
+        store = home / "session-store.db"
+        self.assertTrue({str(store), f"{store}-wal", f"{store}-shm"} <= existing)
+        self.assertNotIn(f"{store}-journal", existing)
+        self.assertEqual((home / "session-store.db-wal").read_bytes(), b"pending")
+        self.assertEqual((home / "session-store.db-shm").read_bytes(), b"")
+        self.assertFalse((home / "session-store.db-journal").exists())
+
+    def test_sandbox_resolves_a_symlinked_copilot_home(self) -> None:
+        base = self.sandbox()
+        real = base / "dotfiles" / "copilot"
+        real.mkdir(parents=True)
+        (base / "link").symlink_to(real)
+        result, args, _ = self.run_sandboxed(base, self.base_flags(base), "copilot ran\n", {"COPILOT_HOME": "link"})
+        self.assertEqual(result["returncode"], 0, result["stderr"])
+        session_id = result["argv"][result["argv"].index("--session-id") + 1]
+        writes = args[: args.index("--")]
+        self.assertEqual(writes[3:], self.sandbox_writes(real, session_id)[3:])
+
+    def test_sandbox_requires_session_id_support(self) -> None:
+        base = self.sandbox()
+        result, args, _ = self.run_sandboxed(
+            base, self.base_flags(base), "copilot ran\n", {"COPILOT_HELP_TEXT": "--autopilot\n--output-format"}
+        )
+        self.assertEqual(result["returncode"], 1)
+        self.assertIn("SPECULAR_SANDBOX=on requires Copilot CLI --session-id", result["stderr"])
+        self.assertEqual(result["argv"], [])
+        self.assertEqual(args, [])
+        self.assertFalse((base / ".copilot").exists())
+
+    def test_sandbox_off_launches_copilot_directly(self) -> None:
+        for value in (None, "off"):
+            with self.subTest(sandbox=value):
+                base = self.sandbox()
+                env = {"COPILOT_HELP_TEXT": self.SANDBOX_HELP}
+                if value is not None:
+                    env["SPECULAR_SANDBOX"] = value
+                result = self.run_adapter(
+                    self.CMD, self.base_flags(base), fake_name="copilot", fixture_text="copilot ran\n", env_extra=env
+                )
+                self.assertEqual(result["returncode"], 0, result["stderr"])
+                self.assertEqual(result["argv"][:2], ["-p", "the prompt"])
+                self.assertNotIn("--session-id", result["argv"])
+                self.assertFalse((result["base"] / ".copilot").exists())
+
     def test_help(self) -> None:
         r = self.invoke(["--help"])
         self.assertEqual(r["returncode"], 0)

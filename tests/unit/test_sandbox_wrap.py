@@ -124,7 +124,7 @@ class UnsupportedAgentWarningTests(unittest.TestCase):
         self.assertIn("agent 'pi'", lines[1])
 
     def test_supported_agents_or_sandbox_off_are_silent(self) -> None:
-        self.assertEqual(self._warnings("on", ["agy", "claude-code", "codex", "cursor-cli"]), "")
+        self.assertEqual(self._warnings("on", ["agy", "claude-code", "codex", "copilot-cli", "cursor-cli"]), "")
         self.assertEqual(self._warnings(None, ["pi"]), "")
         self.assertEqual(self._warnings("off", ["pi"]), "")
 

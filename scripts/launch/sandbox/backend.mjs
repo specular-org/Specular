@@ -124,7 +124,7 @@ export function translate(cfg, workspace, write = [], { allowPty = false } = {})
   const net = cfg.network ?? {};
   const mode = net.mode ?? 'open';
   if (mode === 'open') {
-    // macOS: Go programs (gh, agy) verify TLS certificates through trustd. srt
+    // macOS: gh, agy and Copilot CLI verify TLS certificates through trustd. srt
     // blocks it unless network isolation is weakened, and with an open network
     // there is no isolation to weaken. Ignored on other platforms.
     runtime.enableWeakerNetworkIsolation = true;
