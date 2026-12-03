@@ -28,6 +28,7 @@ from pathlib import Path
 if __package__:
     from .utils.json_cli import AdapterArgumentError, AdapterOptions, parse_options, run_json_cli
     from .utils.resume import ResumeStateError, read_session_id
+    from .utils.sandbox import wrap as wrap_in_sandbox
 else:
     from utils.json_cli import (  # type: ignore[import-not-found, no-redef]
         AdapterArgumentError,
@@ -36,6 +37,7 @@ else:
         run_json_cli,
     )
     from utils.resume import ResumeStateError, read_session_id  # type: ignore[import-not-found, no-redef]
+    from utils.sandbox import wrap as wrap_in_sandbox  # type: ignore[import-not-found, no-redef]
 
 HELP = __doc__
 SPECULAR_ROOT = Path(__file__).resolve().parents[3]
@@ -62,6 +64,20 @@ def _extra_workspace_dirs(env: dict[str, str], cwd: Path) -> list[str]:
             dirs.append(str(path))
             seen.add(path)
     return dirs
+
+
+def _sandbox_state_dir(env: dict[str, str]) -> Path:
+    """agy's own state, which a launch writes under SPECULAR_SANDBOX=on.
+
+    agy keeps its conversations (the ones --conversation resumes), transcripts,
+    caches and logs in ~/.gemini/antigravity-cli and exits on a conversation it
+    cannot save there. The rest of ~/.gemini, including agy's settings, skills,
+    hooks and MCP configuration in config/, stays read-only. The directory is
+    created first because srt ignores a write path that does not exist.
+    """
+    path = Path(env.get("HOME") or Path.home()) / ".gemini" / "antigravity-cli"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _write_stream_json_prompt(options: AdapterOptions) -> Path:
@@ -136,6 +152,18 @@ def main(argv: list[str]) -> int:
         command += ["--effort", options.effort]
     for directory in _extra_workspace_dirs(child_env, Path.cwd()):
         command += ["--add-dir", directory]
+    if child_env.get("SPECULAR_SANDBOX", "").lower() == "on":
+        try:
+            state_dir = _sandbox_state_dir(child_env)
+        except OSError as exc:
+            options.cleanup()
+            print(f"agy adapter: cannot prepare agy's state directory for the sandbox: {exc}", file=sys.stderr)
+            return 1
+        # agy runs its shell commands in a pseudo-terminal, which the macOS sandbox
+        # otherwise denies ("failed to create PTY: operation not permitted").
+        command = wrap_in_sandbox(
+            command, child_env.get("SPECULAR_WORK_DIR") or os.getcwd(), write=[str(state_dir)], allow_pty=True
+        )
 
     try:
         stdin_path = _write_stream_json_prompt(options)

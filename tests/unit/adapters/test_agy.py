@@ -359,3 +359,68 @@ def test_agy_agent_response_text_is_not_a_provider_error(tmp_path: Path) -> None
         },
     )
     assert res.returncode == 1, res.stderr
+
+
+def _sandbox_run(tmp_path: Path, **extra_env: str) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    """Run the adapter against a fake agy and a fake `node` that records the sandbox backend's arguments."""
+    bin_dir, capture, calls = tmp_path / "bin", tmp_path / "capture.json", tmp_path / "sandbox-args.txt"
+    bin_dir.mkdir(exist_ok=True)
+    _make_fake_agy(
+        bin_dir,
+        f"""
+import json, sys
+open({str(capture)!r}, "w", encoding="utf-8").write(json.dumps({{"argv": sys.argv[1:], "stdin": sys.stdin.read()}}))
+print(json.dumps({{"event": "init", "conversation_id": "conv-1", "init": {{"cwd": "."}}}}))
+print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-1", "status": "SUCCESS", "response": "OK", "num_turns": 1}}}}))
+""",
+    )
+    node = bin_dir / "node"
+    node.write_text(
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > {str(calls)!r}\n'
+        'while [[ "$1" != "--" ]]; do shift; done\nshift\nexec "$@"\n',
+        encoding="utf-8",
+    )
+    node.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SPECULAR_")}
+    env.update(PATH=f"{bin_dir}:{env.get('PATH', '')}", HOME=str(tmp_path / "home"), **extra_env)
+    result = subprocess.run(
+        [str(ADAPTER_SH), "--prompt=Check invariant", f"--log={tmp_path / 'phase.log'}"],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result, capture, calls
+
+
+def test_sandbox_wraps_agy_and_allows_only_its_cli_state(tmp_path: Path) -> None:
+    work_dir = tmp_path / "run"
+    work_dir.mkdir()
+    result, capture, calls = _sandbox_run(
+        tmp_path, SPECULAR_SANDBOX="on", SPECULAR_SANDBOX_BACKEND="/x/backend.mjs", SPECULAR_WORK_DIR=str(work_dir)
+    )
+    assert result.returncode == 0, result.stderr
+
+    state = tmp_path / "home" / ".gemini" / "antigravity-cli"
+    args = calls.read_text().splitlines()
+    separator = args.index("--")
+    # agy saves conversations, transcripts, caches and logs there; the rest of
+    # ~/.gemini (settings, skills, hooks, MCP configuration) stays read-only.
+    # agy runs its shell commands in a pseudo-terminal.
+    assert args[:separator] == ["/x/backend.mjs", "--workspace", str(work_dir), "--write", str(state), "--allow-pty"]
+    assert state.is_dir()  # srt ignores a write path that does not exist
+    recorded = json.loads(capture.read_text(encoding="utf-8"))
+    # The sandbox wraps the whole agy command, and the prompt still reaches it on stdin.
+    assert args[separator + 1 :] == ["agy", *recorded["argv"]]
+    assert json.loads(recorded["stdin"]) == {"event": "user", "message": {"content": "Check invariant"}}
+
+
+def test_sandbox_off_launches_agy_directly(tmp_path: Path) -> None:
+    for extra in ({}, {"SPECULAR_SANDBOX": "off"}):
+        (tmp_path / "capture.json").unlink(missing_ok=True)
+        result, capture, calls = _sandbox_run(tmp_path, **extra)
+        assert result.returncode == 0, result.stderr
+        assert capture.exists()
+    assert not calls.exists()
+    assert not (tmp_path / "home" / ".gemini").exists()

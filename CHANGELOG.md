@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports Antigravity CLI.
+
+### Fixed
+
+- In the agent sandbox on macOS, Go programs such as `gh` can now verify TLS certificates; they failed with `x509: OSStatus -26276`.
+
 ## [1.6.0] - 2026-12-03
 
 ### Added

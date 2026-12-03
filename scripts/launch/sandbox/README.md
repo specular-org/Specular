@@ -26,12 +26,16 @@ posture cannot be expressed in srt's settings-file schema.
 ## Usage
 
 ```bash
-backend.mjs --workspace DIR [--config PATH] [--write PATH]... -- CMD [ARGS...]
+backend.mjs --workspace DIR [--config PATH] [--write PATH]... [--allow-pty] -- CMD [ARGS...]
 ```
 
 `--workspace` is the writable run directory (`${WORKSPACE}` in the config).
 `--write` adds a writable path for one run; an agent adapter uses it for the
-agent's own state (Cursor CLI: this workspace's chats and project data).
+agent's own state (Cursor CLI: this workspace's chats and project data;
+Antigravity CLI: `~/.gemini/antigravity-cli`). `--allow-pty` lets one run open
+pseudo-terminals on macOS (srt's `allowPty`); Antigravity CLI runs its shell
+commands in one. It also allows the other `/dev/ttys*` devices, so only an
+adapter that needs it passes it.
 Config is resolved in order: `--config PATH` → `<cwd>/.specular/sandbox.json` →
 `~/.specular/sandbox.json` (written from the default on first run).
 
@@ -64,6 +68,11 @@ Tighten by editing this one file — no code changes.
 - **`open` vs `allowlist` is either/or — there is no "open but block a few".** In
   `open` mode srt runs no proxy, so there is no interception point; `network.deny`
   only takes effect in `allowlist` mode.
+- **macOS: Go programs (`gh`, Antigravity CLI) verify TLS through `trustd`.** In
+  `open` mode the backend allows it (srt's `enableWeakerNetworkIsolation`; with an
+  open network there is no isolation to weaken). In `allowlist` mode it stays
+  blocked, because srt notes it can carry data out, so on macOS these programs
+  fail with `x509: OSStatus -26276` there.
 - **Linux paths are literal — no globs.** Use directories (e.g. `~/.ssh`), not
   `~/.ssh/id_*`. `~` expands to the home directory.
 - srt always blocks writes to a built-in set (`.bashrc`, `.gitconfig`,

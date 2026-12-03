@@ -7,7 +7,7 @@ import sys
 from collections.abc import Iterable
 
 
-def wrap(cmd: list[str], work_dir: str, *, write: Iterable[str] = ()) -> list[str]:
+def wrap(cmd: list[str], work_dir: str, *, write: Iterable[str] = (), allow_pty: bool = False) -> list[str]:
     """Optionally wrap the agent command in the outer srt sandbox (M1.3).
 
     Opt-in via ``SPECULAR_SANDBOX=on``; additive — when off/unset the command is
@@ -15,7 +15,8 @@ def wrap(cmd: list[str], work_dir: str, *, write: Iterable[str] = ()) -> list[st
     descendant it spawns (TLC / MCP / build); the agent's own approval bypass
     stays, so there is no nested second sandbox. Backend path is repo-relative but
     overridable via ``SPECULAR_SANDBOX_BACKEND`` (e.g. an installed layout).
-    ``write`` adds paths the agent itself must write for this run.
+    ``write`` adds paths the agent itself must write for this run; ``allow_pty``
+    lets it open pseudo-terminals (macOS), for an agent whose shell tool needs one.
     """
     if os.environ.get("SPECULAR_SANDBOX", "").lower() != "on":
         return cmd
@@ -39,11 +40,13 @@ def wrap(cmd: list[str], work_dir: str, *, write: Iterable[str] = ()) -> list[st
         wrapped += ["--config", config]
     for path in write:
         wrapped += ["--write", path]
+    if allow_pty:
+        wrapped.append("--allow-pty")
     return [*wrapped, "--", *cmd]
 
 
 # The agents whose adapter runs them in the sandbox.
-SUPPORTED_AGENTS = ("claude-code", "codex", "cursor-cli")
+SUPPORTED_AGENTS = ("agy", "claude-code", "codex", "cursor-cli")
 
 
 def warn_unsupported(agents: Iterable[str]) -> None:

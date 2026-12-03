@@ -11,9 +11,11 @@
 // srt through SandboxManager here.
 //
 // Usage:
-//   backend.mjs --workspace DIR [--config PATH] [--write PATH]... -- CMD [ARGS...]
+//   backend.mjs --workspace DIR [--config PATH] [--write PATH]... [--allow-pty] -- CMD [ARGS...]
 //
 // --write adds a path the agent itself must write for this run (its own state).
+// --allow-pty lets this run open pseudo-terminals (macOS; an agent whose shell
+// tool runs commands in a pty).
 
 import { spawn, spawnSync, execSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -52,13 +54,14 @@ export async function loadSrt() {
 }
 
 function parseArgs(argv) {
-  const out = { workspace: null, config: null, write: [], cmd: [] };
+  const out = { workspace: null, config: null, write: [], allowPty: false, cmd: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { out.cmd = argv.slice(i + 1); break; }
     else if (a === '--workspace') out.workspace = argv[++i];
     else if (a === '--config') out.config = argv[++i];
     else if (a === '--write') out.write.push(argv[++i]);
+    else if (a === '--allow-pty') out.allowPty = true;
     else throw new Error(`unknown argument: ${a}`);
   }
   if (!out.workspace) throw new Error('--workspace DIR is required');
@@ -98,7 +101,7 @@ export function expandPlaceholders(s, workspace) {
 }
 
 // Specular sandbox.json → srt runtime config.
-export function translate(cfg, workspace, write = []) {
+export function translate(cfg, workspace, write = [], { allowPty = false } = {}) {
   const expand = s => expandPlaceholders(s, workspace);
   const arr = x => (Array.isArray(x) ? x : []);
   // Run-specific write paths the launcher can inject without editing the config
@@ -117,8 +120,15 @@ export function translate(cfg, workspace, write = []) {
     // needs a network object present (initialize reads network.parentProxy etc.).
     network: {},
   };
+  if (allowPty) runtime.allowPty = true;
   const net = cfg.network ?? {};
   const mode = net.mode ?? 'open';
+  if (mode === 'open') {
+    // macOS: Go programs (gh, agy) verify TLS certificates through trustd. srt
+    // blocks it unless network isolation is weakened, and with an open network
+    // there is no isolation to weaken. Ignored on other platforms.
+    runtime.enableWeakerNetworkIsolation = true;
+  }
   if (mode === 'allowlist') {
     runtime.network.allowedDomains = arr(net.allow);
     runtime.network.deniedDomains = arr(net.deny);
@@ -175,7 +185,7 @@ async function main() {
   ensureCapable(source);
 
   const { SandboxManager } = await loadSrt();
-  const runtimeConfig = translate(cfg, workspace, args.write);
+  const runtimeConfig = translate(cfg, workspace, args.write, { allowPty: args.allowPty });
   await SandboxManager.initialize(runtimeConfig);
   const wrapped = await SandboxManager.wrapWithSandbox(command);
   runChild(wrapped).on('exit', (code, signal) => {
