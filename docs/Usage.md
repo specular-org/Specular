@@ -90,7 +90,7 @@ More precisely, setup manages:
 | Claude Code | Installs skills and registers all three MCP servers |
 | Codex | `y` installs skills and MCP servers separately; `plugin` generates or updates `specular-codex@specular` for the active Codex profile |
 | GitHub Copilot CLI | Installs skills and, with Copilot CLI 1.0.21+, registers all three MCP servers |
-| Cursor CLI | Installs skills into `~/.cursor/skills` and adds all three MCP servers to `~/.cursor/mcp.json`; see [Cursor CLI](cursor-cli.md#skills-and-mcp-servers) |
+| Cursor CLI | Installs skills into `~/.cursor/skills` and adds all three MCP servers to `~/.cursor/mcp.json`; see [Cursor CLI](agents/cursor-cli.md#setup-time-skills-and-mcp) |
 
 For Codex, the global/local choice applies only to skills installed separately with `y`; separate MCP registration and plugin installation use the active Codex profile. Copilot MCP registration is user-level and follows `COPILOT_HOME`; its global/local setup choice also controls only where skills are installed. Setup leaves an existing same-named MCP server unchanged and reports the conflict instead of overwriting it. Older Copilot CLI versions still install the skills, but MCP registration is skipped with an upgrade warning.
 
@@ -165,7 +165,7 @@ specular run \
   "name|owner/repository|language|reference"
 ```
 
-Supported adapters are `claude-code` (default), `codex`, `copilot-cli`, `cursor-cli` (Cursor CLI), `opencode`, `pi`, and `agy` (Google Antigravity CLI). Model names and effort values are interpreted by the selected agent. OpenCode and Pi model names use `provider/model` syntax; Antigravity CLI model slugs can be listed with `agy models`; Cursor CLI model names can be listed with `cursor-agent models` and already encode the reasoning effort (for example `grok-4.7-low`); Cursor ignores `--effort`, see [Cursor CLI](cursor-cli.md#models-and-reasoning-effort).
+Supported adapters are `claude-code` (default), `codex`, `copilot-cli`, `cursor-cli` (Cursor CLI), `opencode`, `pi`, and `agy` (Google Antigravity CLI). Model names and effort values are interpreted by the selected agent. OpenCode and Pi model names use `provider/model` syntax; Antigravity CLI model slugs can be listed with `agy models`; Cursor CLI model names can be listed with `cursor-agent models` and already encode the reasoning effort (for example `grok-4.7-low`); Cursor ignores `--effort`, see [Cursor CLI](agents/cursor-cli.md#reasoning-effort).
 
 ## Add Specular to CI
 
@@ -329,13 +329,13 @@ specular run --agent-config=/abs/path/hybrid-agents.json ...
 
 Unmapped phases use `default_profile`. `repair` inherits `validate`, and reviews inherit the phase they review unless either is mapped explicitly.
 
-Valid phase keys are `analyze`, `specgen`, `harness`, `validate`, `confirm`, `repair`, `classify`, and `review`. With `--orchestration=single-session`, `main` selects the profile of the single session that runs Phases 1-3; `analyze`, `specgen`, `harness`, `validate`, and `repair` must then all resolve to that profile.
+Valid phase keys are `analyze`, `specgen`, `harness`, `validate`, `confirm`, `repair`, `classify`, and `review`. With `--orchestration=single-session`, `main` selects the agent profile of the single session that runs Phases 1-3; `analyze`, `specgen`, `harness`, `validate`, and `repair` must then all resolve to that agent profile.
 
 With `--incremental`, `default_profile` selects the main Agent and `phases.confirm` optionally selects the confirmation Agent. Other phase overrides are not supported. Confirmation uses the one-shot workflow, with up to 4 concurrent tasks by default (`--max-parallel=N`); `--confirm-debate` enables debate, which is off by default. The main Agent waits for confirmation and then continues the same conversation.
 
 `--agent-config` cannot be combined with `--agent`, `--model`, or `--effort`; configured agents use their existing CLI authentication.
 
-To run a `codex` profile on a model from another provider, see [Use other model providers with Codex](codex-model-providers.md).
+To run a `codex` agent profile on a model from another provider, see [Use other model providers with Codex](codex-model-providers.md).
 
 ### Models tested by the Specular team
 
@@ -347,27 +347,19 @@ We have tested the following agent and model combinations. These observations su
 
 ## Agents and Authentication
 
-| Agent | `--agent` value | Authentication |
-|---|---|---|
-| Claude Code | `claude-code` | Existing Claude CLI profile; select another with `--claude-alias=NAME` |
-| Codex | `codex` | Existing Codex CLI login or configuration |
-| GitHub Copilot CLI | `copilot-cli` | Existing Copilot CLI login or token configuration |
-| OpenCode | `opencode` | Existing provider authentication configured in the native OpenCode CLI |
-| Pi | `pi` | Existing provider authentication configured in the native Pi CLI |
-| Antigravity CLI | `agy` | Existing authentication configured in an interactive `agy` session |
-| Cursor CLI | `cursor-cli` | `cursor-agent login`, or a `CURSOR_API_KEY` environment variable |
+Specular launches the installed agent CLI directly and uses its existing credentials. Authenticate the CLI before starting a pipeline. The [support tier](agents/README.md#support-tiers) says how much the Specular team runs each agent. Each agent's page describes how Specular runs it and its limitations, and the [capability matrix](agents/README.md#capability-matrix) compares what each agent supports.
 
-Specular launches the installed agent CLI directly and uses its existing credentials. Authenticate the CLI before starting a pipeline. Claude Code runs default to maximum reasoning effort; Codex and Copilot use their configured defaults unless `--effort` is supplied.
+| Agent | `--agent` value | Tier | Authentication |
+|---|---|---|---|
+| [Claude Code](agents/claude-code.md) | `claude-code` | Tested regularly | Existing Claude Code login; select another Claude account with `--claude-alias=NAME` |
+| [Codex](agents/codex.md) | `codex` | Tested regularly | Existing Codex CLI login or configuration |
+| [Cursor CLI](agents/cursor-cli.md) | `cursor-cli` | Works, not tested regularly | `cursor-agent login`, or a `CURSOR_API_KEY` environment variable |
+| [GitHub Copilot CLI](agents/copilot-cli.md) | `copilot-cli` | Experimental | Existing Copilot CLI login or token configuration |
+| [OpenCode](agents/opencode.md) | `opencode` | Experimental | Existing provider authentication configured in the native OpenCode CLI |
+| [Pi](agents/pi.md) | `pi` | Experimental | Existing provider authentication configured in the native Pi CLI |
+| [Antigravity CLI](agents/agy.md) | `agy` | Experimental | Existing authentication configured in an interactive `agy` session |
 
-Cursor CLI's behavior and limits are described in [Cursor CLI](cursor-cli.md).
-
-Specular runs Copilot CLI with `--autopilot` and fails before launching a task when the installed CLI does not advertise that capability. Resume-aware pipeline launches require Copilot CLI 1.0.51 or newer plus JSON output; Specular captures the full session UUID and uses `--resume`, refusing ambiguous or missing-session recovery instead of using `--session-id`, which can create an empty session for a stale UUID. Passing `--effort` to Copilot requires Copilot CLI 1.0.4 or newer. OpenCode forwards it as a variant, while Pi forwards it as a thinking level.
-
-After a Copilot invocation, Specular uses that exact session UUID to read cumulative token telemetry from `$COPILOT_HOME/session-store.db`, or `~/.copilot/session-store.db` when `COPILOT_HOME` is unset. The collector opens the database read-only and queries only `assistant_usage_events`; it does not read or export prompts, responses, or other session content. Copilot records cache reads and cache writes inside `input_tokens`, so Specular subtracts both before emitting the normalized uncached-input bucket and avoids counting cache traffic twice. Resume attempts emit cumulative snapshots that the resource summary reduces to deltas. Request count, per-model token buckets, reasoning tokens, duration, nano-AIU, and AI Credits are retained in the usage sidecar. `total_cost_usd` uses GitHub's fixed conversion of 1 AI Credit per 1,000,000,000 nano-AIU and $0.01 per AI Credit; it represents usage value, while the amount added to a bill may be lower when included or pooled credits cover the usage. Missing sessions, databases, events, or supported schema are reported as incomplete telemetry rather than zero usage.
-
-`--max-turns` maps to Copilot's autopilot continuation limit. Claude Code, Codex, Cursor CLI, OpenCode, and Pi accept the option for adapter compatibility but do not enforce it. The reviews between steps pass a fixed value of 30 instead of the pipeline option; these adapters still ignore it. Copilot CLI, Cursor CLI, OpenCode, and Pi do not support Specular's agent-side stop gate.
-
-`--policy-retries=N` sets the provider-policy recovery budget for each logical phase agent, review, or confirmation turn. The default is `40`; `0` disables policy recovery. After each policy interruption, Specular takes the next recovery step, and each step uses one unit of the budget: it continues the same session up to five times, then compacts the session and continues up to two times, then starts a fresh conversation that keeps the workspace files. Each fresh conversation repeats these steps, and from the second fresh conversation on its prompt also describes the formal-verification context of the task. Recovery ends early when two fresh conversations in a row change no workspace files. Compaction is skipped for `agy`, `cursor-cli`, and Codex profiles; a compaction that fails moves straight to a fresh conversation without using budget. With `--orchestration=single-session` and in incremental CI runs, the main conversation only continues its session. The run summary reports how many interruptions, compactions, and fresh conversations occurred. Automatic rate-limit retries preserve the current step and exact session when available, without resetting or consuming policy budget. After a policy interruption, Specular waits up to one hour for TLC tasks started by the interrupted turn before it retries or ends the turn, so their results are on disk for the next attempt.
+`--policy-retries=N` sets the provider-policy recovery budget for each logical phase agent, review, or confirmation turn. The default is `40`; `0` disables policy recovery. After each policy interruption, Specular takes the next recovery step, and each step uses one unit of the budget: it continues the same session up to five times, then compacts the session and continues up to two times, then starts a fresh conversation that keeps the workspace files. Each fresh conversation repeats these steps, and from the second fresh conversation on its prompt also describes the formal-verification context of the task. Recovery ends early when two fresh conversations in a row change no workspace files. Compaction is skipped for agents without [native compaction](agents/README.md#row-native-compaction); a compaction that fails moves straight to a fresh conversation without using budget. With `--orchestration=single-session` and in incremental CI runs, the main conversation only continues its session. The run summary reports how many interruptions, compactions, and fresh conversations occurred. Automatic rate-limit retries preserve the current step and exact session when available, without resetting or consuming policy budget. After a policy interruption, Specular waits up to one hour for TLC tasks started by the interrupted turn before it retries or ends the turn, so their results are on disk for the next attempt.
 
 `--transient-resumes=N` sets the continuation budget for narrowly classified capacity, provider 5xx, and transport failures. The default is `20`; `0` disables transient recovery. When an adapter has captured the native session identifier, Specular resumes that exact session with a short continuation instead of replaying the original task; if the CLI failed before emitting an ID, it safely retries the original prompt. Corrupt or mismatched state fails closed, and failed invocation logs are retained with `.attempt-N` names before the current log is replaced.
 
@@ -498,7 +490,7 @@ specular run [options] "name|owner/repository|language|reference"
 |---|---|
 | `--dry-run` | Print the step commands without starting agents |
 | `--agent=NAME` | Select `claude-code`, `codex`, `copilot-cli`, `cursor-cli`, `opencode`, `pi`, or `agy` |
-| `--agent-config=PATH` | Select agent/model profiles by pipeline phase from a JSON file |
+| `--agent-config=PATH` | Select agent profiles by pipeline phase from a JSON file |
 | `--model=NAME` | Override the configured model |
 | `--effort=LEVEL` | Override reasoning effort |
 | `--artifact=PATH` | Set the target source checkout |
@@ -512,14 +504,14 @@ specular run [options] "name|owner/repository|language|reference"
 | `--tlc-memory-limit=SIZE` | Set the run-wide aggregate TLC heap + direct-memory budget; default is 80% of effective available memory at the first TLC start |
 | `--tlc-worker-limit=N` | Optionally bound aggregate TLC exploration workers; omitted means report-only |
 | `--max-parallel=N` | Set a hard concurrency limit. If omitted, ordinary steps run 1 target agent at a time and per-finding confirmation runs up to 4 Reproducer agents at a time |
-| `--max-turns=N` | Set Copilot's autopilot continuation limit; accepted but ignored by Claude Code, Codex, Cursor CLI, OpenCode, and Pi |
+| `--max-turns=N` | Set the agent's [turn limit](agents/README.md#row-turn-limit); agents without one accept the option and ignore it |
 | `--policy-retries=N` | Set provider-policy recovery retries for each phase agent or confirmation turn after its initial adapter invocation (default `40`; `0` disables recovery) |
 | `--transient-resumes=N` | Set native-session continuation retries for retryable provider or transport failures (default `20`; `0` disables recovery) |
 | `--enable-reviews` | Enable reviews between steps |
 | `--legacy-confirm` | Use one confirmation agent instead of per-finding agents |
 | `--confirm-first=MODE` | Confirm the code-analysis bug candidates before modeling; `only` stops there, `continue` then runs the full workflow; see [Confirm bugs during code analysis](#confirm-bugs-during-code-analysis) |
 | `--confirm-debate` | Add the adversarial confirmation debate in parallel Phase 4 mode |
-| `--orchestration=MODE` | `phased` (default) runs one agent session per step; `single-session` (experimental) runs analysis through validation and repairs in one agent session per target, with confirmation and classification still in separate sessions. With `--skip-analysis`, the main session starts at spec generation from existing Phase 1 outputs. Single-session runs also pin a short block of hard rules into every prompt and give agents a working-notes area, unless `SPECULAR_RULES` or `SPECULAR_NOTES` is set. `single-session` does not support `--byom`, `--ci-init`, `--confirm-first`, `--findings-from`, `--enable-reviews`, `--no-isolate`, `--skip-specgen`, `--skip-harness`, `--skip-validate`, or an `--agent-config` that routes `analyze`, `specgen`, `harness`, `validate`, or `repair` to a different profile than the main session |
+| `--orchestration=MODE` | `phased` (default) runs one agent session per step; `single-session` (experimental) runs analysis through validation and repairs in one agent session per target, with confirmation and classification still in separate sessions. With `--skip-analysis`, the main session starts at spec generation from existing Phase 1 outputs. Single-session runs also pin a short block of hard rules into every prompt and give agents a working-notes area, unless `SPECULAR_RULES` or `SPECULAR_NOTES` is set. `single-session` does not support `--byom`, `--ci-init`, `--confirm-first`, `--findings-from`, `--enable-reviews`, `--no-isolate`, `--skip-specgen`, `--skip-harness`, `--skip-validate`, or an `--agent-config` that routes `analyze`, `specgen`, `harness`, `validate`, or `repair` to a different agent profile than the main session |
 | `--skip-repair-loop` | Disable the confirmation back-edge repair loop |
 | `--max-repair-rounds=N` | Set the global repair-loop round cap (default `10`; `0` means unlimited) |
 | `--reconfirm-all` | After each repair, confirm every current violation again instead of keeping the verdicts the repair did not change |

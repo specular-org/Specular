@@ -1,6 +1,6 @@
 # Use other model providers with Codex
 
-A `codex` profile in a [hybrid agent configuration](Usage.md#hybrid-agent-configuration) can run its phases on a model from another provider, for example to use a different model for bug confirmation.
+A `codex` agent profile in a [hybrid agent configuration](Usage.md#hybrid-agent-configuration) can run its phases on a model from another provider, for example to use a different model for bug confirmation.
 
 1. Create a Codex config profile at `~/.codex/NAME.config.toml` (under `$CODEX_HOME` if you set it). The provider must support the OpenAI Responses API. Set `model_context_window` to the model's context size, because Codex has no built-in metadata for third-party models.
 
@@ -16,7 +16,7 @@ A `codex` profile in a [hybrid agent configuration](Usage.md#hybrid-agent-config
    wire_api = "responses"
    ```
 
-2. Name it with `codex_profile` in an agent configuration profile, and route phases to that profile:
+2. Name it with `codex_profile` in an agent profile, and route phases to that agent profile:
 
    ```json
    "profiles": {
