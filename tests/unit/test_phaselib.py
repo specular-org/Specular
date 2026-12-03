@@ -4488,6 +4488,53 @@ class TestProgressReporting(PhaseCase):
         self.assertIsNotNone(proc.poll())
         self.assertIn("stopping 1 agent", output.getvalue())
 
+    def _spawn_for_cleanup(self, argv: list[str]) -> subprocess.Popen[bytes]:
+        proc = subprocess.Popen(argv, start_new_session=True, stdout=subprocess.PIPE)
+
+        def cleanup() -> None:
+            if proc.poll() is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+            assert proc.stdout is not None
+            proc.stdout.close()
+
+        self.addCleanup(cleanup)
+        return proc
+
+    def test_cleanup_stops_every_agent_when_one_has_already_exited(self) -> None:
+        exited = self._spawn_for_cleanup(["sh", "-c", "exit 3"])
+        stubborn = self._spawn_for_cleanup(
+            [
+                sys.executable,
+                "-c",
+                "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); time.sleep(30)",
+            ]
+        )
+        assert exited.stdout is not None and stubborn.stdout is not None
+        stubborn.stdout.readline()
+        # Exited but not yet reaped, as when it ends between two polls.
+        self.assertEqual(exited.stdout.read(), b"")
+        time.sleep(0.2)
+        self.patch_attr(phaselib, "AGENT_TERMINATION_GRACE_SECONDS", 0.5)
+
+        phaselib.Phase._terminate_processes([exited, stubborn], announce=False)
+
+        self.assertEqual((exited.returncode, stubborn.returncode), (3, -signal.SIGKILL))
+        self.assertFalse(phaselib.Phase._group_exists(exited.pid))
+        self.assertFalse(phaselib.Phase._group_exists(stubborn.pid))
+
+    def test_cleanup_does_not_wait_out_the_grace_period_once_agents_exit(self) -> None:
+        proc = self._spawn_for_cleanup(["sleep", "30"])
+        self.patch_attr(phaselib, "AGENT_TERMINATION_GRACE_SECONDS", 60.0)
+
+        started = time.monotonic()
+        phaselib.Phase._terminate_processes([proc], announce=False)
+
+        self.assertLess(time.monotonic() - started, 30.0)
+        self.assertEqual(proc.returncode, -signal.SIGTERM)
+        self.assertFalse(phaselib.Phase._group_exists(proc.pid))
+
     @unittest.skipUnless(Path("/proc").is_dir(), "requires procfs")
     def test_cleanup_kills_descendant_after_group_leader_exits(self) -> None:
         child_code = (
