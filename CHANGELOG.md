@@ -6,22 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-03
+
 ### Added
 
 - Added Cursor CLI as a supported agent (`--agent=cursor-cli`), including per-phase selection with `--agent-config`, exact chat resume, usage reporting, skills and MCP tools installed by `specular setup`.
 - The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports Cursor CLI.
+- Added Google Antigravity CLI as a supported agent (`--agent=agy`), with model and effort selection, exact conversation resume, usage reporting, and skills and MCP tools installed by `specular setup`.
 
 ### Changed
 
 - When Claude Code, OpenCode, Pi, Antigravity or Cursor CLI fails for a reason Specular does not classify, such as not being logged in or an unknown model, the terminal and `pipeline.log` now show the CLI's own message next to the phase failure, and name the file that keeps the full message when it has more lines or is shortened.
 - A repair round now confirms again only the findings the repair can have changed and keeps every other verdict; `--reconfirm-all` restores confirming every current violation.
 - Policy recovery now escalates from continuing the same session to compacting it and then to fresh conversations, stops early when fresh conversations make no progress, and defaults to 40 retries.
+- After a policy interruption, Specular waits up to one hour for the TLC tasks the interrupted turn started before it retries or ends the turn.
 - Trace validation counts coverage only from real executions, targets 90% of the modeled actions, and records a per-action audit in `harness/trace-coverage.md`.
+- Usage checks now run per agent: Cursor CLI gets a usage check alongside Claude Code, and `specular batch` checks Claude usage only before tasks that run Claude Code. Thresholds apply by window length, with new names `--threshold-short`/`--threshold-long` and `QUOTA_SHORT`/`QUOTA_LONG`; the old names keep working.
+- Plan usage-limit errors from Codex, Cursor CLI, OpenCode, Pi and Copilot CLI are treated as rate limits, so the run waits and retries instead of failing the phase.
+- The run header lists the agent, model and effort each phase uses.
+- Refreshed the case-study snapshot with new guava-retrying, LiteBox, cass-operator and TLAPS-Bench records and further Asterinas, etcd, NVFlare and OpenRaft results.
 
 ### Fixed
 
 - Trace validation reports a trace spec that has no initial state as a failure.
 - When Claude Code cannot reach the API, for example after a DNS failure (`ENOTFOUND`) or a dropped connection, Specular now resumes the session like other transient failures instead of failing the phase.
+- Bug confirmation accepts reproduction tests written under the finding's own directory and no longer fails when parallel findings rewrite a shared work file.
+- A policy retry no longer stops the TLC tasks of the conversation it continues, and those tasks are stopped when the retry never starts.
+- A quoted Markdown table in a finding's evidence is no longer read as a row of the `confirmed-bugs.md` disposition table, which could fail a repair round.
+- On macOS, interrupt cleanup now stops every agent when some agents have already exited.
+
+See the [v1.6.0 release notes](docs/releases/v1.6.0.md) for upgrade steps.
 
 ## [1.5.0] - 2026-11-19
 
