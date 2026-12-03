@@ -223,7 +223,8 @@ if [[ -n "$MAX_TURNS" && "$MAX_TURNS" != "0" ]]; then
 fi
 
 # ── Optional outer srt sandbox ──
-# Opt-in via SPECULAR_SANDBOX=on; off/unset leaves the copilot argv unchanged.
+# Opt-in via SPECULAR_SANDBOX=on, read in any letter case as utils/sandbox.py
+# reads it; off/unset leaves the copilot argv unchanged.
 # Copilot exits when it cannot register its session, so the launch may write
 # this one session's directory and lock in $COPILOT_HOME/session-state, chosen
 # up front with --session-id for a new session. Other sessions, which a later
@@ -234,7 +235,7 @@ fi
 # exist on Linux.
 SANDBOX_PREFIX=()
 NEW_SESSION_DIR=""  # removed on exit if Copilot never wrote to it
-if [[ "${SPECULAR_SANDBOX:-}" == "on" ]]; then
+if [[ "${SPECULAR_SANDBOX:-}" =~ ^[Oo][Nn]$ ]]; then
   if ! grep -q -- '--session-id' <<< "$COPILOT_HELP"; then
     echo "copilot-cli adapter: SPECULAR_SANDBOX=on requires Copilot CLI --session-id (1.0.51+); upgrade Copilot CLI" >&2
     exit 1

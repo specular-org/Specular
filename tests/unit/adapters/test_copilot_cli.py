@@ -1255,6 +1255,19 @@ class CopilotAdapter(AdapterCase):
                 self.assertNotIn("--session-id", result["argv"])
                 self.assertFalse((result["base"] / ".copilot").exists())
 
+    def test_sandbox_on_is_read_in_any_letter_case(self) -> None:
+        # utils/sandbox.py reads the value in any letter case when it decides whether
+        # to warn that an agent runs without the sandbox, so the adapter must agree.
+        for value in ("ON", "On"):
+            with self.subTest(sandbox=value):
+                base = self.sandbox()
+                result, args, _ = self.run_sandboxed(
+                    base, self.base_flags(base), "copilot ran\n", {"SPECULAR_SANDBOX": value}
+                )
+                self.assertEqual(result["returncode"], 0, result["stderr"])
+                self.assertEqual(args[:1], ["/x/backend.mjs"])
+                self.assertIn("--session-id", result["argv"])
+
     def test_help(self) -> None:
         r = self.invoke(["--help"])
         self.assertEqual(r["returncode"], 0)
