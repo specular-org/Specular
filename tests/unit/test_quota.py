@@ -5,12 +5,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import subprocess
 import tempfile
 import time
 import unittest
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from specular import phaselib, quota
@@ -317,3 +319,180 @@ class TestCursorQuota(unittest.TestCase):
             self.assertIn("SPECULAR_CURSOR_QUOTA", quota.no_check_reason("cursor-cli"))
             os.environ["SPECULAR_CURSOR_QUOTA"] = "1"
             self.assertIs(quota.check_for_agent("cursor-cli"), quota.cursor_quota)
+
+
+def agy_bucket(remaining: object = 0.25, **overrides: object) -> dict[str, object]:
+    bucket: dict[str, object] = {
+        "id": "bucket-weekly",
+        "name": "Weekly Limit Remaining",
+        "window": "weekly",
+        "remaining_fraction": remaining,
+        "reset_time": "2099-01-01T00:00:00Z",
+    }
+    return {**bucket, **overrides}
+
+
+def agy_group(models: str, *buckets: dict[str, object]) -> dict[str, object]:
+    return {"name": "Group", "description": f"Models within this group: {models}", "buckets": list(buckets)}
+
+
+def agy_body(*groups: dict[str, object]) -> bytes:
+    """The shape of `agy -p /usage --output-format json`, with placeholder names."""
+    if not groups:
+        groups = (agy_group("Model One", agy_bucket()),)
+    data = {"description": "Within each group, models share a weekly limit.", "groups": list(groups)}
+    payload = {"conversation_id": "", "status": "SUCCESS", "num_turns": 0, "command": {"name": "usage", "data": data}}
+    return json.dumps(payload).encode()
+
+
+@contextlib.contextmanager
+def no_agy_model() -> Iterator[None]:
+    with mock.patch.dict(os.environ):
+        os.environ.pop("AGY_MODEL", None)
+        yield
+
+
+class TestAgyQuota(unittest.TestCase):
+    def windows(self, body: bytes, model: str | None = None) -> tuple[quota.QuotaWindow, ...] | None:
+        with no_agy_model():
+            return quota.agy_windows(body, model)
+
+    def test_a_bucket_is_a_window_of_the_used_share(self) -> None:
+        windows = self.windows(agy_body())
+        self.assertEqual(windows, (quota.QuotaWindow("agy-bucket-weekly", 75.0, 7 * 24 * 60, "2099-01-01T00:00:00Z"),))
+
+    def test_a_used_up_bucket_is_fully_used(self) -> None:
+        # agy keeps remaining_fraction as a pointer, so a used-up bucket reports 0.
+        windows = self.windows(agy_body(agy_group("Model One", agy_bucket(0))))
+        assert windows is not None
+        self.assertEqual(windows[0].used_percent, 100.0)
+
+    def test_another_window_counts_as_long(self) -> None:
+        windows = self.windows(agy_body(agy_group("Model One", agy_bucket(window="monthly"))))
+        assert windows is not None
+        self.assertIsNone(windows[0].window_minutes)
+        self.assertEqual(quota.over_windows(quota.QuotaStatus(windows=windows), "50", "90"), [])
+
+    def test_the_model_picks_the_group(self) -> None:
+        body = agy_body(
+            agy_group("Model One", agy_bucket(0.9, id="one")),
+            agy_group("Model Two 4.5, Other Model", agy_bucket(0.1, id="two")),
+        )
+        cases = {
+            "model-one-high": ["agy-one"],
+            "model-two-4-5": ["agy-two"],
+            "other-model-low": ["agy-two"],
+            "model-one-x": ["agy-one"],
+            "model-onex": [],  # a slug that only shares a prefix
+            "unknown-model": [],
+            None: [],  # agy's default model: no group is known to apply
+        }
+        for model, names in cases.items():
+            with self.subTest(model=model):
+                windows = self.windows(body, model)
+                assert windows is not None
+                self.assertEqual([window.name for window in windows], names)
+        with mock.patch.dict(os.environ, {"AGY_MODEL": "other-model"}):
+            self.assertEqual([window.name for window in quota.agy_windows(body, None) or ()], ["agy-two"])
+
+    def test_a_single_group_applies_to_every_model(self) -> None:
+        for model in (None, "model-one-high", "unknown-model"):
+            with self.subTest(model=model):
+                self.assertEqual(len(self.windows(agy_body(), model) or ()), 1)
+
+    def test_bad_payloads_are_parse_failures(self) -> None:
+        good = json.loads(agy_body())
+        not_usage = {**good, "command": {**good["command"], "name": "credits"}}
+        bodies = [
+            b"not json",
+            json.dumps(not_usage).encode(),
+            json.dumps({**good, "command": {"name": "usage", "data": {"groups": None}}}).encode(),
+            agy_body({"description": "Models within this group: Model One", "buckets": ["bucket"]}),
+            agy_body(agy_group("Model One", {"id": "b", "window": "weekly"})),  # no remaining_fraction
+            agy_body(agy_group("Model One", agy_bucket(None))),
+            agy_body(agy_group("Model One", agy_bucket(True))),
+            agy_body(agy_group("Model One", agy_bucket(1.5))),
+            agy_body(agy_group("Model One", agy_bucket(reset_time=12))),
+        ]
+        for body in bodies:
+            with self.subTest(body=body):
+                self.assertIsNone(self.windows(body, "model-one"))
+
+    def run_check(self, **result: Any) -> quota.QuotaStatus:
+        query = quota.QuotaQuery(usage_script=Path("/nonexistent"), model="model-one")
+        with no_agy_model(), mock.patch("specular.quota.subprocess.run", **result) as run:
+            status = quota.agy_quota(query)
+        self.assertEqual(run.call_args.args[0], quota.AGY_USAGE_COMMAND)
+        self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(run.call_args.kwargs["timeout"], quota.AGY_USAGE_TIMEOUT_SECONDS)
+        return status
+
+    def completed(self, returncode: int, stdout: bytes) -> mock.Mock:
+        return mock.Mock(return_value=subprocess.CompletedProcess([], returncode, stdout, b""))
+
+    def test_the_check_reads_the_usage_command(self) -> None:
+        status = self.run_check(new=self.completed(0, agy_body()))
+        self.assertEqual((status.error, [window.name for window in status.windows]), ("", ["agy-bucket-weekly"]))
+        self.assertEqual(status.raw, agy_body())
+
+    def test_a_failed_usage_command_leaves_the_usage_unknown(self) -> None:
+        two_groups = agy_body(agy_group("Model Two", agy_bucket()), agy_group("Model Three", agy_bucket()))
+        cases: list[tuple[dict[str, Any], str]] = [
+            ({"new": self.completed(0, b"not json")}, "parse"),
+            ({"new": self.completed(0, two_groups)}, "unavailable"),  # no group lists the model
+            ({"new": self.completed(2, b"")}, "unavailable"),  # signed in with an API key
+            ({"new": self.completed(1, b"")}, "fetch"),
+            ({"side_effect": FileNotFoundError}, "unavailable"),  # agy not installed
+            ({"side_effect": subprocess.TimeoutExpired("agy", 1)}, "fetch"),
+            ({"side_effect": PermissionError}, "fetch"),
+        ]
+        for result, error in cases:
+            with self.subTest(error=error, result=result):
+                self.assertEqual(self.run_check(**result).error, error)
+
+    def test_the_check_runs_agy_without_input(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, no_agy_model():
+            bindir = Path(tmp)
+            fake = bindir / "agy"
+            fake.write_text(
+                "#!/usr/bin/env bash\n"
+                'printf "%s\\n" "$@" > "$AGY_ARGS"\n'
+                'cat > "$AGY_STDIN"\n'
+                f"printf '%s' '{agy_body().decode()}'\n"
+            )
+            fake.chmod(0o755)
+            env = {
+                "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
+                "AGY_ARGS": str(bindir / "args"),
+                "AGY_STDIN": str(bindir / "stdin"),
+            }
+            with mock.patch.dict(os.environ, env):
+                status = quota.agy_quota(quota.QuotaQuery(usage_script=Path("/nonexistent")))
+            self.assertEqual(status.error, "")
+            self.assertEqual((bindir / "args").read_text().split("\n")[:-1], list(quota.AGY_USAGE_COMMAND[1:]))
+            self.assertEqual((bindir / "stdin").read_text(), "")
+
+    def test_agy_is_checked_without_opting_in(self) -> None:
+        with mock.patch.dict(os.environ):
+            for var in quota.OPT_IN_CHECKS.values():
+                os.environ.pop(var, None)
+            self.assertIs(quota.check_for_agent("agy"), quota.agy_quota)
+        self.assertNotIn("agy", quota.NO_QUOTA_CHECK)
+        self.assertIn("agy", quota.MODEL_DEPENDENT_CHECKS)
+
+    def test_an_over_quota_agy_waits_for_the_reset(self) -> None:
+        resets_at = datetime.fromtimestamp(time.time() + 3600, timezone.utc).isoformat()
+        over = agy_body(agy_group("Model One", agy_bucket(0.01, reset_time=resets_at)))
+        for reactive in (False, True):  # before a phase, and after a rate limit
+            with self.subTest(reactive=reactive):
+                sleeps: list[float] = []
+                logs: list[str] = []
+                with (
+                    no_agy_model(),
+                    mock.patch("specular.quota.subprocess.run", self.completed(0, over)),
+                    self.assertRaises(SystemExit),  # still over after the allowed waits
+                ):
+                    wait("agy", sleeps, logs, model="model-one", reactive=reactive)
+                self.assertEqual(len(sleeps), 3)
+                self.assertTrue(all(3600 < seconds <= 3600 + 120 for seconds in sleeps), sleeps)
+                self.assertIn(f"agy-bucket-weekly=99.0% (limit {LONG}%)", logs[0])

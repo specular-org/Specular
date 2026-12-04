@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports Antigravity CLI.
 - The optional agent sandbox now also supports GitHub Copilot CLI.
+- Antigravity CLI now has a usage check: Specular reads its quota with `agy -p /usage` before each phase and `specular batch` task, and when the quota is over the threshold it waits for the weekly reset, also after a rate limit instead of a fixed hour.
 
 ### Fixed
 
