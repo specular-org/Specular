@@ -210,9 +210,10 @@ def copilot_windows(body: bytes) -> tuple[QuotaWindow, ...] | None:
     *body* has account.getQuota's quotaSnapshots and, under "resets", the
     reset times from the user response. Each limited snapshot, such as
     premium_interactions, becomes a window copilot-<snapshot> of the share
-    used. Unlimited snapshots and ones that allow paid overage, where work goes
-    on past the limit, are left out. A snapshot without its own reset time
-    resets with the plan.
+    used. Unlimited snapshots, ones that allow paid overage, where work goes on
+    past the limit, and ones the plan does not include (no entitlement, which
+    reads as 0% remaining but is not used up) are left out. A snapshot without
+    its own reset time resets with the plan.
     """
     try:
         payload = json.loads(body)
@@ -229,6 +230,9 @@ def copilot_windows(body: bytes) -> tuple[QuotaWindow, ...] | None:
                 snapshot.get("isUnlimitedEntitlement") is True
                 or snapshot.get("overageAllowedWithExhaustedQuota") is True
             ):
+                continue
+            entitlement = snapshot.get("entitlementRequests")
+            if entitlement == 0 and not isinstance(entitlement, bool):
                 continue
             remaining = snapshot["remainingPercentage"]
             reset_at = resets["quota_reset_at"].get(name) or 0

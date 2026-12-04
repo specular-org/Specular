@@ -439,6 +439,9 @@ class TestCopilotQuota(unittest.TestCase):
             "other": None,
         }
         self.assertEqual(self.windows(snapshots), ())
+        # A plan without premium requests reads as 0% remaining, yet none were used.
+        not_included = copilot_snapshot(0, entitlementRequests=0, hasQuota=False)
+        self.assertEqual(self.windows({"premium_interactions": not_included}), ())
 
     def test_bad_responses_are_parse_failures(self) -> None:
         cases: list[tuple[object, object]] = [
