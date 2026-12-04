@@ -213,26 +213,29 @@ def _agy_reset_time(value: str) -> str:
     return datetime.fromisoformat(text).isoformat()
 
 
-def _agy_group_applies(group: dict[str, object], model: str) -> bool:
-    """Whether *group* lists *model*: its description names display names
-    ("Gemini 4 Hydrogen") and runs name slugs ("gemini-4-hydrogen-high")."""
+def _agy_group_match(group: dict[str, object], model: str) -> int:
+    """How specifically *group* lists *model*: the length of the longest name
+    it lists that *model* is or extends, 0 when none. Its description names
+    display names ("Gemini 4 Hydrogen") and runs name slugs
+    ("gemini-4-hydrogen-high")."""
     description = group.get("description")
     if not isinstance(description, str) or not description.startswith(AGY_GROUP_MODELS_PREFIX):
-        return False
+        return 0
     slug = _agy_slug(model)
+    best = 0
     for name in description[len(AGY_GROUP_MODELS_PREFIX) :].split(","):
         prefix = _agy_slug(name)
         if prefix and (slug == prefix or slug.startswith(prefix + "-")):
-            return True
-    return False
+            best = max(best, len(prefix))
+    return best
 
 
 def agy_windows(body: bytes, model: str | None) -> tuple[QuotaWindow, ...] | None:
     """The windows of the quota group *model* draws from, or None on bad input.
 
     Models in a group share its buckets. With one group, it applies whatever
-    the model; with several, the group that lists the model, and () when the
-    model is unknown or no group lists it.
+    the model; with several, the group that lists the model most specifically,
+    and () when the model is unknown or no group lists it.
     """
     try:
         payload = json.loads(body)
@@ -243,7 +246,11 @@ def agy_windows(body: bytes, model: str | None) -> tuple[QuotaWindow, ...] | Non
             return None
         selected = model or os.environ.get("AGY_MODEL")
         if len(groups) != 1:
-            groups = [group for group in groups if selected and _agy_group_applies(group, selected)]
+            # The most specific name wins: "gemini-3-pro-image" draws from the
+            # group listing "Gemini 3 Pro Image", not one listing "Gemini 3 Pro".
+            matches = [_agy_group_match(group, selected) if selected else 0 for group in groups]
+            best = max(matches, default=0)
+            groups = [group for group, match in zip(groups, matches, strict=True) if best and match == best]
         windows: list[QuotaWindow] = []
         for group in groups:
             for bucket in group["buckets"]:

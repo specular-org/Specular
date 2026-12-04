@@ -416,6 +416,18 @@ class TestAgyQuota(unittest.TestCase):
         with mock.patch.dict(os.environ, {"AGY_MODEL": "other-model"}):
             self.assertEqual([window.name for window in quota.agy_windows(body, None) or ()], ["agy-two"])
 
+    def test_the_most_specific_group_wins(self) -> None:
+        # Only the run's own group counts, so a used-up group whose name is a
+        # prefix of the model's does not hold the run back.
+        body = agy_body(
+            agy_group("Model One, Model Two", agy_bucket(0, id="one")),
+            agy_group("Model One Pro", agy_bucket(0.9, id="pro")),
+        )
+        cases = {"model-one-pro": ["agy-pro"], "model-one-pro-high": ["agy-pro"], "model-one-high": ["agy-one"]}
+        for model, names in cases.items():
+            with self.subTest(model=model):
+                self.assertEqual([window.name for window in self.windows(body, model) or ()], names)
+
     def test_a_single_group_applies_to_every_model(self) -> None:
         for model in (None, "model-one-high", "unknown-model"):
             with self.subTest(model=model):
