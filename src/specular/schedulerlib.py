@@ -105,8 +105,9 @@ Options:
                       such as Claude's 5-hour window (default: 80);
                       alias: --threshold-short
   --threshold-7day N  Usage % to pause at for longer windows, such as
-                      Claude's 7-day window or Cursor's billing cycle
-                      (default: 95); alias: --threshold-long
+                      Claude's 7-day window, Antigravity's weekly quota or
+                      Cursor's billing cycle (default: 95); alias:
+                      --threshold-long
                       (Cursor's usage is checked only with
                       SPECULAR_CURSOR_QUOTA=1, Copilot's only with
                       SPECULAR_COPILOT_QUOTA=1)

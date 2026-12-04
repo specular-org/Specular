@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -362,23 +363,132 @@ def copilot_quota(query: QuotaQuery) -> QuotaStatus:
     return QuotaStatus(windows=windows, raw=raw)
 
 
+# Antigravity CLI's quota, read with print mode's read-only /usage command
+# (agy 1.1.11+), which starts no agent turn, spends no quota and leaves no
+# conversation behind. It takes several seconds, mostly agy's own sign-in.
+AGY_USAGE_COMMAND = ("agy", "-p", "/usage", "--output-format", "json")
+AGY_USAGE_TIMEOUT_SECONDS = 60.0
+AGY_GROUP_MODELS_PREFIX = "Models within this group:"
+_AGY_WINDOW_MINUTES = {"weekly": 7 * 24 * 60}  # other window names count as long windows
+
+
+def _agy_slug(name: str) -> str:
+    return "-".join("".join(c if c.isalnum() else " " for c in name.lower()).split())
+
+
+def _agy_reset_time(value: str) -> str:
+    """*value* as ISO 8601 that Python 3.10 can parse: it takes only 3 or 6
+    fractional digits, so other counts are padded or cut to 6. Raises
+    ValueError when *value* is not a timestamp."""
+    if not value:
+        return ""
+    text = value.replace("Z", "+00:00")
+    text = re.sub(r"\.(\d+)", lambda match: "." + (match.group(1) + "000000")[:6], text, count=1)
+    return datetime.fromisoformat(text).isoformat()
+
+
+def _agy_group_match(group: dict[str, object], model: str) -> int:
+    """How specifically *group* lists *model*: the length of the longest name
+    it lists that *model* is or extends, 0 when none. Its description names
+    display names ("Gemini 4 Hydrogen") and runs name slugs
+    ("gemini-4-hydrogen-high")."""
+    description = group.get("description")
+    if not isinstance(description, str) or not description.startswith(AGY_GROUP_MODELS_PREFIX):
+        return 0
+    slug = _agy_slug(model)
+    best = 0
+    for name in description[len(AGY_GROUP_MODELS_PREFIX) :].split(","):
+        prefix = _agy_slug(name)
+        if prefix and (slug == prefix or slug.startswith(prefix + "-")):
+            best = max(best, len(prefix))
+    return best
+
+
+def agy_windows(body: bytes, model: str | None) -> tuple[QuotaWindow, ...] | None:
+    """The windows of the quota group *model* draws from, or None on bad input.
+
+    Models in a group share its buckets. With one group, it applies whatever
+    the model; with several, the group that lists the model most specifically,
+    and () when the model is unknown or no group lists it.
+    """
+    try:
+        payload = json.loads(body)
+        if payload["command"]["name"] != "usage":
+            return None
+        groups = payload["command"]["data"]["groups"]
+        if not isinstance(groups, list) or not all(isinstance(group, dict) for group in groups):
+            return None
+        selected = model or os.environ.get("AGY_MODEL")
+        if len(groups) != 1:
+            # The most specific name wins: "gemini-3-pro-image" draws from the
+            # group listing "Gemini 3 Pro Image", not one listing "Gemini 3 Pro".
+            matches = [_agy_group_match(group, selected) if selected else 0 for group in groups]
+            best = max(matches, default=0)
+            groups = [group for group, match in zip(groups, matches, strict=True) if best and match == best]
+        windows: list[QuotaWindow] = []
+        for group in groups:
+            for bucket in group["buckets"]:
+                # A pointer in agy, so a missing value is unknown, not zero.
+                remaining = bucket["remaining_fraction"]
+                window = bucket.get("window") or ""
+                name = bucket.get("id") or window
+                resets_at = bucket.get("reset_time") or ""
+                if (
+                    isinstance(remaining, bool)
+                    or not isinstance(remaining, (int, float))
+                    or not 0 <= remaining <= 1
+                    or not all(isinstance(value, str) for value in (window, name, resets_at))
+                ):
+                    return None
+                used = round((1 - remaining) * 100, 1)
+                windows.append(
+                    QuotaWindow(f"agy-{name}", used, _AGY_WINDOW_MINUTES.get(window), _agy_reset_time(resets_at))
+                )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return tuple(windows)
+
+
+def agy_quota(query: QuotaQuery) -> QuotaStatus:
+    """Antigravity quota of the account agy is signed into."""
+    try:
+        result = subprocess.run(
+            AGY_USAGE_COMMAND, stdin=subprocess.DEVNULL, capture_output=True, timeout=AGY_USAGE_TIMEOUT_SECONDS
+        )
+    except FileNotFoundError:
+        return QuotaStatus(error="unavailable")
+    except (OSError, subprocess.TimeoutExpired):
+        return QuotaStatus(error="fetch")
+    if result.returncode == 2:
+        # agy exits 2 when its sign-in has no account quota, as with GEMINI_API_KEY.
+        return QuotaStatus(error="unavailable", raw=result.stdout)
+    if result.returncode != 0:
+        return QuotaStatus(error="fetch", raw=result.stdout)
+    windows = agy_windows(result.stdout, query.model)
+    if windows is None:
+        return QuotaStatus(error="parse", raw=result.stdout)
+    if not windows:
+        return QuotaStatus(error="unavailable", raw=result.stdout)  # no quota known for this model
+    return QuotaStatus(windows=windows, raw=result.stdout)
+
+
 # Agents whose usage can be read before work starts and after a rate limit.
 QUOTA_CHECKS: dict[str, QuotaCheck] = {
     "claude-code": claude_quota,
     "cursor-cli": cursor_quota,
+    "agy": agy_quota,
     "copilot-cli": copilot_quota,
 }
 
 # Checks whose answer depends on the model about to run. The others are asked
 # once however many models a task runs.
-MODEL_DEPENDENT_CHECKS = {"cursor-cli"}
+MODEL_DEPENDENT_CHECKS = {"cursor-cli", "agy"}
 
 # The other agents, with what their providers offer for a future check. They
 # start without a check and rely on their adapters reporting a rate limit
 # (exit 75); after one, the pipeline sleeps RATE_LIMIT_FALLBACK_SECONDS.
 NO_QUOTA_CHECK = {
     "codex": "codex app-server reports ChatGPT-plan limits (account/rateLimits/read), not wired up yet",
-    "agy": "agy -p /usage reports remaining quota, not wired up yet",
     "opencode": "usage depends on the provider OpenCode is configured with",
     "pi": "pi has no usage query",
 }
