@@ -359,7 +359,28 @@ class TestAgyQuota(unittest.TestCase):
 
     def test_a_bucket_is_a_window_of_the_used_share(self) -> None:
         windows = self.windows(agy_body())
-        self.assertEqual(windows, (quota.QuotaWindow("agy-bucket-weekly", 75.0, 7 * 24 * 60, "2099-01-01T00:00:00Z"),))
+        self.assertEqual(
+            windows, (quota.QuotaWindow("agy-bucket-weekly", 75.0, 7 * 24 * 60, "2099-01-01T00:00:00+00:00"),)
+        )
+
+    def test_a_reset_time_with_any_fraction_is_waited_for(self) -> None:
+        # Python 3.10 parses only 3 or 6 fractional digits; a reset it could
+        # not parse was waited for as 60s and the run stopped after the waits.
+        resets = datetime.fromtimestamp(time.time() + 3600, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        for fraction, normalized in ((".123456789", ".123456"), (".5", ".500000"), ("", "")):
+            with self.subTest(fraction=fraction):
+                body = agy_body(agy_group("Model One", agy_bucket(0.01, reset_time=f"{resets}{fraction}Z")))
+                windows = self.windows(body)
+                assert windows is not None
+                self.assertEqual(windows[0].resets_at, f"{resets}{normalized}+00:00")
+                sleeps: list[float] = []
+                with (
+                    no_agy_model(),
+                    mock.patch("specular.quota.subprocess.run", self.completed(0, body)),
+                    self.assertRaises(SystemExit),
+                ):
+                    wait("agy", sleeps, [], model="model-one")
+                self.assertTrue(all(3500 < seconds <= 3600 + 120 for seconds in sleeps), sleeps)
 
     def test_a_used_up_bucket_is_fully_used(self) -> None:
         # agy keeps remaining_fraction as a pointer, so a used-up bucket reports 0.
@@ -413,6 +434,7 @@ class TestAgyQuota(unittest.TestCase):
             agy_body(agy_group("Model One", agy_bucket(True))),
             agy_body(agy_group("Model One", agy_bucket(1.5))),
             agy_body(agy_group("Model One", agy_bucket(reset_time=12))),
+            agy_body(agy_group("Model One", agy_bucket(reset_time="next week"))),
         ]
         for body in bodies:
             with self.subTest(body=body):

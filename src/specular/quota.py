@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 import urllib.request
@@ -201,6 +202,17 @@ def _agy_slug(name: str) -> str:
     return "-".join("".join(c if c.isalnum() else " " for c in name.lower()).split())
 
 
+def _agy_reset_time(value: str) -> str:
+    """*value* as ISO 8601 that Python 3.10 can parse: it takes only 3 or 6
+    fractional digits, so other counts are padded or cut to 6. Raises
+    ValueError when *value* is not a timestamp."""
+    if not value:
+        return ""
+    text = value.replace("Z", "+00:00")
+    text = re.sub(r"\.(\d+)", lambda match: "." + (match.group(1) + "000000")[:6], text, count=1)
+    return datetime.fromisoformat(text).isoformat()
+
+
 def _agy_group_applies(group: dict[str, object], model: str) -> bool:
     """Whether *group* lists *model*: its description names display names
     ("Gemini 4 Hydrogen") and runs name slugs ("gemini-4-hydrogen-high")."""
@@ -248,7 +260,9 @@ def agy_windows(body: bytes, model: str | None) -> tuple[QuotaWindow, ...] | Non
                 ):
                     return None
                 used = round((1 - remaining) * 100, 1)
-                windows.append(QuotaWindow(f"agy-{name}", used, _AGY_WINDOW_MINUTES.get(window), resets_at))
+                windows.append(
+                    QuotaWindow(f"agy-{name}", used, _AGY_WINDOW_MINUTES.get(window), _agy_reset_time(resets_at))
+                )
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
     return tuple(windows)
