@@ -201,6 +201,7 @@ def cursor_quota(query: QuotaQuery) -> QuotaStatus:
 # failure leaves it "unknown".
 COPILOT_QUOTA_COMMAND = ("copilot", "--headless", "--no-auto-update", "--stdio")
 COPILOT_QUOTA_TIMEOUT_SECONDS = 30.0
+COPILOT_QUOTA_STOP_SECONDS = 5.0  # for the CLI to exit before its process group is killed
 _COPILOT_IGNORED_SNAPSHOTS = {"completions"}  # editor code completions, not used by the CLI
 
 
@@ -302,10 +303,15 @@ def _copilot_replies(*methods: str) -> list[dict[str, Any]]:
                 raise ConnectionError("copilot exited without answering")
             buffer += chunk
     finally:
+        # The CLI exits on end of input and then removes its in-use markers
+        # from Copilot's package cache, which a kill would leave behind.
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(COPILOT_QUOTA_STOP_SECONDS)
         with contextlib.suppress(OSError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
-        process.stdin.close()
         process.stdout.close()
     return [replies[i] for i in wanted]
 

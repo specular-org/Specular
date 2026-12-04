@@ -377,6 +377,7 @@ while True:
     body = json.dumps({"jsonrpc": "2.0", "id": request["id"], **reply}).encode()
     sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(body) + body)
     sys.stdout.buffer.flush()
+log.write(json.dumps({"stdin": "closed"}) + "\\n"); log.flush()
 """
 
 
@@ -486,7 +487,8 @@ class TestCopilotQuota(unittest.TestCase):
         )
         self.assertEqual(lines[0]["argv"], list(quota.COPILOT_QUOTA_COMMAND[1:]))
         self.assertEqual(
-            [line["method"] for line in lines[1:]], ["connect", "account.getQuota", "account.getCurrentAuth"]
+            [line["method"] for line in lines[1:] if "method" in line],
+            ["connect", "account.getQuota", "account.getCurrentAuth"],
         )
         self.assertNotIn(b"someone", status.raw)  # the login is not kept
         for _ in range(50):  # SIGKILL is delivered asynchronously
@@ -494,6 +496,12 @@ class TestCopilotQuota(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertFalse(alive(lines[0]["child"]))  # the whole process group is stopped
+
+    def test_the_cli_may_exit_before_its_process_group_is_killed(self) -> None:
+        # A killed CLI leaves its in-use markers in Copilot's package cache.
+        with fake_copilot(copilot_replies(premium_interactions=copilot_snapshot())) as log:
+            self.assertEqual(quota.copilot_quota(self.query).error, "")
+            self.assertEqual(json.loads(log.read_text().splitlines()[-1]), {"stdin": "closed"})
 
     def test_a_failed_query_leaves_the_usage_unknown(self) -> None:
         signed_in = copilot_replies(premium_interactions=copilot_snapshot())
@@ -517,6 +525,7 @@ class TestCopilotQuota(unittest.TestCase):
         with (
             fake_copilot({"account.getCurrentAuth": "hang"}) as log,
             mock.patch.object(quota, "COPILOT_QUOTA_TIMEOUT_SECONDS", 1.0),
+            mock.patch.object(quota, "COPILOT_QUOTA_STOP_SECONDS", 0.5),
         ):
             self.assertEqual(quota.copilot_quota(self.query).error, "fetch")
             child = json.loads(log.read_text().splitlines()[0])["child"]
