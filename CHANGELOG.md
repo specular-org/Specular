@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports Antigravity CLI.
 - The optional agent sandbox now also supports GitHub Copilot CLI.
+- GitHub Copilot CLI has an opt-in usage check (`SPECULAR_COPILOT_QUOTA=1`): Specular asks the CLI for the account's Copilot quota before each phase and `specular batch` task and after a rate limit.
 
 ### Fixed
 

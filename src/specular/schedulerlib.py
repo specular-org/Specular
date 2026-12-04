@@ -108,7 +108,8 @@ Options:
                       Claude's 7-day window or Cursor's billing cycle
                       (default: 95); alias: --threshold-long
                       (Cursor's usage is checked only with
-                      SPECULAR_CURSOR_QUOTA=1)
+                      SPECULAR_CURSOR_QUOTA=1, Copilot's only with
+                      SPECULAR_COPILOT_QUOTA=1)
   --windows N         Max resets to wait through (default: 3)
   --queue FILE     Task queue file (default: scripts/exp/tasks.queue)
   --max-turns N    Max agent turns per task (default: 0 = unlimited)

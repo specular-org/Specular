@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import select
+import signal
 import subprocess
 import time
 import urllib.request
@@ -11,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 RATE_LIMIT_RC = 75
 RATE_LIMIT_RETRIES = 2
@@ -188,8 +192,172 @@ def cursor_quota(query: QuotaQuery) -> QuotaStatus:
     return QuotaStatus(windows=windows, raw=raw)
 
 
+# Copilot's account quota, read from the CLI itself. `copilot --headless --stdio`
+# serves the JSON-RPC protocol of GitHub's Copilot SDK. For the login the CLI
+# runs with, account.getQuota returns the quota snapshots (cached by the CLI for
+# a few minutes) and account.getCurrentAuth GitHub's Copilot user response,
+# which has the reset times; neither makes a model call. The protocol is
+# experimental and the response undocumented, so the check is opt-in and any
+# failure leaves it "unknown".
+COPILOT_QUOTA_COMMAND = ("copilot", "--headless", "--no-auto-update", "--stdio")
+COPILOT_QUOTA_TIMEOUT_SECONDS = 30.0
+_COPILOT_IGNORED_SNAPSHOTS = {"completions"}  # editor code completions, not used by the CLI
+
+
+def copilot_windows(body: bytes) -> tuple[QuotaWindow, ...] | None:
+    """Windows of the Copilot check's output, or None on bad input.
+
+    *body* has account.getQuota's quotaSnapshots and, under "resets", the
+    reset times from the user response. Each limited snapshot, such as
+    premium_interactions, becomes a window copilot-<snapshot> of the share
+    used. Unlimited snapshots and ones that allow paid overage, where work goes
+    on past the limit, are left out. A snapshot without its own reset time
+    resets with the plan.
+    """
+    try:
+        payload = json.loads(body)
+        snapshots = payload["quotaSnapshots"]
+        resets = payload["resets"]
+        plan_reset = resets["quota_reset_date_utc"] or ""
+        if plan_reset:
+            plan_reset = datetime.fromisoformat(plan_reset.replace("Z", "+00:00")).isoformat()
+        windows: list[QuotaWindow] = []
+        for name, snapshot in snapshots.items():
+            if snapshot is None or name in _COPILOT_IGNORED_SNAPSHOTS:
+                continue
+            if (
+                snapshot.get("isUnlimitedEntitlement") is True
+                or snapshot.get("overageAllowedWithExhaustedQuota") is True
+            ):
+                continue
+            remaining = snapshot["remainingPercentage"]
+            reset_at = resets["quota_reset_at"].get(name) or 0
+            for number in (remaining, reset_at):
+                if isinstance(number, bool) or not isinstance(number, (int, float)):
+                    return None
+            if not 0 <= remaining <= 100:
+                return None
+            resets_at = datetime.fromtimestamp(reset_at, timezone.utc).isoformat() if reset_at > 0 else plan_reset
+            windows.append(QuotaWindow(f"copilot-{name}", round(100 - remaining, 1), None, resets_at))
+        return tuple(windows)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
+        return None
+
+
+def _rpc_request(request_id: int, method: str) -> bytes:
+    body = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": {}}).encode()
+    return b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+
+
+def _rpc_message(buffer: bytes) -> tuple[dict[str, Any] | None, bytes]:
+    """The first complete Content-Length framed message in *buffer*, and the rest."""
+    header, separator, rest = buffer.partition(b"\r\n\r\n")
+    if not separator:
+        return None, buffer
+    lengths = [line.split(b":", 1)[1] for line in header.split(b"\r\n") if line.lower().startswith(b"content-length:")]
+    length = int(lengths[0])  # ValueError or IndexError on a bad header
+    if len(rest) < length:
+        return None, buffer
+    message = json.loads(rest[:length])
+    if not isinstance(message, dict):
+        raise ValueError("not a JSON-RPC message")
+    return message, rest[length:]
+
+
+def _copilot_replies(*methods: str) -> list[dict[str, Any]]:
+    """The CLI's replies to *methods*, sent after the connect handshake.
+
+    Raises OSError when the CLI cannot be run or does not answer in time, and
+    ValueError or IndexError on a malformed reply.
+    """
+    process = subprocess.Popen(
+        COPILOT_QUOTA_COMMAND,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,  # `copilot` is a loader that starts the runtime; stop both
+    )
+    assert process.stdin is not None and process.stdout is not None
+    replies: dict[object, dict[str, Any]] = {}
+    wanted = range(2, len(methods) + 2)
+    try:
+        process.stdin.write(b"".join(_rpc_request(i, m) for i, m in enumerate(("connect", *methods), 1)))
+        process.stdin.flush()
+        deadline = time.monotonic() + COPILOT_QUOTA_TIMEOUT_SECONDS
+        buffer = b""
+        while not all(i in replies for i in wanted):
+            message, buffer = _rpc_message(buffer)
+            if message is not None:
+                replies[message.get("id")] = message
+                continue
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([process.stdout], [], [], left)[0]:
+                raise TimeoutError("copilot did not answer")
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                raise ConnectionError("copilot exited without answering")
+            buffer += chunk
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        process.stdin.close()
+        process.stdout.close()
+    return [replies[i] for i in wanted]
+
+
+def _copilot_other_provider() -> bool:
+    """Whether Copilot runs a model of another provider, which GitHub's quota does not cover."""
+    offline = os.environ.get("COPILOT_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on", "y"}
+    return offline or bool(os.environ.get("COPILOT_PROVIDER_BASE_URL"))
+
+
+def copilot_quota(query: QuotaQuery) -> QuotaStatus:
+    """Copilot quota for the account the Copilot CLI is logged into."""
+    if _copilot_other_provider():
+        return QuotaStatus(error="unavailable")
+    try:
+        quota_reply, auth_reply = _copilot_replies("account.getQuota", "account.getCurrentAuth")
+    except FileNotFoundError:
+        return QuotaStatus(error="unavailable")  # Copilot CLI not installed
+    except (OSError, ValueError, IndexError):
+        return QuotaStatus(error="fetch")
+    auth = auth_reply.get("result")
+    if isinstance(auth, dict) and auth.get("authInfo") is None:
+        return QuotaStatus(error="unavailable")  # not logged in
+    if not isinstance(auth, dict) or "result" not in quota_reply:
+        return QuotaStatus(error="fetch")  # an error reply
+    try:
+        user = auth["authInfo"]["copilotUser"]
+        if user is None:
+            return QuotaStatus(error="unavailable")  # a login without Copilot
+        # The quota and reset fields only, not the login.
+        payload = {
+            "quotaSnapshots": quota_reply["result"]["quotaSnapshots"],
+            "resets": {
+                "quota_reset_date_utc": user.get("quota_reset_date_utc"),
+                "quota_reset_at": {
+                    name: snapshot.get("quota_reset_at")
+                    for name, snapshot in (user.get("quota_snapshots") or {}).items()
+                    if isinstance(snapshot, dict)
+                },
+            },
+        }
+    except (KeyError, TypeError, AttributeError):
+        return QuotaStatus(error="parse")
+    raw = json.dumps(payload).encode()
+    windows = copilot_windows(raw)
+    if windows is None:
+        return QuotaStatus(error="parse", raw=raw)
+    return QuotaStatus(windows=windows, raw=raw)
+
+
 # Agents whose usage can be read before work starts and after a rate limit.
-QUOTA_CHECKS: dict[str, QuotaCheck] = {"claude-code": claude_quota, "cursor-cli": cursor_quota}
+QUOTA_CHECKS: dict[str, QuotaCheck] = {
+    "claude-code": claude_quota,
+    "cursor-cli": cursor_quota,
+    "copilot-cli": copilot_quota,
+}
 
 # Checks whose answer depends on the model about to run. The others are asked
 # once however many models a task runs.
@@ -201,15 +369,14 @@ MODEL_DEPENDENT_CHECKS = {"cursor-cli"}
 NO_QUOTA_CHECK = {
     "codex": "codex app-server reports ChatGPT-plan limits (account/rateLimits/read), not wired up yet",
     "agy": "agy -p /usage reports remaining quota, not wired up yet",
-    "copilot-cli": "Copilot has no documented query for remaining quota",
     "opencode": "usage depends on the provider OpenCode is configured with",
     "pi": "pi has no usage query",
 }
 
 
 # Checks that run only when their environment variable is set. Cursor's reads
-# an undocumented endpoint.
-OPT_IN_CHECKS = {"cursor-cli": "SPECULAR_CURSOR_QUOTA"}
+# an undocumented endpoint, Copilot's an experimental protocol.
+OPT_IN_CHECKS = {"cursor-cli": "SPECULAR_CURSOR_QUOTA", "copilot-cli": "SPECULAR_COPILOT_QUOTA"}
 
 
 def check_for_agent(agent: str) -> QuotaCheck | None:

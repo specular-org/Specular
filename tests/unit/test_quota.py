@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -317,3 +318,231 @@ class TestCursorQuota(unittest.TestCase):
             self.assertIn("SPECULAR_CURSOR_QUOTA", quota.no_check_reason("cursor-cli"))
             os.environ["SPECULAR_CURSOR_QUOTA"] = "1"
             self.assertIs(quota.check_for_agent("cursor-cli"), quota.cursor_quota)
+
+
+def copilot_snapshot(remaining: float = 75.0, **overrides: object) -> dict[str, object]:
+    """An account.getQuota snapshot, with placeholder values."""
+    snapshot: dict[str, object] = {
+        "isUnlimitedEntitlement": False,
+        "entitlementRequests": 300,
+        "remainingPercentage": remaining,
+        "overageAllowedWithExhaustedQuota": False,
+        "resetDate": "2000-01-01T00:00:00.000Z",  # when the snapshot was taken, not a reset
+    }
+    return {**snapshot, **overrides}
+
+
+UNLIMITED = copilot_snapshot(100.0, isUnlimitedEntitlement=True, entitlementRequests=0)
+
+
+def copilot_user(**reset_at: int) -> dict[str, object]:
+    """The parts of the Copilot user response the check reads, and the login it must not keep."""
+    return {
+        "login": "someone",
+        "quota_reset_date_utc": "2099-01-01T00:00:00.000Z",
+        "quota_snapshots": {name: {"quota_reset_at": value} for name, value in reset_at.items()},
+    }
+
+
+def copilot_replies(user: object = None, **snapshots: object) -> dict[str, object]:
+    """The CLI's replies for a login; *user* defaults to copilot_user()."""
+    return {
+        "connect": {"result": {"ok": True}},
+        "account.getQuota": {"result": {"quotaSnapshots": {"chat": UNLIMITED, "completions": UNLIMITED, **snapshots}}},
+        "account.getCurrentAuth": {"result": {"authInfo": {"copilotUser": copilot_user() if user is None else user}}},
+    }
+
+
+# A copilot CLI that answers the framed JSON-RPC requests from FAKE_COPILOT_REPLIES
+# (method -> reply), records them in FAKE_COPILOT_LOG and starts a child that
+# outlives it unless its process group is stopped, as the npm loader's runtime does.
+FAKE_COPILOT = """\
+import json, os, subprocess, sys, time
+log = open(os.environ["FAKE_COPILOT_LOG"], "a")
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+log.write(json.dumps({"argv": sys.argv[1:], "child": child.pid}) + "\\n"); log.flush()
+replies = json.loads(os.environ["FAKE_COPILOT_REPLIES"])
+stdin = sys.stdin.buffer
+while True:
+    header = stdin.readline()
+    if not header:
+        break
+    length = int(header.split(b":")[1])
+    stdin.readline()
+    request = json.loads(stdin.read(length))
+    log.write(json.dumps({"method": request["method"]}) + "\\n"); log.flush()
+    reply = replies.get(request["method"], {"result": {}})
+    if reply == "hang":
+        time.sleep(60)
+    body = json.dumps({"jsonrpc": "2.0", "id": request["id"], **reply}).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+"""
+
+
+@contextlib.contextmanager
+def fake_copilot(replies: dict[str, object]) -> Iterator[Path]:
+    """Put the fake copilot first on PATH; yields its log."""
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ):
+        script = Path(tmp) / "copilot"
+        script.write_text(f"#!{sys.executable}\n{FAKE_COPILOT}")
+        script.chmod(0o755)
+        log = Path(tmp) / "log"
+        log.touch()
+        os.environ["PATH"] = f"{tmp}{os.pathsep}{os.environ.get('PATH', '')}"
+        os.environ["FAKE_COPILOT_LOG"] = str(log)
+        os.environ["FAKE_COPILOT_REPLIES"] = json.dumps(replies)
+        for var in ("COPILOT_OFFLINE", "COPILOT_PROVIDER_BASE_URL"):
+            os.environ.pop(var, None)
+        yield log
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+class TestCopilotQuota(unittest.TestCase):
+    query = quota.QuotaQuery(usage_script=Path("/nonexistent"))
+
+    def windows(self, snapshots: object, resets: object = None) -> tuple[quota.QuotaWindow, ...] | None:
+        if resets is None:
+            resets = {"quota_reset_date_utc": "2099-01-01T00:00:00.000Z", "quota_reset_at": {}}
+        return quota.copilot_windows(json.dumps({"quotaSnapshots": snapshots, "resets": resets}).encode())
+
+    def test_a_limited_snapshot_is_a_window_of_the_used_share(self) -> None:
+        self.assertEqual(
+            self.windows({"premium_interactions": copilot_snapshot(98.3)}),
+            (quota.QuotaWindow("copilot-premium_interactions", 1.7, None, "2099-01-01T00:00:00+00:00"),),
+        )
+        used_up = self.windows({"premium_interactions": copilot_snapshot(0, hasQuota=False)})
+        self.assertEqual([window.used_percent for window in used_up or ()], [100.0])
+
+    def test_a_snapshot_with_its_own_reset_time_resets_then(self) -> None:
+        reset_at = 4_000_000_000
+        resets = {"quota_reset_date_utc": "2099-01-01T00:00:00.000Z", "quota_reset_at": {"weekly": reset_at}}
+        self.assertEqual(
+            [window.resets_at for window in self.windows({"weekly": copilot_snapshot()}, resets) or ()],
+            [datetime.fromtimestamp(reset_at, timezone.utc).isoformat()],
+        )
+        no_plan_reset: dict[str, object] = {"quota_reset_date_utc": None, "quota_reset_at": {}}
+        self.assertEqual([w.resets_at for w in self.windows({"x": copilot_snapshot()}, no_plan_reset) or ()], [""])
+
+    def test_snapshots_that_do_not_stop_the_cli_are_left_out(self) -> None:
+        snapshots = {
+            "chat": UNLIMITED,
+            "completions": copilot_snapshot(0),  # editor code completions
+            "premium_interactions": copilot_snapshot(0, overageAllowedWithExhaustedQuota=True),  # paid overage
+            "other": None,
+        }
+        self.assertEqual(self.windows(snapshots), ())
+
+    def test_bad_responses_are_parse_failures(self) -> None:
+        cases: list[tuple[object, object]] = [
+            ("not an object", None),
+            (None, None),
+            ({"premium_interactions": "many"}, None),
+            ({"premium_interactions": copilot_snapshot("98")}, None),  # type: ignore[arg-type]
+            ({"premium_interactions": copilot_snapshot(True)}, None),
+            ({"premium_interactions": copilot_snapshot(101)}, None),
+            (
+                {"premium_interactions": copilot_snapshot()},
+                {"quota_reset_date_utc": "next month", "quota_reset_at": {}},
+            ),
+            ({"x": copilot_snapshot()}, {"quota_reset_date_utc": None, "quota_reset_at": {"x": "soon"}}),
+            ({"x": copilot_snapshot()}, {"quota_reset_at": {}}),
+        ]
+        for snapshots, resets in cases:
+            with self.subTest(snapshots=snapshots, resets=resets):
+                self.assertIsNone(self.windows(snapshots, resets))
+        self.assertIsNone(quota.copilot_windows(b"not json"))
+
+    def test_the_check_asks_the_cli_for_its_login(self) -> None:
+        replies = copilot_replies(
+            copilot_user(premium_interactions=4_000_000_000), premium_interactions=copilot_snapshot(98.3)
+        )
+        with fake_copilot(replies) as log:
+            status = quota.copilot_quota(self.query)
+            lines = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual(
+            status,
+            quota.QuotaStatus(
+                windows=(
+                    quota.QuotaWindow(
+                        "copilot-premium_interactions",
+                        1.7,
+                        None,
+                        datetime.fromtimestamp(4_000_000_000, timezone.utc).isoformat(),
+                    ),
+                ),
+                raw=status.raw,
+            ),
+        )
+        self.assertEqual(lines[0]["argv"], list(quota.COPILOT_QUOTA_COMMAND[1:]))
+        self.assertEqual(
+            [line["method"] for line in lines[1:]], ["connect", "account.getQuota", "account.getCurrentAuth"]
+        )
+        self.assertNotIn(b"someone", status.raw)  # the login is not kept
+        for _ in range(50):  # SIGKILL is delivered asynchronously
+            if not alive(lines[0]["child"]):
+                break
+            time.sleep(0.1)
+        self.assertFalse(alive(lines[0]["child"]))  # the whole process group is stopped
+
+    def test_a_failed_query_leaves_the_usage_unknown(self) -> None:
+        signed_in = copilot_replies(premium_interactions=copilot_snapshot())
+        not_authenticated = {"error": {"code": -32603, "message": "Not authenticated. Please authenticate first."}}
+        cases: list[tuple[dict[str, object], str]] = [
+            (
+                {**signed_in, "account.getCurrentAuth": {"result": {}}, "account.getQuota": not_authenticated},
+                "unavailable",
+            ),
+            ({**signed_in, "account.getCurrentAuth": {"result": {"authInfo": {"copilotUser": None}}}}, "unavailable"),
+            ({**signed_in, "account.getQuota": not_authenticated}, "fetch"),
+            ({**signed_in, "account.getCurrentAuth": not_authenticated}, "fetch"),
+            ({**signed_in, "account.getQuota": {"result": {"quotaSnapshots": None}}}, "parse"),
+            (copilot_replies("not a user"), "parse"),
+        ]
+        for replies, error in cases:
+            with self.subTest(replies=replies), fake_copilot(replies):
+                self.assertEqual(quota.copilot_quota(self.query).error, error)
+
+    def test_a_cli_that_does_not_answer_is_a_fetch_failure(self) -> None:
+        with (
+            fake_copilot({"account.getCurrentAuth": "hang"}) as log,
+            mock.patch.object(quota, "COPILOT_QUOTA_TIMEOUT_SECONDS", 1.0),
+        ):
+            self.assertEqual(quota.copilot_quota(self.query).error, "fetch")
+            child = json.loads(log.read_text().splitlines()[0])["child"]
+        for _ in range(50):
+            if not alive(child):
+                break
+            time.sleep(0.1)
+        self.assertFalse(alive(child))
+
+    def test_a_missing_cli_leaves_the_usage_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ, {"PATH": empty}):
+            self.assertEqual(quota.copilot_quota(self.query).error, "unavailable")
+
+    def test_a_run_on_another_model_provider_is_not_checked(self) -> None:
+        replies = copilot_replies(premium_interactions=copilot_snapshot())
+        for var, value in (("COPILOT_PROVIDER_BASE_URL", "http://localhost:11434/v1"), ("COPILOT_OFFLINE", "True")):
+            with self.subTest(var=var), fake_copilot(replies) as log:
+                os.environ[var] = value
+                self.assertEqual(quota.copilot_quota(self.query).error, "unavailable")
+                self.assertEqual(log.read_text(), "")  # the CLI is not started
+        with fake_copilot(replies):
+            os.environ["COPILOT_OFFLINE"] = "false"
+            self.assertEqual(quota.copilot_quota(self.query).error, "")
+
+    def test_the_check_runs_only_when_opted_in(self) -> None:
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SPECULAR_COPILOT_QUOTA", None)
+            self.assertIsNone(quota.check_for_agent("copilot-cli"))
+            self.assertIn("SPECULAR_COPILOT_QUOTA", quota.no_check_reason("copilot-cli"))
+            os.environ["SPECULAR_COPILOT_QUOTA"] = "1"
+            self.assertIs(quota.check_for_agent("copilot-cli"), quota.copilot_quota)
+        self.assertNotIn("copilot-cli", quota.MODEL_DEPENDENT_CHECKS)  # one quota for every model
