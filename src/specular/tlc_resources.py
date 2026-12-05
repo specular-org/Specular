@@ -41,7 +41,7 @@ WORKER_LIMIT_ENV = "SPECULAR_TLC_WORKER_LIMIT"
 STATE_DIR_ENV = "SPECULAR_TLC_RESOURCE_DIR"
 SCOPE_ENV = "SPECULAR_TLC_SCOPE"
 RUN_POLICY_FILENAME = "tlc-resources.json"
-# Names from before the Specular -> Specular rename. Interactive sessions and
+# Names from before the Specula -> Specular rename. Interactive sessions and
 # agent-written scripts call the TLC wrappers directly, bypassing the pipeline
 # entry points, so refuse them here rather than silently using the default budget.
 LEGACY_ENV = ("SPECULA_TLC_MEMORY_LIMIT", "SPECULA_TLC_WORKER_LIMIT", "SPECULA_TLC_SCOPE", "SPECULA_TLC_RESOURCE_DIR")

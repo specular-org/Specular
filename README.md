@@ -28,9 +28,9 @@ Scaling formal specs for autonomous bug finding
 Specular (formerly Specula) finds deep bugs in concurrent and distributed system code. 
 It uses coding agents to write TLA+ specs of the target system, including invariants that capture the system's correctness properties and formal models that describe the system implementation. It then model-checks the specs and reproduces violations at the code level. Specular has been used to find deep bugs in many open-source projects.
 
-We maintain [a list of bugs found by Specular](https://docs.google.com/spreadsheets/d/1AVXdKjNfD4952hZqyB-_wTdrzeTw0SD73f3F0zWJ0as). We would love to hear about your experience using Specula and the bugs you found. Contact us!
+We maintain [a list of bugs found by Specular](https://docs.google.com/spreadsheets/d/1AVXdKjNfD4952hZqyB-_wTdrzeTw0SD73f3F0zWJ0as). We would love to hear about your experience using Specular and the bugs you found. Contact us!
 
-Browse the [case-study archive](https://github.com/specular-org/specula-case-studies) for reports, models, and reproduction evidence. The `case-studies` submodule pins the archive and its [system and run indexes](https://github.com/specular-org/specula-case-studies/blob/2797de3e0801442d3451f26491ccfe876aaf2f2f/catalog/README.md) for this checkout.
+Browse the [case-study archive](https://github.com/specular-org/specular-case-studies) for reports, models, and reproduction evidence. The `case-studies` submodule pins the archive and its [system and run indexes](https://github.com/specular-org/specular-case-studies/blob/09be4e4a8dafc93cf18f8399073070ed66470fe8/catalog/README.md) for this checkout.
 
 ## Prerequisites
 
@@ -38,8 +38,7 @@ Browse the [case-study archive](https://github.com/specular-org/specula-case-stu
 - [uv](https://docs.astral.sh/uv/)
 - Java 21+ with Maven
 - GitHub CLI `gh`
-- Supported agents (Claude Code, Codex, Copilot CLI, Cursor CLI, OpenCode, Pi, or Antigravity CLI `agy`). Please contribute [adapters](./scripts/launch/adapters) for new agents.
-- Coding agent. (Specular uses coding agents to read code, infer invariants, and reason about counterexamples.)
+- A supported coding agent (Claude Code, Codex, Copilot CLI, Cursor CLI, OpenCode, Pi, or Antigravity CLI `agy`). Specular uses coding agents to read code, infer invariants, and reason about counterexamples. Please contribute [adapters](./scripts/launch/adapters) for new agents.
 - **Machine:** We recommend at least 32 GB of RAM and 100 GB of free disk space; more RAM is preferable. See the [Usage Guide](./docs/Usage.md).
 
 > **Windows:** run Specular inside [WSL2](https://learn.microsoft.com/windows/wsl/install). Native Windows (outside WSL2) is not supported yet.

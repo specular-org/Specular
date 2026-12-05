@@ -7,7 +7,7 @@ A comprehensive debugging toolkit for diagnosing TLA+ trace validation failures 
 - [Features](#features)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
-- [Tools Reference](#tools-reference)
+- [Tools Reference](#tools)
 - [Debug Best Practices](#debug-best-practices)
 - [Examples](#examples)
 - [Requirements](#requirements)
@@ -225,7 +225,7 @@ Used with `run_trace_debugging` to collect variable values when a specific break
 
 The TLA+ Trace Debugger follows systematic debugging practices based on the **layered debugging methodology** (from coarse-grained to fine-grained localization).
 
-**For AI Agents:** See the [Agent Skill](skills/tla-trace-workflow/SKILL.md) for structured guidance on the complete workflow (Validation → Debugging → Fix).
+**For AI Agents:** See the [Agent Skill](../../skills/tla-trace-workflow/SKILL.md) for structured guidance on the complete workflow (Validation → Debugging → Fix).
 
 ### Core Debugging Methodology
 
@@ -384,7 +384,7 @@ Line 328: 0 hits   → AppendEntries returned FALSE
 
 ### Essential Background Knowledge
 
-Before debugging, agents should understand these core concepts (see [background.md](docs/background.md) for details):
+Before debugging, agents should understand these core concepts:
 
 - **State Numbering**: TLC states start at 1, not 0
 - **Variable `l` Semantics**: `l=N` means "currently validating TraceLog[N]", not "validated N lines"
@@ -674,10 +674,10 @@ See `requirements.txt`:
 ## Documentation
 
 **For AI Agents:**
-- **[SKILL.md](skills/tla-trace-workflow/SKILL.md)**: Core concepts and workflow overview
-- **[validation.md](skills/tla-trace-workflow/references/validation.md)**: Phase 1 - Trace validation guidance
-- **[debugging.md](skills/tla-trace-workflow/references/debugging.md)**: Phase 2 - Debugging methodology
-- **[fix.md](skills/tla-trace-workflow/references/fix.md)**: Phase 3 - Fix strategies and documentation
+- **[SKILL.md](../../skills/tla-trace-workflow/SKILL.md)**: Core concepts and workflow overview
+- **[validation.md](../../skills/tla-trace-workflow/references/validation.md)**: Phase 1 - Trace validation guidance
+- **[debugging.md](../../skills/tla-trace-workflow/references/debugging.md)**: Phase 2 - Debugging methodology
+- **[fix.md](../../skills/tla-trace-workflow/references/fix.md)**: Phase 3 - Fix strategies and documentation
 
 ## Architecture
 

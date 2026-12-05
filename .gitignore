@@ -140,7 +140,7 @@ scripts/exp/ablation/targets_rq2*.txt
 # Generated output / caches
 .specular-output/
 .specular-lite/
-# Left behind by runs from before the Specular -> Specular rename.
+# Left behind by runs from before the Specula -> Specular rename.
 .specula-output/
 .specula-lite/
 # Per-run isolated workspaces (launch_pipeline.sh --isolate); experiment

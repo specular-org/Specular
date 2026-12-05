@@ -3,7 +3,7 @@
 	url = https://github.com/tlaplus/tlaplus.git
 [submodule "case-studies"]
 	path = case-studies
-	url = https://github.com/specular-org/specula-case-studies.git
+	url = https://github.com/specular-org/specular-case-studies.git
 [submodule "tools/SysMoBench"]
 	path = tools/SysMoBench
 	url = https://github.com/specular-org/SysMoBench.git

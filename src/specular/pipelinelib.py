@@ -133,7 +133,7 @@ USAGE_SCRIPT = SPECULAR_ROOT / "scripts" / "exp" / "usage.sh"
 PHASE_TERMINATION_GRACE_SECONDS = 3.0
 
 USAGE = """
-Full Specular pipeline: Code Analysis → Spec Generation → Harness Generation → Validation + Bug Hunting
+Full Specular pipeline: Code Analysis → Spec Generation → Harness Generation → Validation + Bug Hunting → Bug Confirmation → Bug Classification
 
 Runs all phases with optional review agents between each phase.
 All agent logs and review results are saved for inspection.

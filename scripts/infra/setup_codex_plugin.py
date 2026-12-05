@@ -13,7 +13,7 @@ PLUGIN_NAME = "specular-codex"
 PLUGIN_VERSION = "1.6.0"
 MARKETPLACE_NAME = "specular"
 LEGACY_MCP_NAMES = ("tracedebugger", "spec_analyzer", "inv_checking_tool")
-# The plugin as installed before the Specular -> Specular rename.
+# The plugin as installed before the Specula -> Specular rename.
 PRE_RENAME_PLUGIN = "specula-codex"
 PRE_RENAME_MARKETPLACE = "specula"
 

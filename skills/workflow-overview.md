@@ -98,7 +98,7 @@ Group findings into Scenarios by mechanism ("non-atomic persistence with crash w
 | `harness/INSTRUMENTATION.md` | Guide for adjusting instrumentation |
 | `harness/trace-coverage.md` | Which model actions real executions cover |
 
-For MongoDB targets: log parsing approach (no C++ recompilation needed). See the [Specular case-studies repository](https://github.com/specular-org/specula-case-studies) for a MongoDB shared harness example.
+For MongoDB targets: log parsing approach (no C++ recompilation needed). See the [Specular case-studies repository](https://github.com/specular-org/specular-case-studies) for a MongoDB shared harness example.
 
 ---
 

@@ -81,7 +81,7 @@ matches = (
     and entry.get("type") in (None, "local", "stdio")
     and entry.get("tools") in (None, ["*"])
     and isinstance(env, dict)
-    # Registrations made before the Specular -> Specular rename carry SPECULA_ROOT.
+    # Registrations made before the Specula -> Specular rename carry SPECULA_ROOT.
     and (env.get("SPECULAR_ROOT") or env.get("SPECULA_ROOT")) == os.environ["COPILOT_MCP_PROJECT_ROOT"]
 )
 print(("match:" if matches else "conflict:") + source)
