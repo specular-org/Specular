@@ -208,6 +208,7 @@ Specular is used by researchers and engineers at organizations including:
 
 We are grateful to the generous support from:
 * TLA+ Foundation
+* ACE Center for Evolvable Computing
 * OpenAI
 * Anthropic (AI for Science Program)
 * Qingrong Chen
