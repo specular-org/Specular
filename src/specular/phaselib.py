@@ -3917,7 +3917,7 @@ Output:
         self._policy_ladders: dict[str, Ladder] = {}
 
         if not phase or not targets:
-            print(f"Usage: {SCRIPT_DIR}/phaselib.py review <analysis|specgen|validation> name [name ...]")
+            print("Usage: specular review <analysis|specgen|validation> name [name ...]")
             return 1
 
         adapter = LAUNCH_DIR / "adapters" / f"{agent}.sh"
