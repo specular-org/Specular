@@ -84,7 +84,7 @@ from specular.agent_config import AgentConfigError, load_agent_routing
 
 SCRIPT_DIR = Path(__file__).resolve().parent  # src/specular
 SPECULAR_ROOT = SCRIPT_DIR.parent.parent
-# usage.sh and the default tasks.queue stay under scripts/exp/
+# usage.sh stays under scripts/exp/
 EXP_DIR = SPECULAR_ROOT / "scripts" / "exp"
 
 # the bash --help printed the scheduler.sh header comment via sed (lines 2 to
@@ -97,7 +97,7 @@ Pauses when usage exceeds threshold, waits for 5-hour window reset, resumes.
 Stops after exhausting MAX_WINDOWS resets.
 
 Usage:
-  specular batch [options]
+  specular batch --queue FILE [options]
 
 Options:
   --workers N         Parallel workers (default: 3)
@@ -112,7 +112,7 @@ Options:
                       SPECULAR_CURSOR_QUOTA=1, Copilot's only with
                       SPECULAR_COPILOT_QUOTA=1)
   --windows N         Max resets to wait through (default: 3)
-  --queue FILE     Task queue file (default: scripts/exp/tasks.queue)
+  --queue FILE     Task queue file (required)
   --max-turns N    Max agent turns per task (default: 0 = unlimited)
   --prompt FILE     Pass one guidance file to every task
   --setup-only     Only clone repos, don't run pipeline
@@ -165,7 +165,7 @@ class Scheduler:
         self.max_windows = 3
         self.unchecked_agents_noted: set[str] = set()
         self.over_report = ""  # what check_usage found over quota, for the log
-        self.queue_file = str(EXP_DIR / "tasks.queue")
+        self.queue_file = ""
         self.max_turns = 0
         self.prompt_file = ""
         self.dry_run = False
@@ -649,6 +649,9 @@ class Scheduler:
         rc = self.parse_args(argv)
         if rc is not None:
             return rc
+        if not self.queue_file:
+            print("ERROR: --queue is required", file=sys.stderr)
+            return 1
 
         # forward thresholds to launch_pipeline.sh's internal quota gate (its
         # QUOTA_5H/QUOTA_7D defaults don't read --threshold flags)

@@ -13,6 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Antigravity CLI now has a usage check: before each phase and `specular batch` task, and after a rate limit, Specular reads its quota with `agy -p /usage` and waits for the weekly reset when the quota is over the threshold.
 - GitHub Copilot CLI has an opt-in usage check (`SPECULAR_COPILOT_QUOTA=1`): Specular asks the CLI for the account's Copilot quota before each phase and `specular batch` task and after a rate limit.
 
+### Changed
+
+- `specular batch` now requires `--queue`. Without it, the command used to run `scripts/exp/tasks.queue`, a queue of Raft repositories kept in the checkout; that file is removed.
+
 ### Fixed
 
 - In the agent sandbox on macOS, Go programs such as `gh` can now verify TLS certificates; they failed with `x509: OSStatus -26276`.

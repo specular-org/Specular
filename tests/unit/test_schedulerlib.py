@@ -91,7 +91,7 @@ class TestParseArgs(Base):
             (s.workers, s.threshold, s.threshold_7day, s.max_windows, s.max_turns),
             (3, "80", "95", 3, 0),
         )
-        self.assertEqual(s.queue_file, str(sl.EXP_DIR / "tasks.queue"))
+        self.assertEqual(s.queue_file, "")
         self.assertEqual((s.prompt_file, s.dry_run, s.setup_only, s.claude_alias), ("", False, False, "claude"))
 
     def test_all_flags_space_style(self) -> None:
@@ -871,18 +871,46 @@ class TestRun(Base):
         s = Sched()
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            rc = s.run(["--prompt", str(root / "missing.md")])
+            rc = s.run(["--queue", str(root / "tasks.queue"), "--prompt", str(root / "missing.md")])
         self.assertEqual(rc, 1)
         self.assertIn("cannot read --prompt file", err.getvalue())
+        self.assertFalse((root / "logs").exists())
+
+    def test_missing_queue_fails_before_log_dir_creation(self) -> None:
+        root = self.tmp()
+        self.patch_mod("SPECULAR_ROOT", root)
+        for argv in ([], ["--workers", "2"], ["--queue", ""]):
+            with self.subTest(argv=argv):
+                s = Sched()
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = s.run(argv)
+                self.assertEqual(rc, 1)
+                self.assertEqual(err.getvalue(), "ERROR: --queue is required\n")
+                self.assertEqual(s.lines, [])
         self.assertFalse((root / "logs").exists())
 
     def test_parse_error_short_circuits_before_log_dir(self) -> None:
         root = self.tmp()
         self.patch_mod("SPECULAR_ROOT", root)
         s = Sched()
-        with contextlib.redirect_stderr(io.StringIO()):
-            rc = s.run(["--bogus"])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = s.run(["--queue", str(root / "tasks.queue"), "--bogus"])
         self.assertEqual(rc, 1)
+        self.assertIn("Unknown: --bogus", err.getvalue())
+        self.assertFalse((root / "logs").exists())
+
+    def test_help_does_not_require_queue(self) -> None:
+        root = self.tmp()
+        self.patch_mod("SPECULAR_ROOT", root)
+        s = Sched()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = s.run(["--help"])
+        self.assertEqual((rc, err.getvalue()), (0, ""))
+        self.assertIn("specular batch --queue FILE [options]", out.getvalue())
+        self.assertIn("Task queue file (required)", out.getvalue())
         self.assertFalse((root / "logs").exists())
 
 
