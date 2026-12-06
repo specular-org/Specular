@@ -439,12 +439,13 @@ run_codex() {
   adapter_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   specular_src="$adapter_dir/../../../src"
   # ── Optional outer srt sandbox (M1.3) ──
-  # Opt-in via SPECULAR_SANDBOX=on; additive — off/unset leaves the codex argv
+  # Opt-in via SPECULAR_SANDBOX=on, read in any letter case as utils/sandbox.py
+  # reads it; additive — off/unset leaves the codex argv
   # byte-for-byte. One outer layer wraps codex and every descendant (TLC/MCP/
   # build); the inner --dangerously-bypass-approvals-and-sandbox stays (YOLO,
   # no nested second sandbox). Backend path repo-relative, overridable.
   local -a cmd=()
-  if [[ "${SPECULAR_SANDBOX:-}" == "on" ]]; then
+  if [[ "${SPECULAR_SANDBOX:-}" =~ ^[Oo][Nn]$ ]]; then
     local backend
     backend="${SPECULAR_SANDBOX_BACKEND:-$adapter_dir/../sandbox/backend.mjs}"
     cmd+=(node "$backend" --workspace "${SPECULAR_WORK_DIR:-$PWD}")

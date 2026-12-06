@@ -134,6 +134,41 @@ class CodexAdapter(AdapterCase):
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[0].endswith("codex features list"))
 
+    def test_sandbox_on_is_read_in_any_letter_case(self) -> None:
+        # utils/sandbox.py reads the value in any letter case when it decides whether
+        # to warn that an agent runs without the sandbox, so the adapter must agree.
+        for value, sandboxed in (("on", True), ("ON", True), ("On", True), ("off", False), (None, False)):
+            with self.subTest(sandbox=value):
+                base = self.sandbox()
+                bindir = base / "bin"
+                bindir.mkdir()
+                node = bindir / "node"
+                node.write_text(
+                    "#!/usr/bin/env bash\n"
+                    'printf "%s\\n" "$*" >> "$SANDBOX_CALLS"\n'
+                    'while [[ "$1" != "--" ]]; do shift; done\n'
+                    "shift\n"
+                    'exec "$@"\n'
+                )
+                node.chmod(0o755)
+                calls_file = base / "sandbox-calls.txt"
+                env = {"SPECULAR_SANDBOX_BACKEND": str(base / "backend.mjs"), "SANDBOX_CALLS": str(calls_file)}
+                if value is not None:
+                    env["SPECULAR_SANDBOX"] = value
+                result = self.run_adapter(
+                    self.CMD,
+                    self.base_flags(base),
+                    fake_name="codex",
+                    fixture_text='{"type":"turn.completed","usage":{}}',
+                    env_extra=env,
+                    run_dir=base,
+                )
+                self.assertEqual(result["returncode"], 0, result["stderr"])
+                self.assertIn("exec", result["argv"])  # codex ran either way
+                calls = calls_file.read_text().splitlines() if calls_file.exists() else []
+                wrapped = [call for call in calls if call.startswith(str(base / "backend.mjs"))]
+                self.assertEqual(bool(wrapped), sandboxed, calls)
+
     def test_stop_gate_reset_uses_worker_scope(self) -> None:
         base = self.sandbox()
         target = base / "target"
