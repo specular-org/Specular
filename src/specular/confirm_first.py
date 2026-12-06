@@ -40,6 +40,7 @@ REUSED = frozenset({"REPRODUCED", "ENV_LIMITED", "MASKED"})
 # modeling instead of holding the model phases back.
 INCOMPLETE = "INCOMPLETE"
 _INCOMPLETE_ROW = re.compile(r"^\|\s*\d+\s*\|\s*(\S+?)\s*\|\s*INCOMPLETE\s*\|", re.MULTILINE)
+_REPORT_DETAIL = re.compile(r"(?m)^##\s+(?:Bug|Entry)\s+\d+\s*:")
 
 _VERSION = 1
 _STAGING = ".confirm-first.tmp"
@@ -117,6 +118,12 @@ def interrupted(work: Path) -> bool:
     return (work / _STAGING).exists() or (work / _STAGING).is_symlink()
 
 
+def _incomplete(text: str) -> set[str]:
+    """INCOMPLETE rows of the disposition table; rows quoted inside Entry evidence do not count."""
+    first_detail = _REPORT_DETAIL.search(text)
+    return set(_INCOMPLETE_ROW.findall(text, 0, first_detail.start() if first_detail else len(text)))
+
+
 def unfinished(work: Path) -> list[str]:
     """Candidates the unsealed Scenario report lists as INCOMPLETE."""
     if sealed_exists(work):
@@ -124,7 +131,7 @@ def unfinished(work: Path) -> list[str]:
     for report in (work / "confirmed-bugs.md", work / _STAGING / "confirmed-bugs.md"):
         if _regular(report):
             try:
-                return sorted(set(_INCOMPLETE_ROW.findall(report.read_text())))
+                return sorted(_incomplete(report.read_text()))
             except (OSError, UnicodeError) as exc:
                 raise SealError(f"cannot read {report}: {exc}") from exc
     return []
@@ -157,7 +164,7 @@ def seal(work: Path) -> Sealed:
             raise SealError(f"Scenario confirmation did not produce {path.name}")
     verdicts: dict[str, dict[str, str]] = {}
     try:
-        incomplete = set(_INCOMPLETE_ROW.findall(report.read_text()))
+        incomplete = _incomplete(report.read_text())
     except (OSError, UnicodeError) as exc:
         raise SealError(f"cannot read {report}: {exc}") from exc
     for finding in _read_findings(candidates):

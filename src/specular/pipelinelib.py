@@ -3283,6 +3283,8 @@ class Pipeline:
             r"(?m)^(Dispositions: .*? \+ )\d+ pending-repair"
             r"( \+ \d+ incomplete)?(?: \+ \d+ deferred)?\s*$"
         )
+        text = re.sub(r"(?m)^Pending repair: \d+[ \t]*$", f"Pending repair: {pending}", text, count=1)
+        text = re.sub(r"(?m)^Deferred: \d+[ \t]*$", f"Deferred: {deferred}", text, count=1)
         return pattern.sub(
             lambda match: f"{match.group(1)}{pending} pending-repair{match.group(2) or ''} + {deferred} deferred",
             text,

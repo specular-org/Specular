@@ -109,6 +109,17 @@ def test_prior_information_does_not_require_further_processing(tmp_path: Path) -
     assert (prior / ci_verdict.FILENAME).read_bytes() == retained
 
 
+def test_prior_report_with_a_table_quoted_in_evidence_keeps_its_findings(tmp_path: Path) -> None:
+    table = "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n"
+    (tmp_path / "confirmed-bugs.md").write_text(
+        "# Confirmation Report\n\n"
+        f"{table}| 1 | MC-1 | REPRODUCED | yes |\n| 2 | MC-2 | MASKED | no |\n\n"
+        "## Entry 1: MC-1\n\n"
+        f"The previous report read:\n\n{table}| 1 | MC-2 | INCOMPLETE | no |\n"
+    )
+    assert ci_verdict.prior_findings(tmp_path) == {"MC-1": "REPRODUCED", "MC-2": "MASKED"}
+
+
 @pytest.mark.parametrize(
     ("status", "verdict"),
     [
