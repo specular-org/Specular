@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Added Kiro CLI as a supported agent (`--agent=kiro-cli`), including per-phase selection with `--agent-config`, model and effort selection, exact session resume, rate-limit and transient-failure classification, credit usage reporting, and skills and MCP servers installed by `specular setup`. See [Kiro CLI](docs/kiro-cli.md).
 - The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports Antigravity CLI.
 - The optional agent sandbox now also supports GitHub Copilot CLI.
 - Antigravity CLI now has a usage check: before each phase and `specular batch` task, and after a rate limit, Specular reads its quota with `agy -p /usage` and waits for the weekly reset when the quota is over the threshold.

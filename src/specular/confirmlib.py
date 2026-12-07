@@ -2121,6 +2121,7 @@ def _tuning_identity(cfg: ConfirmConfig) -> dict[str, dict[str, str | None]]:
             "codex": "CODEX_MODEL",
             "copilot-cli": "COPILOT_MODEL",
             "cursor-cli": "CURSOR_MODEL",
+            "kiro-cli": "KIRO_MODEL",
             "opencode": "OPENCODE_MODEL",
             "pi": "PI_MODEL",
         }.get(adapter)
@@ -2137,6 +2138,7 @@ def _tuning_identity(cfg: ConfirmConfig) -> dict[str, dict[str, str | None]]:
             "agy": "AGY_EFFORT",
             "codex": "CODEX_EFFORT",
             "cursor-cli": "CURSOR_EFFORT",
+            "kiro-cli": "KIRO_EFFORT",
             "opencode": "OPENCODE_EFFORT",
             "pi": "PI_EFFORT",
         }.get(adapter)

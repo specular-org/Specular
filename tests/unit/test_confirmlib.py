@@ -4127,6 +4127,7 @@ class TestCacheContracts(ConfirmCase):
             ("pi", "PI_MODEL", "openai/gpt-5.5", "PI_EFFORT", "xhigh"),
             ("agy", "AGY_MODEL", "gemini-4-neon-high", "AGY_EFFORT", "high"),
             ("cursor-cli", "CURSOR_MODEL", "grok-4.7-low", "CURSOR_EFFORT", "low"),
+            ("kiro-cli", "KIRO_MODEL", "claude-sonnet-5.5", "KIRO_EFFORT", "high"),
         )
         for adapter, model_source, model_value, effort_source, effort_value in cases:
             with (

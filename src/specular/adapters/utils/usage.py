@@ -25,6 +25,8 @@ class UsageTotals:
     output_tokens: int = 0
     reasoning_output_tokens: int = 0
     output_includes_reasoning: bool = False
+    # Kiro bills in credits and reports no token counts; None for the other agents.
+    credits: float | None = None
 
     def add(self, other: UsageTotals) -> None:
         self.input_tokens += other.input_tokens
@@ -35,6 +37,8 @@ class UsageTotals:
         self.output_includes_reasoning = self.output_includes_reasoning or other.output_includes_reasoning
         if other.total_cost_usd is not None:
             self.total_cost_usd = (self.total_cost_usd or 0.0) + other.total_cost_usd
+        if other.credits is not None:
+            self.credits = (self.credits or 0.0) + other.credits
 
     def add_cost(self, value: object) -> None:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -46,13 +50,16 @@ class UsageTotals:
                 self.total_cost_usd = (self.total_cost_usd or 0.0) + cost
 
     def as_payload(self, agent: str) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "agent": agent,
             "session_id": self.session_id,
             "session_file": None,
             "total_cost_usd": self.total_cost_usd,
             "usage": self.as_usage(),
         }
+        if self.credits is not None:
+            payload["credits"] = self.credits
+        return payload
 
     def as_usage(self) -> dict[str, int]:
         total = self.input_tokens + self.cached_input_tokens + self.cache_write_input_tokens + self.output_tokens
@@ -75,6 +82,9 @@ class UsageTotals:
             output_includes_reasoning=payload.get("agent") in {"opencode", "agy", "cursor-cli"},
         )
         totals.add_cost(payload.get("total_cost_usd"))
+        credits = payload.get("credits")
+        if isinstance(credits, (int, float)) and not isinstance(credits, bool) and math.isfinite(credits):
+            totals.credits = max(float(credits), 0.0)
         usage = payload.get("usage")
         if isinstance(usage, dict):
             totals.input_tokens = token_count(usage.get("input_tokens"))
@@ -118,6 +128,30 @@ def accumulate_usage(adapter_name: str, record: object, totals: UsageTotals) -> 
         totals.reasoning_output_tokens += token_count(usage.get("reasoningTokens"))
         totals.cached_input_tokens += token_count(usage.get("cacheReadTokens"))
         totals.cache_write_input_tokens += token_count(usage.get("cacheWriteTokens"))
+        return
+    if adapter_name == "kiro-cli":
+        # Kiro reports no token counts and no USD cost, only the credits each turn used
+        # (``metadata.meteringUsage``), so the token counters stay zero (incomplete).
+        data = record.get("data")
+        if not isinstance(data, dict):
+            return
+        session_id = data.get("sessionId")
+        if totals.session_id is None and isinstance(session_id, str) and session_id:
+            totals.session_id = session_id
+        if record.get("type") != "metadata":
+            return
+        metering = data.get("meteringUsage")
+        for entry in metering if isinstance(metering, list) else []:
+            value = entry.get("value") if isinstance(entry, dict) else None
+            if (
+                isinstance(entry, dict)
+                and entry.get("unit") == "credit"
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(value)
+                and value >= 0
+            ):
+                totals.credits = (totals.credits or 0.0) + float(value)
         return
     if adapter_name == "agy":
         totals.output_includes_reasoning = True

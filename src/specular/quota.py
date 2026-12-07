@@ -490,6 +490,7 @@ MODEL_DEPENDENT_CHECKS = {"cursor-cli", "agy"}
 NO_QUOTA_CHECK = {
     "codex": "codex app-server reports ChatGPT-plan limits (account/rateLimits/read), not wired up yet",
     "opencode": "usage depends on the provider OpenCode is configured with",
+    "kiro-cli": "Kiro reports credits per run, but no account usage query is wired up",
     "pi": "pi has no usage query",
 }
 

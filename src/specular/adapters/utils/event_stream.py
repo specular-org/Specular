@@ -388,6 +388,8 @@ def _structured_policy_block_error(adapter_name: str, record: object) -> str | N
         payload = _agy_result_error(record)
     elif adapter_name == "cursor-cli":
         payload = _cursor_cli_result_error(record)
+    elif adapter_name == "kiro-cli":
+        payload = _kiro_cli_error_payload(record)
 
     if payload is None or not looks_policy_blocked(payload):
         return None
@@ -432,6 +434,39 @@ def _cursor_cli_result_failed(record: dict[str, object]) -> bool:
     return record.get("is_error") is True or record.get("subtype") not in (None, "success")
 
 
+def _kiro_cli_error_payload(record: dict[str, object]) -> dict[str, object] | None:
+    """The CLI's own classification of a failed Kiro run, never the agent's response.
+
+    Kiro ends a failed V3 run with a ``runError`` record. Its ``errorType`` (for
+    example ``ThrottlingException``) and ``retryErrorType`` (for example
+    ``THROTTLING``) are present only when the backend classified the error. The
+    payload carries them under the key names the shared classifiers read.
+    """
+    if record.get("type") != "runError":
+        return None
+    data = record.get("data")
+    if not isinstance(data, dict):
+        return {}
+    payload: dict[str, object] = {}
+    for source, key in (("message", "message"), ("errorType", "errorType"), ("retryErrorType", "code")):
+        value = data.get(source)
+        if isinstance(value, str) and value.strip():
+            payload[key] = value
+    return payload
+
+
+_KIRO_THROTTLED_RE = re.compile(r"throttl", re.IGNORECASE)
+
+
+def _kiro_cli_throttled(payload: object) -> bool:
+    """Whether Kiro's classification of a failed run is a throttle."""
+    if not isinstance(payload, dict):
+        return False
+    return any(
+        isinstance(payload.get(key), str) and _KIRO_THROTTLED_RE.search(payload[key]) for key in ("errorType", "code")
+    )
+
+
 def _structured_rate_limit_error(adapter_name: str, record: object) -> str | None:
     """Return a diagnostic only for an explicit provider-error record."""
     if not isinstance(record, dict):
@@ -459,8 +494,12 @@ def _structured_rate_limit_error(adapter_name: str, record: object) -> str | Non
         payload = _agy_result_error(record)
     elif adapter_name == "cursor-cli":
         payload = _cursor_cli_result_error(record)
+    elif adapter_name == "kiro-cli":
+        payload = _kiro_cli_error_payload(record)
 
-    if payload is None or not _looks_rate_limited(payload):
+    if payload is None or not (
+        _looks_rate_limited(payload) or (adapter_name == "kiro-cli" and _kiro_cli_throttled(payload))
+    ):
         return None
     return _policy_diagnostic(payload) or "provider rate limit"
 
@@ -491,6 +530,8 @@ def _structured_transient_error(adapter_name: str, record: object) -> str | None
         payload = _agy_result_error(record)
     elif adapter_name == "cursor-cli":
         payload = _cursor_cli_result_error(record)
+    elif adapter_name == "kiro-cli":
+        payload = _kiro_cli_error_payload(record)
 
     if payload is None:
         return None
@@ -528,6 +569,11 @@ def _session_id(adapter_name: str, record: object) -> str | None:
     elif adapter_name == "cursor-cli":
         # Every Cursor event carries the chat ID, and `init` is first.
         value = record.get("session_id")
+    elif adapter_name == "kiro-cli":
+        # Every Kiro event after runStarted carries the session ID (null in a
+        # runError that precedes the session); sub-agents share it.
+        data = record.get("data")
+        value = data.get("sessionId") if isinstance(data, dict) else None
     elif adapter_name == "agy":
         value = record.get("conversation_id")
         if not value:
@@ -579,6 +625,11 @@ def _terminal_error(
         if _cursor_cli_result_failed(record):
             detail = summary(str(record.get("result") or record.get("subtype")), 120)
             return f"final Cursor result was {record.get('subtype')!r} (is_error={record.get('is_error')!r}): {detail}"
+    elif adapter_name == "kiro-cli":
+        if not isinstance(record, dict) or record.get("type") not in _KIRO_CLI_TERMINAL_TYPES:
+            return "stream ended without a Kiro runFinished event"
+        if _kiro_cli_result_failed(record):
+            return f"final Kiro record was a failure: {_kiro_cli_failure_text(record)}"
     elif adapter_name == "agy":
         if not isinstance(record, dict) or record.get("event") != "result":
             return "stream ended without an agy result event"
@@ -785,9 +836,130 @@ def _cursor_cli_events(record: object, concise: bool) -> list[_LogEvent]:
     return []
 
 
+_KIRO_CLI_TERMINAL_TYPES = frozenset({"runFinished", "runError"})
+# Kiro's own bookkeeping updates: the available commands and settings, and the
+# context-usage, steering and focus notices. Each repeats several times a turn
+# and lists the user's configured files; none carries agent work.
+_KIRO_CLI_NOISE_UPDATES = frozenset({"config_option_update", "available_commands_update"})
+_KIRO_CLI_NOISE_KINDS = frozenset(
+    {"context_usage", "steering_inclusion", "focus_update", "user_message_id_assigned", "pending_interaction"}
+)
+
+
+def _kiro_cli_update(record: object) -> dict[str, object] | None:
+    """The ACP ``update`` object of a Kiro ``sessionUpdate`` record."""
+    if not isinstance(record, dict) or record.get("type") != "sessionUpdate":
+        return None
+    data = record.get("data")
+    update = data.get("update") if isinstance(data, dict) else None
+    return update if isinstance(update, dict) else None
+
+
+def _kiro_cli_data(record: dict[str, object]) -> dict[str, object]:
+    data = record.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _kiro_cli_result_failed(record: dict[str, object]) -> bool:
+    """A terminal record that is a ``runError`` or a ``runFinished`` that did not succeed."""
+    if record.get("type") == "runError":
+        return True
+    return record.get("type") == "runFinished" and _kiro_cli_data(record).get("status") != "success"
+
+
+def _kiro_cli_failure_text(record: dict[str, object]) -> str:
+    """The CLI's own text for a failed terminal record, never the agent's final text."""
+    data = _kiro_cli_data(record)
+    if record.get("type") == "runError":
+        message = data.get("message")
+        if isinstance(message, str) and message.strip():
+            return summary(message, None)
+        return f"run failed at stage {data.get('stage')!r}"
+    return f"run ended with status {data.get('status')!r} (stopReason {data.get('stopReason')!r})"
+
+
+def _kiro_cli_tool_line(update: dict[str, object]) -> str | None:
+    """One log line for a started Kiro tool call, in the shared tool_summary style."""
+    raw_input = update.get("rawInput")
+    arguments = raw_input if isinstance(raw_input, dict) else {}
+    kind = update.get("kind")
+    title = update.get("title")
+    name = title if isinstance(title, str) and title else (kind if isinstance(kind, str) else "tool")
+    if kind == "execute" and isinstance(arguments.get("command"), str):
+        return tool_summary("shell", arguments)
+    if kind == "read" and isinstance(arguments.get("path"), str):
+        return tool_summary("read", arguments)
+    if kind == "edit" and isinstance(arguments.get("path"), str):
+        return tool_summary("write", arguments)
+    if kind == "search":
+        return tool_summary("search", arguments)
+    return tool_summary(name, arguments)
+
+
+def _kiro_cli_tool_failure(update: dict[str, object]) -> str | None:
+    """Why a Kiro tool call failed: the first line of the text it returned."""
+    content = update.get("content")
+    if isinstance(content, list):
+        for block in content:
+            inner = block.get("content") if isinstance(block, dict) else None
+            text = inner.get("text") if isinstance(inner, dict) else None
+            if isinstance(text, str) and text.strip():
+                lines = [line for line in text.splitlines() if line.strip() and line.strip() != "Output:"]
+                return summary(lines[-1] if lines and lines[-1].startswith("Exit Code") else (lines or [text])[0])
+    return "failed"
+
+
+def _kiro_cli_events(record: object, concise: bool) -> list[_LogEvent]:
+    if not isinstance(record, dict):
+        return []
+    record_type = record.get("type")
+    if record_type == "runError" or (record_type == "runFinished" and _kiro_cli_result_failed(record)):
+        return _diagnostic_event("error", _kiro_cli_failure_text(record), concise)
+    if record_type == "runFinished":
+        # Streamed text arrives in small chunks, so the concise view shows the final text once.
+        text = _kiro_cli_data(record).get("finalText")
+        return [_text_event(text, concise=True)] if concise and isinstance(text, str) and text.strip() else []
+    update = _kiro_cli_update(record)
+    if update is None:
+        return []
+    kind = update.get("sessionUpdate")
+    if kind == "agent_message_chunk":
+        content = update.get("content")
+        text = content.get("text") if isinstance(content, dict) else None
+        if concise or not isinstance(text, str) or not text:
+            return []
+        return [_LogEvent(text=readable_fragment(text), fragment=True)]
+    if kind == "tool_call":
+        line = _kiro_cli_tool_line(update)
+        return [_line_event(line)] if line else []
+    if kind == "tool_call_update" and update.get("status") == "failed":
+        title = update.get("title")
+        label = summary(title, 60) if isinstance(title, str) and title else "tool"
+        return _diagnostic_event("tool error", f"{label}: {_kiro_cli_tool_failure(update)}", concise)
+    return []
+
+
+def _kiro_cli_is_noise(update: dict[str, object]) -> bool:
+    """True for the Kiro updates that are bookkeeping or replay a tool's output."""
+    kind = update.get("sessionUpdate")
+    if kind in _KIRO_CLI_NOISE_UPDATES:
+        return True
+    if kind == "tool_call_update":
+        # Progress and completed results replay whole files and command output;
+        # keep only the failed ones, which the log reports.
+        return update.get("status") != "failed"
+    if kind == "session_info_update":
+        meta = update.get("_meta")
+        info = meta.get("kiro") if isinstance(meta, dict) else None
+        if isinstance(info, dict):
+            return info.get("kind") in _KIRO_CLI_NOISE_KINDS or "breakdown" in info
+    return False
+
+
 _PARSERS: dict[str, Callable[[object, bool], list[_LogEvent]]] = {
     "agy": _agy_events,
     "cursor-cli": _cursor_cli_events,
+    "kiro-cli": _kiro_cli_events,
     "claude-code": _claude_events,
     "codex": _codex_events,
     "copilot-cli": _copilot_events,
@@ -820,6 +992,9 @@ def _is_tool_echo(adapter_name: str, record: object) -> bool:
         # the ones that did not run (rejected/error), which the log reports.
         tool = _cursor_cli_tool(record)
         return tool is not None and _cursor_cli_tool_failure(tool[1]) is None
+    if adapter_name == "kiro-cli":
+        kiro_update = _kiro_cli_update(record)
+        return kiro_update is not None and _kiro_cli_is_noise(kiro_update)
     if adapter_name == "agy" and record.get("event") == "step_update":
         update = record.get("step_update")
         if isinstance(update, dict) and update.get("step_type") == "tool" and update.get("state") == "DONE":
@@ -899,12 +1074,13 @@ _ADAPTER_NAMES = {
     # that non-JSON lines are out-of-band CLI diagnostics.
     "copilot-json": "copilot-cli",
     "cursor-cli": "cursor-cli",
+    "kiro-cli": "kiro-cli",
     "opencode": "opencode",
     "pi": "pi",
 }
 
 _STRUCTURED_STREAM_ADAPTERS = frozenset(
-    {"agy", "claude", "claude-code", "codex", "copilot-json", "cursor-cli", "opencode", "pi"}
+    {"agy", "claude", "claude-code", "codex", "copilot-json", "cursor-cli", "kiro-cli", "opencode", "pi"}
 )
 
 
@@ -1138,6 +1314,16 @@ def stream_events(
                     transient_error = None
                 else:
                     structured_error = summary(str(record.get("result") or record.get("subtype")), None)
+        elif adapter_name == "kiro-cli":
+            if isinstance(record, dict) and record.get("type") in _KIRO_CLI_TERMINAL_TYPES:
+                terminal_record = record
+                successful_terminal = not _kiro_cli_result_failed(record)
+                if successful_terminal:
+                    rate_limit_error = None
+                    policy_block_error = None
+                    transient_error = None
+                else:
+                    structured_error = _kiro_cli_failure_text(record)
         elif adapter_name == "agy":
             if isinstance(record, dict) and record.get("event") == "result":
                 res = record.get("result")
@@ -1288,7 +1474,7 @@ def main(argv: list[str]) -> int:
     if len(argv) not in {3, 4, 7, 8} or argv[0] not in _ADAPTER_NAMES or (codex_profile and len(argv) < 7):
         print(
             "usage: python -m specular.adapters.utils.event_stream "
-            "{agy|claude|codex|copilot|cursor-cli|opencode|pi} ACTIVITY_JSONL LOG_FILE "
+            "{agy|claude|codex|copilot|cursor-cli|kiro-cli|opencode|pi} ACTIVITY_JSONL LOG_FILE "
             "[SESSION_ID_FILE] [RESUME_STATE CWD MODEL EFFORT [--codex-profile=NAME]]",
             file=sys.stderr,
         )
