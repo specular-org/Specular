@@ -389,16 +389,16 @@ def _die(msg: str) -> int:
 def _sandbox_project_dir(config_dir: str, work_dir: str) -> tuple[str, str]:
     """The ``projects/`` entry a sandboxed session is saved in, one per work dir.
 
-    Without it Claude cannot save the session and ``--resume`` fails (#273). The
+    Without it Claude cannot save the session and ``--resume`` fails. The
     launch dir's own entry stays read-only. Created first: srt skips missing paths.
     """
     base = os.path.realpath(work_dir or os.getcwd())
     # A pipeline's work dir is <target>/.specular-output, so keep the target in the name.
     label = re.sub(r"[^A-Za-z0-9]+", "-", "/".join(Path(base).parts[-2:])).strip("-")[-40:]
-    name = "-".join(filter(None, ["specular-sandbox", label, hashlib.sha256(base.encode()).hexdigest()[:12]]))
+    name = f"specular-sandbox-{label}-{hashlib.sha256(base.encode()).hexdigest()[:12]}"
     path = os.path.join(config_dir, "projects", name)
     os.makedirs(path, mode=0o700, exist_ok=True)
-    return name, path
+    return name, os.path.realpath(path)  # srt matches physical paths (~/.claude may be a symlink)
 
 
 def main(argv: list[str]) -> int:

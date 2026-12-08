@@ -1671,7 +1671,7 @@ class ClaudeCodeAdapter(AdapterCase):
         )
 
     def test_sandbox_keeps_the_session_in_a_project_dir_of_its_own(self) -> None:
-        # #273: only this work dir's projects/ entry is writable, and it exists before launch.
+        # Only this work dir's projects/ entry is writable, and it exists before launch.
         for value in ("on", "ON"):
             with self.subTest(sandbox=value):
                 base = self.sandbox()
@@ -1707,6 +1707,17 @@ class ClaudeCodeAdapter(AdapterCase):
         self.assertTrue(project_dir.is_dir())
         self.assertIn(str(project_dir), backend_argv)
         self.assertFalse((base / ".claude").exists())
+
+    def test_sandbox_project_dir_is_granted_by_its_real_path(self) -> None:
+        base = self.sandbox()
+        real = base / "dotfiles" / "claude"
+        real.mkdir(parents=True)
+        (base / ".claude").symlink_to(real)
+        run, backend_argv, name = self._run_sandboxed(base, "on", base)
+        self.assertEqual(run["returncode"], 0, run["stderr"])
+        writes = [backend_argv[i + 1] for i, arg in enumerate(backend_argv) if arg == "--write"]
+        self.assertEqual(writes, [str(real / "projects" / name)])
+        self.assertTrue((real / "projects" / name).is_dir())
 
     def test_sandbox_off_leaves_claude_project_dir_alone(self) -> None:
         for value in (None, "off"):
