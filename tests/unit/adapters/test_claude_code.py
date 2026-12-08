@@ -1621,7 +1621,7 @@ class ClaudeCodeAdapter(AdapterCase):
                     self.assertNotIn(key, usage)
 
     def _run_sandboxed(
-        self, base: Path, sandbox: str | None, work_dir: Path, flags: tuple[str, ...] = ()
+        self, base: Path, sandbox: str | None, work_dir: Path, flags: tuple[str, ...] = (), version: str = ""
     ) -> tuple[AdapterRun, list[str], str]:
         """Run the adapter through a fake srt backend; return the run, the backend's
         argv (empty when unwrapped) and the CLAUDE_CODE_PROJECT_DIR_NAME claude saw."""
@@ -1638,6 +1638,7 @@ class ClaudeCodeAdapter(AdapterCase):
         claude = pre / "claude"
         claude.write_text(
             "#!/usr/bin/env bash\n"
+            'if [[ "$1" == --version ]]; then echo "${FAKE_CLAUDE_VERSION:-2.1.318} (Claude Code)"; exit 0; fi\n'
             'printf "%s" "${CLAUDE_CODE_PROJECT_DIR_NAME-<unset>}" > "$PROJECT_NAME_FILE"\n'
             f'exec "{base}/bin/claude" "$@"\n'
         )
@@ -1652,6 +1653,8 @@ class ClaudeCodeAdapter(AdapterCase):
         }
         if sandbox is not None:
             env["SPECULAR_SANDBOX"] = sandbox
+        if version:
+            env["FAKE_CLAUDE_VERSION"] = version
         for name in ("sandbox-argv.txt", "project-name.txt"):
             (base / name).unlink(missing_ok=True)
         run = self.run_adapter(
@@ -1718,6 +1721,15 @@ class ClaudeCodeAdapter(AdapterCase):
         writes = [backend_argv[i + 1] for i, arg in enumerate(backend_argv) if arg == "--write"]
         self.assertEqual(writes, [str(real / "projects" / name)])
         self.assertTrue((real / "projects" / name).is_dir())
+
+    def test_sandbox_warns_when_claude_cannot_name_its_project_dir(self) -> None:
+        # Versions before 2.1.234 ignore CLAUDE_CODE_PROJECT_DIR_NAME and lose the session.
+        for sandbox, version, warned in (("on", "2.1.233", True), ("on", "2.1.234", False), ("off", "2.1.233", False)):
+            with self.subTest(sandbox=sandbox, version=version):
+                base = self.sandbox()
+                run, _, _ = self._run_sandboxed(base, sandbox, base, version=version)
+                self.assertEqual(run["returncode"], 0, run["stderr"])
+                self.assertEqual("cannot save its session in the sandbox" in run["stderr"], warned, run["stderr"])
 
     def test_sandbox_off_leaves_claude_project_dir_alone(self) -> None:
         for value in (None, "off"):

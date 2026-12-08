@@ -386,6 +386,24 @@ def _die(msg: str) -> int:
     return 1
 
 
+# Claude Code added CLAUDE_CODE_PROJECT_DIR_NAME in 2.1.234; older versions ignore it.
+_PROJECT_DIR_NAME_VERSION = (2, 1, 234)
+
+
+def _warn_if_project_dir_name_unsupported() -> None:
+    try:
+        out = subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=15, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return  # a missing or hung CLI is reported by the real launch
+    match = re.match(r"(\d+)\.(\d+)\.(\d+)", out.strip())
+    if match and tuple(map(int, match.groups())) < _PROJECT_DIR_NAME_VERSION:
+        print(
+            f"claude-code adapter: Claude Code {match.group(0)} cannot save its session in the sandbox "
+            "(needs 2.1.234 or later), so a resumed turn will fail; continuing",
+            file=sys.stderr,
+        )
+
+
 def _sandbox_project_dir(config_dir: str, work_dir: str) -> tuple[str, str]:
     """The ``projects/`` entry a sandboxed session is saved in, one per work dir.
 
@@ -614,6 +632,7 @@ def main(argv: list[str]) -> int:
             except OSError as exc:
                 return _die(f"claude-code adapter: cannot prepare Claude's session directory for the sandbox: {exc}")
             os.environ["CLAUDE_CODE_PROJECT_DIR_NAME"] = project_name
+            _warn_if_project_dir_name_unsupported()
             sandbox_write = [project_dir]
         cmd = _maybe_wrap_sandbox(cmd, work_dir, write=sandbox_write)
 
