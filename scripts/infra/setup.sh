@@ -204,6 +204,32 @@ setup_agy_mcp() {
   fi
 }
 
+setup_kiro_mcp() {
+  local project_root="$1"
+  local mcp_name="$2"
+  local python_path="$3"
+  local server_path="$4"
+
+  print_status "Configuring $mcp_name MCP for Kiro CLI..."
+  set +e
+  # No --force: an existing server of this name may belong to another checkout.
+  kiro-cli mcp add \
+    --name "$mcp_name" \
+    --scope global \
+    --command "$python_path" \
+    --args "$server_path" \
+    --env "SPECULAR_ROOT=$project_root"
+  local rc=$?
+  set -e
+
+  if [[ $rc -eq 0 ]]; then
+    print_success "Kiro CLI MCP configured: $mcp_name"
+  else
+    print_warning "Kiro CLI MCP auto-config failed (or $mcp_name already exists). To set it manually, run:"
+    echo "  kiro-cli mcp add --name $mcp_name --scope global --force --command $python_path --args $server_path --env SPECULAR_ROOT=$project_root"
+  fi
+}
+
 setup_codex_plugin() {
   local project_root="$1"
   local plugin_root="$2"
@@ -543,6 +569,15 @@ if command_exists cursor-agent && ask_yn "Install Specular skills and MCP server
     else
       print_warning "$cursor_output"
     fi
+  done
+fi
+# Pipeline prompts give Kiro CLI the skill paths in this checkout. Installing the
+# skills also serves interactive use. Kiro reads global skills from ~/.kiro/skills.
+if command_exists kiro-cli && ask_yn "Install Specular skills and MCP servers for Kiro CLI (~/.kiro)?"; then
+  setup_skills "$HOME/.kiro/skills" "$SKILLS_SOURCE"
+  for entry in "${MCP_SERVERS[@]}"; do
+    IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+    setup_kiro_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
   done
 fi
 print_status "CI context tools are registered automatically for incremental runs."

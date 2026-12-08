@@ -300,6 +300,20 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
         self.assertEqual(commands.count("setup_cursor_mcp.py\t"), 3)
         self.assertIn(str(root / "home/.cursor/mcp.json"), commands)
 
+    def test_kiro_setup_installs_skills_and_mcp_servers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result, commands = self.run_setup(root, {"kiro-cli"}, "y\n")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"--target\t{root / 'home/.kiro/skills'}", commands)
+        mcp_adds = [line for line in commands.splitlines() if line.startswith("kiro-cli\tmcp\tadd\t")]
+        self.assertEqual(len(mcp_adds), 3)
+        for line in mcp_adds:
+            self.assertIn("--scope\tglobal", line)
+            self.assertNotIn("--force", line)  # an existing entry of that name is left alone
+            self.assertIn(f"SPECULAR_ROOT={root}", line)
+
     def test_only_agents_on_path_are_prompted(self) -> None:
         for installed_agent in self.AGENT_PROMPTS:
             with self.subTest(installed_agent=installed_agent), tempfile.TemporaryDirectory() as tmp:
