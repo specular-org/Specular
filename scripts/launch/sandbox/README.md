@@ -107,8 +107,8 @@ export SPECULAR_SANDBOX_EXTRA_WRITE="/path/to/artifact:$HOME/.cargo:$HOME/.cache
 
 or add the same paths to `write.allow` in `sandbox.json`.
 
-**Usage stats note:** the agent's session transcript dir
-(`$CLAUDE_CONFIG_DIR/projects`, default `~/.claude/projects`) is read-only under
-the sandbox, so the per-turn / tool-use counts in `.usage.json` are not refined —
-cost and quota, taken from the agent's own JSON, are unaffected. Add that dir to
-`write.allow` if you need the full stats.
+**Claude Code sessions:** under the sandbox, Claude Code keeps its sessions and
+auto memory in `$CLAUDE_CONFIG_DIR/projects/specular-sandbox-<target>-specular-output-<hash>`
+(named with `CLAUDE_CODE_PROJECT_DIR_NAME`, one per work dir), the only part of
+`~/.claude` it may write. Resumed turns and the turn counts in `.usage.json` use
+it; the launch directory's own sessions and auto memory stay read-only.

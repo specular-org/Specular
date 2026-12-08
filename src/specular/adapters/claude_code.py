@@ -23,8 +23,10 @@ Options:
 """
 
 import contextlib
+import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -34,7 +36,7 @@ from pathlib import Path
 from typing import IO, Any
 
 if __package__:
-    from .utils.claude_usage import invocation_usage, restored_totals
+    from .utils.claude_usage import invocation_usage, restored_totals, session_transcript
     from .utils.event_stream import stream_events
     from .utils.policy import (
         POLICY_BLOCKED_RC,
@@ -59,6 +61,7 @@ else:
     from utils.claude_usage import (  # type: ignore[import-not-found, no-redef]
         invocation_usage,
         restored_totals,
+        session_transcript,
     )
     from utils.event_stream import stream_events  # type: ignore[import-not-found, no-redef]
     from utils.policy import (  # type: ignore[import-not-found, no-redef]
@@ -339,12 +342,10 @@ def _extract_usage(
             **invocation,
         }
         if session_id:
-            cwd = os.getcwd()
-            proj_key = cwd.replace("/", "-").lstrip("-")
+            # Look up by session ID: sandboxed sessions are not under the cwd's entry.
             config_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
-            proj_dir = os.path.join(config_dir, "projects", f"-{proj_key}")
-            jsonl_path = os.path.join(proj_dir, f"{session_id}.jsonl")
-            if os.path.exists(jsonl_path):
+            jsonl_path = session_transcript(config_dir, session_id)
+            if jsonl_path is not None:
                 assistant_count = 0
                 tool_count = 0
                 with open(jsonl_path) as f:
@@ -383,6 +384,21 @@ def _extract_usage(
 def _die(msg: str) -> int:
     print(msg, file=sys.stderr)
     return 1
+
+
+def _sandbox_project_dir(config_dir: str, work_dir: str) -> tuple[str, str]:
+    """The ``projects/`` entry a sandboxed session is saved in, one per work dir.
+
+    Without it Claude cannot save the session and ``--resume`` fails (#273). The
+    launch dir's own entry stays read-only. Created first: srt skips missing paths.
+    """
+    base = os.path.realpath(work_dir or os.getcwd())
+    # A pipeline's work dir is <target>/.specular-output, so keep the target in the name.
+    label = re.sub(r"[^A-Za-z0-9]+", "-", "/".join(Path(base).parts[-2:])).strip("-")[-40:]
+    name = "-".join(filter(None, ["specular-sandbox", label, hashlib.sha256(base.encode()).hexdigest()[:12]]))
+    path = os.path.join(config_dir, "projects", name)
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    return name, path
 
 
 def main(argv: list[str]) -> int:
@@ -591,7 +607,15 @@ def main(argv: list[str]) -> int:
             # launch's flags. A path, not the text, keeps the cmdline clean.
             cmd += ["--append-system-prompt-file", system_prompt_file]
         cmd += settings_args
-        cmd = _maybe_wrap_sandbox(cmd, work_dir)
+        sandbox_write: list[str] = []
+        if os.environ.get("SPECULAR_SANDBOX", "").lower() == "on":
+            try:
+                project_name, project_dir = _sandbox_project_dir(os.environ["CLAUDE_CONFIG_DIR"], work_dir)
+            except OSError as exc:
+                return _die(f"claude-code adapter: cannot prepare Claude's session directory for the sandbox: {exc}")
+            os.environ["CLAUDE_CODE_PROJECT_DIR_NAME"] = project_name
+            sandbox_write = [project_dir]
+        cmd = _maybe_wrap_sandbox(cmd, work_dir, write=sandbox_write)
 
         # ── Run ──
         raw_json = _derived_path(log_file, ".raw.json")
