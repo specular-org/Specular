@@ -1223,7 +1223,9 @@ def findings_fragment_issue(content: str, confirmed_bugs: str | None = None) -> 
 
 
 def _confirmation_finding_statuses(content: str, *, impact_only: bool = True) -> dict[str, str] | None:
-    lines = content.splitlines()
+    # Only the disposition table counts; a table quoted inside Entry evidence does not.
+    first_detail = re.search(r"(?m)^##\s+(?:Bug|Entry)\s+\d+\s*:", content)
+    lines = content[: first_detail.start() if first_detail else len(content)].splitlines()
     headers = [
         index
         for index, line in enumerate(lines)

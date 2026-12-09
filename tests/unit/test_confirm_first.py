@@ -165,6 +165,14 @@ class TestSeal(Case):
         self.save(scenario("CR-2", 2), "FALSE POSITIVE")  # the late pass may confirm it
         self.assertEqual(CF.load(self.work).statuses["CR-2"], "INCOMPLETE")
 
+    def test_rows_quoted_in_entry_evidence_are_not_dispositions(self) -> None:
+        self.scenario_pass()
+        report = self.work / "confirmed-bugs.md"
+        quoted = "\n## Entry 1: CR-1\n\nAn earlier run reported:\n\n| 7 | CR-2 | INCOMPLETE | no |\n"
+        report.write_text(report.read_text() + quoted)
+        self.assertEqual(CF.unfinished(self.work), [])
+        self.assertEqual(CF.seal(self.work).statuses, {"CR-1": "REPRODUCED", "CR-2": "FALSE POSITIVE"})
+
     def test_interrupted_seal_is_completed(self) -> None:
         self.scenario_pass()
         staging = self.work / ".confirm-first.tmp"
