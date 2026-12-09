@@ -61,12 +61,22 @@ command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# Input ended before a question was answered, e.g. a script piped too few
+# answers. Stop setup instead of asking again forever. Inside $(...), this ends
+# the subshell, and set -e in the caller then ends setup.
+input_ended() {
+  print_error "Input ended before an answer to: $1" >&2
+  exit 1
+}
+
 # Prompt user with a yes/no question. Returns 0 for yes, 1 for no.
 ask_yn() {
   local prompt="$1"
   local answer
   while true; do
-    read -rp "$(echo -e "${BLUE}[?]${NC} ${prompt} (y/n): ")" answer
+    if ! read -rp "$(echo -e "${BLUE}[?]${NC} ${prompt} (y/n): ")" answer && [[ -z "$answer" ]]; then
+      input_ended "$prompt"
+    fi
     case "$answer" in
       [Yy]|[Yy][Ee][Ss]) return 0 ;;
       [Nn]|[Nn][Oo]) return 1 ;;
@@ -77,10 +87,12 @@ ask_yn() {
 
 # Prompt user to choose global or local install. Prints "global" or "local".
 ask_scope() {
-  local agent_name="$1"
+  local question="Install $1 skills globally (all projects) or locally (this Specular checkout only)?"
   local answer
   while true; do
-    read -rp "$(echo -e "${BLUE}[?]${NC} Install ${agent_name} skills globally (all projects) or locally (this Specular checkout only)? (global/local): ")" answer
+    if ! read -rp "$(echo -e "${BLUE}[?]${NC} ${question} (global/local): ")" answer && [[ -z "$answer" ]]; then
+      input_ended "$question"
+    fi
     case "$answer" in
       [Gg]|[Gg][Ll][Oo][Bb][Aa][Ll]) echo "global"; return 0 ;;
       [Ll]|[Ll][Oo][Cc][Aa][Ll]) echo "local"; return 0 ;;
@@ -96,7 +108,9 @@ ask_codex_install() {
   echo "          Codex installs plugins for the current profile, making them available across projects." >&2
   echo "          Rerun specular setup and choose plugin again to update it." >&2
   while true; do
-    read -rp "$(echo -e "${BLUE}[?]${NC} Install Specular for Codex? (y/n/plugin): ")" answer
+    if ! read -rp "$(echo -e "${BLUE}[?]${NC} Install Specular for Codex? (y/n/plugin): ")" answer && [[ -z "$answer" ]]; then
+      input_ended "Install Specular for Codex?"
+    fi
     case "$answer" in
       [Yy]|[Yy][Ee][Ss]) echo "separate"; return 0 ;;
       [Nn]|[Nn][Oo]) echo "skip"; return 0 ;;

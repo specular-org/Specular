@@ -350,6 +350,24 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
                 self.assertIn(f"--target\t{root / destination}\t", skill_targets[0] + "\t")
                 self.assertNotIn("Local skills are discoverable only", result.stdout)
 
+    def test_input_ending_before_an_answer_stops_setup(self) -> None:
+        # Claude Code's yes/no question, the agy scope question and the Codex install question.
+        for agent, user_input in (("claude", ""), ("agy", "y\n"), ("codex", "")):
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as tmp:
+                result, commands = self.run_setup(Path(tmp), {agent}, user_input)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("Input ended before an answer to:", result.stderr)
+                self.assertNotIn("Please answer", result.stdout + result.stderr)
+                self.assertNotIn("src/specular/skill_install.py", commands)
+
+    def test_last_answer_without_a_newline_is_used(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result, commands = self.run_setup(Path(tmp), {"opencode"}, "y")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("src/specular/skill_install.py", commands)
+
     def test_only_agents_on_path_are_prompted(self) -> None:
         for installed_agent in self.AGENT_PROMPTS:
             with self.subTest(installed_agent=installed_agent), tempfile.TemporaryDirectory() as tmp:
