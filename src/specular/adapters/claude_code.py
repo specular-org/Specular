@@ -412,7 +412,8 @@ def _sandbox_project_dir(config_dir: str, work_dir: str) -> tuple[str, str]:
     """
     base = os.path.realpath(work_dir or os.getcwd())
     # A pipeline's work dir is <target>/.specular-output, so keep the target in the name.
-    label = re.sub(r"[^A-Za-z0-9]+", "-", "/".join(Path(base).parts[-2:])).strip("-")[-40:]
+    # Claude ignores a name over 64 characters: 17 + 34 + 1 + 12.
+    label = re.sub(r"[^A-Za-z0-9]+", "-", "/".join(Path(base).parts[-2:])).strip("-")[-34:]
     name = f"specular-sandbox-{label}-{hashlib.sha256(base.encode()).hexdigest()[:12]}"
     path = os.path.join(config_dir, "projects", name)
     os.makedirs(path, mode=0o700, exist_ok=True)

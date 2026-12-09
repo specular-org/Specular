@@ -1689,6 +1689,15 @@ class ClaudeCodeAdapter(AdapterCase):
                 self.assertEqual(writes, [str(project_dir)])
                 self.assertEqual(run["argv"][:2], ["--print", "--dangerously-skip-permissions"])
 
+    def test_sandbox_project_dir_name_stays_within_claudes_limit(self) -> None:
+        # Claude Code ignores a CLAUDE_CODE_PROJECT_DIR_NAME over 64 characters.
+        base = self.sandbox()
+        work = base / ("long-target-name-" * 4) / ".specular-output"
+        work.mkdir(parents=True)
+        run, _, name = self._run_sandboxed(base, "on", work)
+        self.assertEqual(run["returncode"], 0, run["stderr"])
+        self.assertRegex(name, r"^[A-Za-z0-9-]{1,64}$")
+
     def test_sandbox_project_dir_is_shared_within_a_work_dir_only(self) -> None:
         base = self.sandbox()
         first, second = base / "a", base / "b"
