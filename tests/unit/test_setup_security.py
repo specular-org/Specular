@@ -337,6 +337,19 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
                     self.assertIn(f"\t{root / 'home/.gemini/config/mcp_config.json'}\t", line)
                     self.assertTrue(line.endswith("\t1800"), line)
 
+    def test_scope_answer_after_an_invalid_one_is_used(self) -> None:
+        for agent, destination in (("claude", "home/.claude/skills"), ("agy", "home/.gemini/config/skills")):
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result, commands = self.run_setup(root, {agent}, "y\nboth\nglobal\n")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Please answer global or local.", result.stderr)
+                skill_targets = [line for line in commands.splitlines() if "src/specular/skill_install.py" in line]
+                self.assertEqual(len(skill_targets), 1)
+                self.assertIn(f"--target\t{root / destination}\t", skill_targets[0] + "\t")
+                self.assertNotIn("Local skills are discoverable only", result.stdout)
+
     def test_only_agents_on_path_are_prompted(self) -> None:
         for installed_agent in self.AGENT_PROMPTS:
             with self.subTest(installed_agent=installed_agent), tempfile.TemporaryDirectory() as tmp:

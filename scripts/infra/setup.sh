@@ -84,7 +84,7 @@ ask_scope() {
     case "$answer" in
       [Gg]|[Gg][Ll][Oo][Bb][Aa][Ll]) echo "global"; return 0 ;;
       [Ll]|[Ll][Oo][Cc][Aa][Ll]) echo "local"; return 0 ;;
-      *) echo "  Please answer global or local." ;;
+      *) echo "  Please answer global or local." >&2 ;;
     esac
   done
 }
