@@ -445,11 +445,25 @@ run_codex() {
   # build); the inner --dangerously-bypass-approvals-and-sandbox stays (YOLO,
   # no nested second sandbox). Backend path repo-relative, overridable.
   local -a cmd=()
+  local sandbox_sqlite_home=""
   if [[ "${SPECULAR_SANDBOX:-}" =~ ^[Oo][Nn]$ ]]; then
     local backend
     backend="${SPECULAR_SANDBOX_BACKEND:-$adapter_dir/../sandbox/backend.mjs}"
     cmd+=(node "$backend" --workspace "${SPECULAR_WORK_DIR:-$PWD}")
     [[ -n "${SPECULAR_SANDBOX_CONFIG:-}" ]] && cmd+=(--config "$SPECULAR_SANDBOX_CONFIG")
+    # Codex exits unless it can write these. Its SQLite file names change between
+    # versions, so they get their own folder. srt needs existing, real paths.
+    local codex_home="${CODEX_HOME:-$HOME/.codex}" sessions_dir locks_dir
+    if ! { mkdir -p "$codex_home/sessions" "$codex_home/thread-writer-locks" "$codex_home/specular-sandbox-state" \
+      && { [[ -e "$codex_home/installation_id" ]] || : > "$codex_home/installation_id"; } \
+      && sessions_dir="$(cd -P "$codex_home/sessions" && pwd)" \
+      && locks_dir="$(cd -P "$codex_home/thread-writer-locks" && pwd)" \
+      && sandbox_sqlite_home="$(cd -P "$codex_home/specular-sandbox-state" && pwd)" \
+      && codex_home="$(cd -P "$codex_home" && pwd)"; }; then
+      echo "codex adapter: cannot prepare $codex_home for the sandbox" >&2
+      return 1
+    fi
+    cmd+=(--write "$sessions_dir" --write "$locks_dir" --write "$codex_home/installation_id" --write "$sandbox_sqlite_home")
     cmd+=(--)
   fi
   local code_mode_enabled=""
@@ -480,6 +494,8 @@ run_codex() {
   cmd+=(codex exec --dangerously-bypass-approvals-and-sandbox --output-last-message "$last_message_file")
   # Keep one large tool result from jumping past Codex's auto-compaction point.
   cmd+=(-c "tool_output_token_limit=10000")
+  # -c also beats a sqlite_home in config.toml.
+  [[ -n "$sandbox_sqlite_home" ]] && cmd+=(-c "sqlite_home=$sandbox_sqlite_home")
   # Context-control phases (specular.context_control.CONTEXT_CONTROL_PHASES) get the context tools.
   if [[ ( "${SPECULAR_PHASE:-}" == "incremental" || "${SPECULAR_PHASE:-}" == "main" ) && -n "${SPECULAR_CONTEXT_CODEX_CONFIG:-}" ]]; then
     cmd+=(-c "mcp_servers.specular_context=$SPECULAR_CONTEXT_CODEX_CONFIG")

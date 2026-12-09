@@ -33,7 +33,9 @@ backend.mjs --workspace DIR [--config PATH] [--write PATH]... [--allow-pty] -- C
 `--write` adds a writable path for one run; an agent adapter uses it for the
 agent's own state (Cursor CLI: this workspace's chats and project data;
 Antigravity CLI: `~/.gemini/antigravity-cli`; GitHub Copilot CLI: the session it
-runs and its session database). `--allow-pty` lets one run open
+runs and its session database; Codex: `sessions/`, `thread-writer-locks/` and
+`installation_id` in `CODEX_HOME`, and its SQLite state, which the adapter keeps
+in `CODEX_HOME/specular-sandbox-state` while sandboxed). `--allow-pty` lets one run open
 pseudo-terminals on macOS (srt's `allowPty`); Antigravity CLI runs its shell
 commands in one. It also allows the other `/dev/ttys*` devices, so only an
 adapter that needs it passes it.

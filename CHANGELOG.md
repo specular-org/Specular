@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - In the agent sandbox on macOS, Go programs such as `gh` can now verify TLS certificates; they failed with `x509: OSStatus -26276`.
 - Codex now runs in the agent sandbox when `SPECULAR_SANDBOX` is set to `ON` or `On`; it ran without the sandbox and without a warning.
+- Codex now starts in the agent sandbox; it exited at startup with `Read-only file system` (`Operation not permitted` on macOS) because it could not write its own state.
 - In the agent sandbox, Claude Code can now resume its session; the session was not saved, so a retried turn failed with `No conversation found with session ID`.
 - The turn and tool-use counts in Claude Code's `.usage.json` are now filled in when the working directory's path contains characters such as `_` or `.`.
 

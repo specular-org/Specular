@@ -169,6 +169,101 @@ class CodexAdapter(AdapterCase):
                 wrapped = [call for call in calls if call.startswith(str(base / "backend.mjs"))]
                 self.assertEqual(bool(wrapped), sandboxed, calls)
 
+    def _run_sandboxed(self, base: Path, env: dict[str, str]) -> tuple[AdapterRun, list[str]]:
+        bindir = base / "bin"
+        bindir.mkdir(exist_ok=True)
+        node = bindir / "node"
+        node.write_text(
+            "#!/usr/bin/env bash\n"
+            ': > "$SANDBOX_ARGV"\n'
+            'while [[ "$1" != "--" ]]; do printf "%s\\n" "$1" >> "$SANDBOX_ARGV"; shift; done\n'
+            "shift\n"
+            'exec "$@"\n'
+        )
+        node.chmod(0o755)
+        sandbox_argv = base / "sandbox-argv.txt"
+        result = self.run_adapter(
+            self.CMD,
+            self.base_flags(base),
+            fake_name="codex",
+            fixture_text='{"type":"turn.completed","usage":{}}',
+            env_extra={
+                "SPECULAR_SANDBOX_BACKEND": str(base / "backend.mjs"),
+                "SANDBOX_ARGV": str(sandbox_argv),
+                **env,
+            },
+            run_dir=base,
+        )
+        return result, sandbox_argv.read_text().splitlines() if sandbox_argv.exists() else []
+
+    def test_sandbox_lets_codex_write_only_its_sessions_and_state(self) -> None:
+        for codex_home in ("default", "set"):
+            with self.subTest(codex_home=codex_home):
+                base = self.sandbox()
+                home = base / ".codex" if codex_home == "default" else base / "custom-codex-home"
+                env = {"SPECULAR_SANDBOX": "on"}
+                if codex_home == "set":
+                    env["CODEX_HOME"] = str(home)
+                result, sandbox_argv = self._run_sandboxed(base, env)
+                self.assertEqual(result["returncode"], 0, result["stderr"])
+                writes = [sandbox_argv[i + 1] for i, arg in enumerate(sandbox_argv) if arg == "--write"]
+                home = home.resolve()
+                state = home / "specular-sandbox-state"
+                self.assertEqual(
+                    writes,
+                    [
+                        str(home / "sessions"),
+                        str(home / "thread-writer-locks"),
+                        str(home / "installation_id"),
+                        str(state),
+                    ],
+                )
+                for path in writes:
+                    self.assertTrue(Path(path).exists(), path)
+                self.assertIn(f"sqlite_home={state}", result["argv"])
+                self.assertEqual(result["argv"][result["argv"].index(f"sqlite_home={state}") - 1], "-c")
+
+    def test_sandbox_grants_codex_state_by_its_real_path(self) -> None:
+        base = self.sandbox()
+        real = base / "dotfiles" / "codex"
+        real.mkdir(parents=True)
+        (real / "installation_id").write_text("existing-id\n")
+        (base / "codex-link").symlink_to(real)
+        real = real.resolve()
+        result, sandbox_argv = self._run_sandboxed(
+            base, {"SPECULAR_SANDBOX": "on", "CODEX_HOME": str(base / "codex-link")}
+        )
+        self.assertEqual(result["returncode"], 0, result["stderr"])
+        writes = [sandbox_argv[i + 1] for i, arg in enumerate(sandbox_argv) if arg == "--write"]
+        self.assertEqual(
+            writes,
+            [
+                str(real / "sessions"),
+                str(real / "thread-writer-locks"),
+                str(real / "installation_id"),
+                str(real / "specular-sandbox-state"),
+            ],
+        )
+        self.assertEqual((real / "installation_id").read_text(), "existing-id\n")
+
+    def test_sandbox_off_leaves_codex_state_alone(self) -> None:
+        base = self.sandbox()
+        result, sandbox_argv = self._run_sandboxed(base, {"SPECULAR_SANDBOX": "off"})
+        self.assertEqual(result["returncode"], 0, result["stderr"])
+        self.assertEqual(sandbox_argv, [])
+        self.assertFalse(any(arg.startswith("sqlite_home=") for arg in result["argv"]), result["argv"])
+        self.assertFalse((base / ".codex").exists())
+
+    def test_sandbox_fails_before_launch_when_codex_state_cannot_be_made(self) -> None:
+        base = self.sandbox()
+        (base / ".codex").mkdir()
+        (base / ".codex" / "sessions").write_text("not a directory\n")
+        result, sandbox_argv = self._run_sandboxed(base, {"SPECULAR_SANDBOX": "on"})
+        self.assertEqual(result["returncode"], 1)
+        self.assertIn("cannot prepare", result["stderr"])
+        self.assertEqual(result["argv"], [])
+        self.assertEqual(sandbox_argv, [])
+
     def test_stop_gate_reset_uses_worker_scope(self) -> None:
         base = self.sandbox()
         target = base / "target"
