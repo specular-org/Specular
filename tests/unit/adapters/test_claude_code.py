@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from typing import Any, TypedDict
 
+from specular.adapters import claude_code
 from specular.adapters.utils.transient import TRANSIENT_FAILURE_RC
 
 from .harness import (
@@ -1621,7 +1622,13 @@ class ClaudeCodeAdapter(AdapterCase):
                     self.assertNotIn(key, usage)
 
     def _run_sandboxed(
-        self, base: Path, sandbox: str | None, work_dir: Path, flags: tuple[str, ...] = (), version: str = ""
+        self,
+        base: Path,
+        sandbox: str | None,
+        work_dir: Path,
+        flags: tuple[str, ...] = (),
+        version: str = "",
+        extra_env: dict[str, str] | None = None,
     ) -> tuple[AdapterRun, list[str], str]:
         """Run the adapter through a fake srt backend; return the run, the backend's
         argv (empty when unwrapped) and the CLAUDE_CODE_PROJECT_DIR_NAME claude saw."""
@@ -1655,6 +1662,7 @@ class ClaudeCodeAdapter(AdapterCase):
             env["SPECULAR_SANDBOX"] = sandbox
         if version:
             env["FAKE_CLAUDE_VERSION"] = version
+        env.update(extra_env or {})
         for name in ("sandbox-argv.txt", "project-name.txt"):
             (base / name).unlink(missing_ok=True)
         run = self.run_adapter(
@@ -1749,6 +1757,43 @@ class ClaudeCodeAdapter(AdapterCase):
                 self.assertEqual(backend_argv, [])
                 self.assertEqual(name, "<unset>")
                 self.assertFalse((base / ".claude" / "projects").exists())
+                self.assertNotIn("--settings", run["argv"])
+
+    def test_sandbox_keeps_reading_the_launch_dirs_auto_memory(self) -> None:
+        base = self.sandbox()
+        run, _, _ = self._run_sandboxed(base, "on", base)
+        self.assertEqual(run["returncode"], 0, run["stderr"])
+        memory = base / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(base)) / "memory"
+        settings = json.loads(run["argv"][run["argv"].index("--settings") + 1])
+        self.assertEqual(settings, {"autoMemoryDirectory": str(memory)})
+
+    def test_sandbox_memory_setting_joins_the_stop_gate_settings(self) -> None:
+        base = self.sandbox()
+        work = base / "work"
+        work.mkdir()
+        run, _, _ = self._run_sandboxed(base, "on", work, extra_env={"SPECULAR_PHASE": "code_analysis"})
+        self.assertEqual(run["returncode"], 0, run["stderr"])
+        settings_file = work / ".stop-gate" / "claude-settings.json"
+        self.assertEqual(run["argv"].count("--settings"), 1)
+        self.assertEqual(run["argv"][run["argv"].index("--settings") + 1], str(settings_file))
+        settings = json.loads(settings_file.read_text())
+        self.assertIn("Stop", settings["hooks"])
+        self.assertTrue(settings["autoMemoryDirectory"].endswith("/memory"))
+
+    def test_launch_memory_dir_is_named_after_the_git_root(self) -> None:
+        base = self.sandbox()
+        repo, plain = base / "repo", base / "plain_dir.v2"
+        (repo / "sub").mkdir(parents=True)
+        plain.mkdir()
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", str(repo)], check=True)
+        subprocess.run([*git, "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        subprocess.run([*git, "-C", str(repo), "worktree", "add", "-q", str(base / "wt")], check=True)
+        (base / "link").symlink_to(repo)
+        for cwd, root in ((repo / "sub", repo), (base / "wt", repo), (base / "link" / "sub", repo), (plain, plain)):
+            with self.subTest(cwd=str(cwd.relative_to(base))):
+                key = re.sub(r"[^A-Za-z0-9]", "-", str(root))
+                self.assertEqual(claude_code._launch_memory_dir("/cfg", str(cwd)), f"/cfg/projects/{key}/memory")
 
     def test_sandbox_fails_before_launch_when_project_dir_cannot_be_made(self) -> None:
         base = self.sandbox()

@@ -420,6 +420,28 @@ def _sandbox_project_dir(config_dir: str, work_dir: str) -> tuple[str, str]:
     return name, os.path.realpath(path)  # srt matches physical paths (~/.claude may be a symlink)
 
 
+def _launch_memory_dir(config_dir: str, cwd: str) -> str:
+    """The auto memory dir Claude uses in *cwd* without ``CLAUDE_CODE_PROJECT_DIR_NAME``.
+
+    Claude names it after the git repository root (a linked worktree's main
+    checkout) or, outside a repository, after *cwd*.
+    """
+    root = os.path.realpath(cwd)
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        git = subprocess.run(
+            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        common = git.stdout.strip()
+        if git.returncode == 0 and os.path.basename(common) == ".git":
+            root = os.path.dirname(common)
+    return os.path.join(config_dir, "projects", re.sub(r"[^A-Za-z0-9]", "-", root), "memory")
+
+
 def main(argv: list[str]) -> int:
     prompt = ""
     prompt_file = ""
@@ -539,6 +561,11 @@ def main(argv: list[str]) -> int:
         # commands in the foreground; parallel foreground subagents still run
         # concurrently. An explicit caller setting wins.
         os.environ.setdefault("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+        claude_settings: dict[str, Any] = {}
+        if os.environ.get("SPECULAR_SANDBOX", "").lower() == "on":
+            # The sandbox's own project dir (below) would also move auto memory;
+            # keep reading the memory Claude uses without the sandbox (read-only).
+            claude_settings["autoMemoryDirectory"] = _launch_memory_dir(os.environ["CLAUDE_CONFIG_DIR"], os.getcwd())
         # ── Stop gate (execution layer) ──
         # Generic gate interface: the phase launcher exports SPECULAR_PHASE +
         # SPECULAR_WORK_DIR (see src/specular/stop_gate.py). Parallel workers may
@@ -570,7 +597,7 @@ def main(argv: list[str]) -> int:
                 hook = {"type": "command", "command": f"python3 {shlex.quote(gate)} claude", "timeout": 60}
                 settings_path = os.path.join(state_dir, "claude-settings.json")
                 with open(settings_path, "w") as sf:
-                    json.dump({"hooks": {"Stop": [{"hooks": [hook]}]}}, sf, indent=2)
+                    json.dump({**claude_settings, "hooks": {"Stop": [{"hooks": [hook]}]}}, sf, indent=2)
                     sf.write("\n")
                 settings_args = ["--settings", settings_path]
             except OSError as e:  # fail-open: a broken gate must never wedge the run
@@ -578,6 +605,8 @@ def main(argv: list[str]) -> int:
                 print(
                     f"claude-code adapter: stop-gate setup failed ({e}); continuing without the gate", file=sys.stderr
                 )
+        if claude_settings and not settings_args:
+            settings_args = ["--settings", json.dumps(claude_settings)]
 
         # ── Build command ──
         activity_log = os.environ.get("SPECULAR_ACTIVITY_LOG", "")
