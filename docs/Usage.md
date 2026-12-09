@@ -92,8 +92,11 @@ More precisely, setup manages:
 | GitHub Copilot CLI | Installs skills and, with Copilot CLI 1.0.21+, registers all three MCP servers |
 | Cursor CLI | Installs skills into `~/.cursor/skills` and adds all three MCP servers to `~/.cursor/mcp.json`; see [Cursor CLI](cursor-cli.md#skills-and-mcp-servers) |
 | Kiro CLI | Installs skills into `~/.kiro/skills` and adds all three MCP servers with `kiro-cli mcp add`; see [Kiro CLI](kiro-cli.md#skills-and-mcp-servers) |
+| OpenCode | Installs skills into `$XDG_CONFIG_HOME/opencode/skills` (default `~/.config/opencode/skills`); registers no MCP servers |
+| Pi | Installs skills into `$PI_CODING_AGENT_DIR/skills` (default `~/.pi/agent/skills`); registers no MCP servers |
+| Antigravity CLI | Installs skills into `~/.gemini/config/skills` (global) or the checkout's `.agents/skills` (local), and adds all three MCP servers to `~/.gemini/config/mcp_config.json` with `agy mcp add`, each with a 30-minute `timeoutSeconds` |
 
-For Codex, the global/local choice applies only to skills installed separately with `y`; separate MCP registration and plugin installation use the active Codex profile. Copilot MCP registration is user-level and follows `COPILOT_HOME`; its global/local setup choice also controls only where skills are installed. Setup leaves an existing same-named MCP server unchanged and reports the conflict instead of overwriting it. Older Copilot CLI versions still install the skills, but MCP registration is skipped with an upgrade warning.
+For Codex, the global/local choice applies only to skills installed separately with `y`; separate MCP registration and plugin installation use the active Codex profile. Copilot MCP registration is user-level and follows `COPILOT_HOME`; its global/local setup choice also controls only where skills are installed. For Claude Code, Copilot CLI, Cursor CLI, and Kiro CLI, setup leaves an existing same-named MCP server unchanged and reports the conflict instead of overwriting it. For Codex and Antigravity CLI, `codex mcp add` and `agy mcp add` replace a same-named server. For Antigravity CLI, setup then sets the entry's `timeoutSeconds` unless the entry already has its own. Older Copilot CLI versions still install the skills, but MCP registration is skipped with an upgrade warning.
 
 Setup does **not** install `uv`, Python, a JDK, Maven, Git, `gh`, an agent CLI, target-language dependencies, GNU coreutils, or the optional sandbox dependencies. It does not install the `specular` command either; that is the `uv tool install -e .` step above.
 

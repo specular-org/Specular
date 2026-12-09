@@ -314,6 +314,60 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
             self.assertNotIn("--force", line)  # an existing entry of that name is left alone
             self.assertIn(f"SPECULAR_ROOT={root}", line)
 
+    def test_agy_setup_installs_skills_in_chosen_scope_and_mcp_servers_with_timeout(self) -> None:
+        for scope, destination in (("global", "home/.gemini/config/skills"), ("local", ".agents/skills")):
+            with self.subTest(scope=scope), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result, commands = self.run_setup(root, {"agy"}, f"y\n{scope}\n")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                skill_targets = [line for line in commands.splitlines() if "src/specular/skill_install.py" in line]
+                self.assertEqual(len(skill_targets), 1)
+                self.assertIn(f"--target\t{root / destination}\t", skill_targets[0] + "\t")
+                self.assertNotIn("--shadow-root", skill_targets[0])
+                warning = "Local skills are discoverable only when the agent starts in"
+                self.assertEqual(warning in result.stdout, scope == "local")
+                mcp_adds = [line for line in commands.splitlines() if line.startswith("agy\tmcp\tadd\t")]
+                self.assertEqual(len(mcp_adds), 3)
+                for line in mcp_adds:
+                    self.assertIn(f"--env\tSPECULAR_ROOT={root}", line)
+                timeouts = [line for line in commands.splitlines() if "setup_agy_mcp_timeout.py\t" in line]
+                self.assertEqual(len(timeouts), 3)
+                for line in timeouts:
+                    self.assertIn(f"\t{root / 'home/.gemini/config/mcp_config.json'}\t", line)
+                    self.assertTrue(line.endswith("\t1800"), line)
+
+    def test_scope_answer_after_an_invalid_one_is_used(self) -> None:
+        for agent, destination in (("claude", "home/.claude/skills"), ("agy", "home/.gemini/config/skills")):
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result, commands = self.run_setup(root, {agent}, "y\nboth\nglobal\n")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Please answer global or local.", result.stderr)
+                skill_targets = [line for line in commands.splitlines() if "src/specular/skill_install.py" in line]
+                self.assertEqual(len(skill_targets), 1)
+                self.assertIn(f"--target\t{root / destination}\t", skill_targets[0] + "\t")
+                self.assertNotIn("Local skills are discoverable only", result.stdout)
+
+    def test_input_ending_before_an_answer_stops_setup(self) -> None:
+        # Claude Code's yes/no question, the agy scope question and the Codex install question.
+        for agent, user_input in (("claude", ""), ("agy", "y\n"), ("codex", "")):
+            with self.subTest(agent=agent), tempfile.TemporaryDirectory() as tmp:
+                result, commands = self.run_setup(Path(tmp), {agent}, user_input)
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("Input ended before an answer to:", result.stderr)
+                self.assertNotIn("Please answer", result.stdout + result.stderr)
+                self.assertNotIn("src/specular/skill_install.py", commands)
+
+    def test_last_answer_without_a_newline_is_used(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result, commands = self.run_setup(Path(tmp), {"opencode"}, "y")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("src/specular/skill_install.py", commands)
+
     def test_only_agents_on_path_are_prompted(self) -> None:
         for installed_agent in self.AGENT_PROMPTS:
             with self.subTest(installed_agent=installed_agent), tempfile.TemporaryDirectory() as tmp:
