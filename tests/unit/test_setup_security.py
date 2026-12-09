@@ -314,6 +314,29 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
             self.assertNotIn("--force", line)  # an existing entry of that name is left alone
             self.assertIn(f"SPECULAR_ROOT={root}", line)
 
+    def test_agy_setup_installs_skills_in_chosen_scope_and_mcp_servers_with_timeout(self) -> None:
+        for scope, destination in (("global", "home/.gemini/config/skills"), ("local", ".agents/skills")):
+            with self.subTest(scope=scope), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result, commands = self.run_setup(root, {"agy"}, f"y\n{scope}\n")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                skill_targets = [line for line in commands.splitlines() if "src/specular/skill_install.py" in line]
+                self.assertEqual(len(skill_targets), 1)
+                self.assertIn(f"--target\t{root / destination}\t", skill_targets[0] + "\t")
+                self.assertNotIn("--shadow-root", skill_targets[0])
+                warning = "Local skills are discoverable only when the agent starts in"
+                self.assertEqual(warning in result.stdout, scope == "local")
+                mcp_adds = [line for line in commands.splitlines() if line.startswith("agy\tmcp\tadd\t")]
+                self.assertEqual(len(mcp_adds), 3)
+                for line in mcp_adds:
+                    self.assertIn(f"--env\tSPECULAR_ROOT={root}", line)
+                timeouts = [line for line in commands.splitlines() if "setup_agy_mcp_timeout.py\t" in line]
+                self.assertEqual(len(timeouts), 3)
+                for line in timeouts:
+                    self.assertIn(f"\t{root / 'home/.gemini/config/mcp_config.json'}\t", line)
+                    self.assertTrue(line.endswith("\t1800"), line)
+
     def test_only_agents_on_path_are_prompted(self) -> None:
         for installed_agent in self.AGENT_PROMPTS:
             with self.subTest(installed_agent=installed_agent), tempfile.TemporaryDirectory() as tmp:

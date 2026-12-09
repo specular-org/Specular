@@ -196,11 +196,27 @@ setup_agy_mcp() {
   local rc=$?
   set -e
 
-  if [[ $rc -eq 0 ]]; then
-    print_success "agy MCP configured: $mcp_name"
-  else
+  if [[ $rc -ne 0 ]]; then
     print_warning "agy MCP auto-config failed. Run manually:"
     echo "  agy mcp add --env SPECULAR_ROOT=$project_root $mcp_name $python_path $server_path"
+    echo "  Then set \"timeoutSeconds\": $AGY_MCP_TIMEOUT_SECONDS in the \"$mcp_name\" entry in $AGY_MCP_CONFIG"
+    return 0
+  fi
+  print_success "agy MCP configured: $mcp_name"
+
+  # `agy mcp add` has no timeout option; set it in the entry the command wrote.
+  local timeout_output
+  local timeout_rc
+  set +e
+  timeout_output="$(python3 -I "$SCRIPT_DIR/setup_agy_mcp_timeout.py" \
+    "$AGY_MCP_CONFIG" "$mcp_name" "$project_root" "$python_path" "$server_path" \
+    "$AGY_MCP_TIMEOUT_SECONDS" 2>&1)"
+  timeout_rc=$?
+  set -e
+  if [[ $timeout_rc -eq 0 ]]; then
+    print_success "$timeout_output"
+  else
+    print_warning "$timeout_output"
   fi
 }
 
@@ -314,6 +330,15 @@ CODEX_PLUGIN_ROOT="$PROJECT_ROOT/.specular-codex"
 # Match the launcher's --claude-alias contract exactly: NAME uses ~/.NAME.
 CLAUDE_USER_CONFIG_DIR="$HOME/.${CLAUDE_ALIAS:-claude}"
 COPILOT_USER_CONFIG_DIR="${COPILOT_HOME:-$HOME/.copilot}"
+AGY_MCP_CONFIG="$HOME/.gemini/config/mcp_config.json"
+# agy allows an MCP tool call 3 minutes (and a server 5 minutes to connect)
+# unless the server's timeoutSeconds replaces both limits. The TLC-backed tools
+# stop TLC at their own `timeout` argument: 300 s by default, and the trace
+# validation guide suggests up to 1200 s for long traces; run_trace_debugging
+# also waits up to 60 s for TLC to start. 30 minutes covers that with margin,
+# so the tool's own timeout result reaches the agent first. A negative value
+# would also drop the connect limit.
+AGY_MCP_TIMEOUT_SECONDS=1800
 
 print_status "Project root: $PROJECT_ROOT"
 
@@ -542,7 +567,18 @@ for agent in opencode pi agy; do
       opencode) setup_skills "${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills" "$SKILLS_SOURCE" ;;
       pi) setup_skills "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills" "$SKILLS_SOURCE" ;;
       agy)
-        setup_skills "$PROJECT_ROOT/.agents/skills" "$SKILLS_SOURCE"
+        scope="$(ask_scope "Antigravity CLI")"
+        if [[ "$scope" == "global" ]]; then
+          # Read by both the Antigravity app and agy. Newer agy versions also
+          # read ~/.agents/skills, where Codex or Copilot setup may have put
+          # another checkout's skills; a skill here takes precedence over those.
+          setup_skills "$HOME/.gemini/config/skills" "$SKILLS_SOURCE"
+        else
+          # Workspace skills take precedence over global ones, so no global
+          # copy needs removing (unlike Claude Code's --shadow-root).
+          setup_skills "$PROJECT_ROOT/.agents/skills" "$SKILLS_SOURCE"
+          warn_local_skills_scope
+        fi
         for entry in "${MCP_SERVERS[@]}"; do
           IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
           setup_agy_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
