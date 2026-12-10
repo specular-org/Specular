@@ -149,6 +149,7 @@ load_copilot_help() {
 
 ADAPTER_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SPECULAR_SRC="$ADAPTER_DIR/../../../src"
+python3 -I "$SPECULAR_SRC/specular/adapters/utils/switches.py" || exit 1
 
 # ── Build command ──
 #

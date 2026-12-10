@@ -311,6 +311,16 @@ class CodexAdapter(AdapterCase):
                 self.assertEqual((work / ".stop-gate" / "blocks").exists(), not armed)
                 self.assertFalse((base / ".codex").exists())
 
+    def test_invalid_switch_value_stops_before_codex_runs(self) -> None:
+        for name, value in (("SPECULAR_SANDBOX", "1"), ("SPECULAR_STOP_GATE", "0"), ("SPECULAR_RULES", "true")):
+            with self.subTest(name=name, value=value):
+                base = self.sandbox()
+                r = self.invoke(self.base_flags(base), env_extra={name: value})
+                self.assertEqual(r["returncode"], 1)
+                self.assertIn(f"{name} must be on or off, not '{value}'.", r["stderr"])
+                self.assertEqual(r["argv"], [])
+                self.assertFalse((base / ".codex").exists())
+
     def test_prompt_from_file_is_read(self) -> None:
         base = self.sandbox()
         r = self.invoke([self.with_prompt_file(base, "codex task\n"), f"--log={base}/out.log", "--max-turns=0"])

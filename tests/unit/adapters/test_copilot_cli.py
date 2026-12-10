@@ -1268,6 +1268,16 @@ class CopilotAdapter(AdapterCase):
                 self.assertEqual(args[:1], ["/x/backend.mjs"])
                 self.assertIn("--session-id", result["argv"])
 
+    def test_invalid_switch_value_stops_before_copilot_runs(self) -> None:
+        for value in ("1", "true", "yes"):
+            with self.subTest(sandbox=value):
+                base = self.sandbox()
+                result = self.invoke(self.base_flags(base), env_extra={"SPECULAR_SANDBOX": value})
+                self.assertEqual(result["returncode"], 1)
+                self.assertIn(f"SPECULAR_SANDBOX must be on or off, not '{value}'.", result["stderr"])
+                self.assertIn("set SPECULAR_SANDBOX=off or leave it unset", result["stderr"])
+                self.assertEqual(result["argv"], [])
+
     def test_help(self) -> None:
         r = self.invoke(["--help"])
         self.assertEqual(r["returncode"], 0)
