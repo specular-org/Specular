@@ -56,6 +56,7 @@ from specular import (
 from specular import quota as _quota
 from specular.adapters.utils.run_lock import inherited_run_lock_fds
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
+from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.agent_config import (
     AgentConfigError,
     AgentRouting,
@@ -4591,6 +4592,7 @@ def _invocation_boundary(invocation_id: str, status: str) -> str:
 
 def main(argv: list[str]) -> int:
     rename_check.exit_on_legacy_settings()
+    exit_on_invalid_switches()
     # bash echo flushed per line; python block-buffers when stdout is a pipe
     # (everything below runs through the tee), which would hold progress lines
     # in the buffer for the hours a phase blocks.

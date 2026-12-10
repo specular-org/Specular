@@ -6,6 +6,8 @@ import os
 import sys
 from collections.abc import Iterable
 
+from .switches import on as switch_on
+
 
 def wrap(cmd: list[str], work_dir: str, *, write: Iterable[str] = (), allow_pty: bool = False) -> list[str]:
     """Optionally wrap the agent command in the outer srt sandbox (M1.3).
@@ -18,7 +20,7 @@ def wrap(cmd: list[str], work_dir: str, *, write: Iterable[str] = (), allow_pty:
     ``write`` adds paths the agent itself must write for this run; ``allow_pty``
     lets it open pseudo-terminals (macOS), for an agent whose shell tool needs one.
     """
-    if os.environ.get("SPECULAR_SANDBOX", "").lower() != "on":
+    if not switch_on("SPECULAR_SANDBOX"):
         return cmd
     backend = os.environ.get("SPECULAR_SANDBOX_BACKEND") or os.path.normpath(
         os.path.join(
@@ -51,7 +53,7 @@ SUPPORTED_AGENTS = ("agy", "claude-code", "codex", "copilot-cli", "cursor-cli")
 
 def warn_unsupported(agents: Iterable[str]) -> None:
     """Warn about each agent that runs without the sandbox although ``SPECULAR_SANDBOX=on``."""
-    if os.environ.get("SPECULAR_SANDBOX", "").lower() != "on":
+    if not switch_on("SPECULAR_SANDBOX"):
         return
     for agent in sorted(set(agents) - set(SUPPORTED_AGENTS)):
         print(

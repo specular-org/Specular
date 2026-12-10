@@ -25,13 +25,13 @@ def test_guidance_is_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     assert section == "\n" + render("single-session/delegation", notes_dir="/W/notes")
     assert "`/W/notes/sub-<topic>.md`" in section and "{{" not in section
     assert delegation.delegation_pointer() == delegation.POINTER
-    for value in ("on", "1", "yes", "anything"):
+    for value in ("", "on", "ON", "On"):
         monkeypatch.setenv(delegation.DELEGATION_ENV, value)
         assert delegation.enabled()
 
 
-@pytest.mark.parametrize("value", ["off", "OFF", " 0 ", "false", "no"])
-def test_off_spellings_remove_section_and_pointer(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("value", ["off", "OFF", "Off"])
+def test_off_in_any_letter_case_removes_section_and_pointer(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(delegation.DELEGATION_ENV, value)
     assert not delegation.enabled()
     assert delegation.delegation_section(WORK) == "" and delegation.delegation_pointer() == ""

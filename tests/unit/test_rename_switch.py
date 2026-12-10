@@ -39,7 +39,7 @@ class TestLegacyEnvironment(unittest.TestCase):
         self.assertIn("SPECULA_SANDBOX -> SPECULAR_SANDBOX", err.getvalue())
 
     def test_clean_environment_passes(self) -> None:
-        rename_check.exit_on_legacy_settings({"SPECULAR_SANDBOX": "1", "PATH": "/bin"})
+        rename_check.exit_on_legacy_settings({"SPECULAR_SANDBOX": "off", "PATH": "/bin"})
 
 
 class TestLegacySandboxConfig(unittest.TestCase):

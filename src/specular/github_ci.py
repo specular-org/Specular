@@ -23,6 +23,7 @@ if __package__ in (None, ""):
 
 from specular import ci_init, ci_verdict, rename_check
 from specular.adapters.utils.run_lock import CI_EVENT_LOCK_FD_ENV
+from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.ci_identity import check_key
 from specular.ci_inheritance import candidate_for, inherit, matches_source, result_key
 from specular.ci_store import CIError, CIStore, git, read_json, write_json
@@ -469,6 +470,7 @@ class GitHubCI:
 
 def main(argv: list[str] | None = None) -> int:
     rename_check.exit_on_legacy_settings()
+    exit_on_invalid_switches()
     parser = argparse.ArgumentParser(
         prog="specular ci", description="Handle a GitHub event using the incremental CI workflow"
     )

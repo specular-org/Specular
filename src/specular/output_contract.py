@@ -47,8 +47,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from specular.adapters.utils.switches import on as switch_on
+
 STRICT_ENV = "SPECULAR_STRICT_OUTPUTS"
-_OFF_VALUES = frozenset({"0", "false", "no", "off"})
 
 # The single-session controller's per-target state; only single-session runs have it.
 MAIN_STATE_FILE = ".context-control/main-state.json"
@@ -117,8 +118,7 @@ class SanyUnavailable(RuntimeError):
 
 def strict() -> bool:
     """Whether ``SPECULAR_STRICT_OUTPUTS`` restores the full contract (default off)."""
-    value = os.environ.get(STRICT_ENV, "").strip().lower()
-    return bool(value) and value not in _OFF_VALUES
+    return switch_on(STRICT_ENV)
 
 
 def required_files(*, strict: bool) -> tuple[str, ...]:

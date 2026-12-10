@@ -29,6 +29,7 @@ if __package__:
     from .utils.json_cli import AdapterArgumentError, AdapterOptions, parse_options, run_json_cli
     from .utils.resume import ResumeStateError, read_session_id
     from .utils.sandbox import wrap as wrap_in_sandbox
+    from .utils.switches import on as switch_on
 else:
     from utils.json_cli import (  # type: ignore[import-not-found, no-redef]
         AdapterArgumentError,
@@ -38,6 +39,7 @@ else:
     )
     from utils.resume import ResumeStateError, read_session_id  # type: ignore[import-not-found, no-redef]
     from utils.sandbox import wrap as wrap_in_sandbox  # type: ignore[import-not-found, no-redef]
+    from utils.switches import on as switch_on  # type: ignore[import-not-found, no-redef]
 
 HELP = __doc__
 SPECULAR_ROOT = Path(__file__).resolve().parents[3]
@@ -152,7 +154,7 @@ def main(argv: list[str]) -> int:
         command += ["--effort", options.effort]
     for directory in _extra_workspace_dirs(child_env, Path.cwd()):
         command += ["--add-dir", directory]
-    if child_env.get("SPECULAR_SANDBOX", "").lower() == "on":
+    if switch_on("SPECULAR_SANDBOX", child_env):
         try:
             state_dir = _sandbox_state_dir(child_env)
         except OSError as exc:

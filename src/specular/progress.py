@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import stat
 import subprocess
 import time
@@ -11,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from specular.adapters.utils import event_stream
+from specular.adapters.utils.switches import on as switch_on
 from specular.adapters.utils.text import summary
 
 
@@ -56,7 +56,7 @@ class RunningAgent:
 
 
 def enabled() -> bool:
-    return os.environ.get("SPECULAR_PROGRESS", "").lower() not in {"0", "false", "no", "off"}
+    return switch_on("SPECULAR_PROGRESS")
 
 
 def file_stamp(path: Path) -> tuple[int, int] | None:

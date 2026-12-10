@@ -75,8 +75,8 @@ class RulesToggle(unittest.TestCase):
         quoted = f"Quote:\n{rules.rules_block()}"
         self.assertEqual(rules.with_rules(quoted), rules.rules_block() + rules.RULES_SEPARATOR + quoted)
 
-    def test_off_by_default_and_for_any_other_value(self) -> None:
-        for value in (None, "", "off", "OFF", " off ", "0", "false", "no", "maybe"):
+    def test_off_by_default_and_when_set_off(self) -> None:
+        for value in (None, "", "off", "OFF", "Off"):
             with self.subTest(value=value):
                 if value is None:
                     os.environ.pop(rules.RULES_ENV, None)
@@ -93,7 +93,7 @@ class RulesToggle(unittest.TestCase):
         self.assertEqual(rules.rules_identity(), "")
 
     def test_on_values_enable_rules(self) -> None:
-        for value in ("on", "ON", " on ", "1", "true", "yes"):
+        for value in ("on", "ON", "On"):
             with self.subTest(value=value):
                 os.environ[rules.RULES_ENV] = value
                 self.assertTrue(rules.enabled())

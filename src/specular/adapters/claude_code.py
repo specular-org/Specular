@@ -48,6 +48,7 @@ if __package__:
     from .utils.resume import ResumeStateError, capture_session_id, read_session_id
     from .utils.run_lock import inherited_run_lock_fds
     from .utils.sandbox import wrap as _maybe_wrap_sandbox
+    from .utils.switches import on as switch_on
     from .utils.text import failure_reason
     from .utils.transient import (
         AUTH_REFRESH_FAILURE_RC,
@@ -78,6 +79,7 @@ else:
     )
     from utils.run_lock import inherited_run_lock_fds  # type: ignore[import-not-found, no-redef]
     from utils.sandbox import wrap as _maybe_wrap_sandbox  # type: ignore[import-not-found, no-redef]
+    from utils.switches import on as switch_on  # type: ignore[import-not-found, no-redef]
     from utils.text import failure_reason  # type: ignore[import-not-found, no-redef]
     from utils.transient import (  # type: ignore[import-not-found, no-redef]
         AUTH_REFRESH_FAILURE_RC,
@@ -562,7 +564,7 @@ def main(argv: list[str]) -> int:
         # concurrently. An explicit caller setting wins.
         os.environ.setdefault("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
         claude_settings: dict[str, Any] = {}
-        if os.environ.get("SPECULAR_SANDBOX", "").lower() == "on":
+        if switch_on("SPECULAR_SANDBOX"):
             # The sandbox's own project dir (below) would also move auto memory;
             # keep reading the memory Claude uses without the sandbox (read-only).
             claude_settings["autoMemoryDirectory"] = _launch_memory_dir(os.environ["CLAUDE_CONFIG_DIR"], os.getcwd())
@@ -583,7 +585,7 @@ def main(argv: list[str]) -> int:
             work_dir
             and gate_work_dir
             and os.environ.get("SPECULAR_PHASE")
-            and os.environ.get("SPECULAR_STOP_GATE", "").lower() != "off"
+            and switch_on("SPECULAR_STOP_GATE")
             and os.path.isdir(work_dir)
             and os.path.isdir(gate_work_dir)
         ):
@@ -656,7 +658,7 @@ def main(argv: list[str]) -> int:
             cmd += ["--append-system-prompt-file", system_prompt_file]
         cmd += settings_args
         sandbox_write: list[str] = []
-        if os.environ.get("SPECULAR_SANDBOX", "").lower() == "on":
+        if switch_on("SPECULAR_SANDBOX"):
             try:
                 project_name, project_dir = _sandbox_project_dir(os.environ["CLAUDE_CONFIG_DIR"], work_dir)
             except OSError as exc:

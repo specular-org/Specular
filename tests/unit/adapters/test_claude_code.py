@@ -235,6 +235,19 @@ class ClaudeCodeAdapter(AdapterCase):
         self.assertTrue(settings.is_file())
         self.assertEqual(r["argv"][r["argv"].index("--settings") + 1], str(settings))
 
+    def test_invalid_switch_value_stops_before_claude_runs(self) -> None:
+        for name, value in (("SPECULAR_STOP_GATE", "0"), ("SPECULAR_SANDBOX", "1")):
+            with self.subTest(name=name, value=value):
+                base = self.sandbox()
+                (base / "target").mkdir()
+                r = self.invoke(
+                    self.base_flags(base),
+                    env_extra={"SPECULAR_PHASE": "main", "SPECULAR_WORK_DIR": str(base / "target"), name: value},
+                )
+                self.assertEqual(r["returncode"], 1)
+                self.assertIn(f"{name} must be on or off, not '{value}'.", r["stderr"])
+                self.assertEqual(r["argv"], [])
+
     def test_effort_model_budget_assembled(self) -> None:
         base = self.sandbox()
         r = self.invoke(self.base_flags(base) + ["--effort=high", "--model=opus", "--max-budget=10"])

@@ -43,6 +43,8 @@ from specular import brief as modeling_brief
 from specular import output_contract, policy_recovery, quota, rename_check, resumelib, tlc_tasks
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
+from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
+from specular.adapters.utils.switches import on as switch_on
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, TRANSIENT_FAILURE_RC
 from specular.agent_config import codex_profile_name_error
 from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES
@@ -747,7 +749,7 @@ def _refresh_target_indexes(ws: Workspace, names: list[str]) -> None:
 
 def _pin_sandbox_config(env: MutableMapping[str, str], launch_cwd: Path) -> None:
     """Resolve sandbox configuration before an agent changes directory."""
-    if env.get("SPECULAR_SANDBOX", "").lower() != "on":
+    if not switch_on("SPECULAR_SANDBOX", env):
         return
     launch_cwd = launch_cwd.expanduser().resolve()
     configured = env.get("SPECULAR_SANDBOX_CONFIG")
@@ -4534,6 +4536,7 @@ PHASES: dict[str, Phase] = {
 
 def main(argv: list[str]) -> int:
     rename_check.exit_on_legacy_settings()
+    exit_on_invalid_switches()
     # bash echo flushed per line; python block-buffers when stdout is a pipe
     # (launch_pipeline.sh tees everything), which would hold progress lines —
     # including the Monitor hint — in the buffer for the hours p.wait() blocks.

@@ -56,14 +56,14 @@ def calls(log: Path) -> list[str]:
 # ── strict switch ───────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("value", ["on", "ON", " 1 ", "true", "yes"])
-def test_strict_accepts_the_on_spellings(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("value", ["on", "ON", "On"])
+def test_strict_is_on_when_set_on_in_any_letter_case(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(oc.STRICT_ENV, value)
     assert oc.strict()
 
 
-@pytest.mark.parametrize("value", ["", "off", "OFF", "0", "false", "no"])
-def test_strict_is_off_by_default_and_for_the_off_spellings(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("value", ["", "off", "OFF", "Off"])
+def test_strict_is_off_by_default_and_when_set_off(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(oc.STRICT_ENV, value)
     assert not oc.strict()
 

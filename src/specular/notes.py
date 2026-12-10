@@ -14,9 +14,9 @@ section; single-session orchestration turns it on unless the variable is set.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
+from specular.adapters.utils.switches import on as switch_on
 from specular.prompts import PROMPTS_DIR, render
 
 NOTES_ENV = "SPECULAR_NOTES"
@@ -24,7 +24,6 @@ NOTES_DIRNAME = "notes"
 INDEX_FILENAME = "INDEX.md"
 NOTES_TEMPLATE = "optional/notes"
 WORKER_TEMPLATE = "optional/notes-worker"
-_ENABLED = frozenset({"1", "true", "yes", "on"})
 
 # Phase 1 opens the area. A prior attempt in the same workspace may have left
 # notes, so the agent reads (and verifies) rather than blindly trusting them.
@@ -40,7 +39,7 @@ _START_LATER = (
 
 def enabled() -> bool:
     """Whether the notes prompt sections are on (``SPECULAR_NOTES=on``; off by default)."""
-    return os.environ.get(NOTES_ENV, "").strip().lower() in _ENABLED
+    return switch_on(NOTES_ENV)
 
 
 def notes_dir(work_dir: Path) -> Path:

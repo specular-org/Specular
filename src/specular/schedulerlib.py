@@ -80,6 +80,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from specular import quota
+from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.agent_config import AgentConfigError, load_agent_routing
 
 SCRIPT_DIR = Path(__file__).resolve().parent  # src/specular
@@ -109,8 +110,8 @@ Options:
                       Cursor's billing cycle (default: 95); alias:
                       --threshold-long
                       (Cursor's usage is checked only with
-                      SPECULAR_CURSOR_QUOTA=1, Copilot's only with
-                      SPECULAR_COPILOT_QUOTA=1)
+                      SPECULAR_CURSOR_QUOTA=on, Copilot's only with
+                      SPECULAR_COPILOT_QUOTA=on)
   --windows N         Max resets to wait through (default: 3)
   --queue FILE     Task queue file (required)
   --max-turns N    Max agent turns per task (default: 0 = unlimited)
@@ -676,6 +677,7 @@ class Scheduler:
 
 
 def main(argv: list[str]) -> int:
+    exit_on_invalid_switches()
     return Scheduler().run(argv)
 
 

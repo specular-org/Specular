@@ -15,14 +15,13 @@ before the guidance existed.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
+from specular.adapters.utils.switches import on as switch_on
 from specular.notes import notes_dir
 from specular.prompts import render
 
 DELEGATION_ENV = "SPECULAR_DELEGATION"
-_DISABLED = frozenset({"0", "false", "no", "off"})
 POINTER = (
     "The Parallel Subagents guidance in your original prompt still applies: follow the skills' parallelization "
     "guidance, have each subagent record its results in its own notes file as it goes, re-cover any scope whose "
@@ -32,7 +31,7 @@ POINTER = (
 
 def enabled() -> bool:
     """Whether the delegation guidance is on (the default)."""
-    return os.environ.get(DELEGATION_ENV, "").strip().lower() not in _DISABLED
+    return switch_on(DELEGATION_ENV)
 
 
 def delegation_section(work_dir: Path) -> str:

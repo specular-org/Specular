@@ -37,6 +37,7 @@ if __package__:
     from .utils.json_cli import AdapterArgumentError, AdapterOptions, parse_options, run_json_cli
     from .utils.resume import ResumeStateError, read_session_id
     from .utils.sandbox import wrap as wrap_in_sandbox
+    from .utils.switches import on as switch_on
 else:
     from utils.json_cli import (  # type: ignore[import-not-found, no-redef]
         AdapterArgumentError,
@@ -46,6 +47,7 @@ else:
     )
     from utils.resume import ResumeStateError, read_session_id  # type: ignore[import-not-found, no-redef]
     from utils.sandbox import wrap as wrap_in_sandbox  # type: ignore[import-not-found, no-redef]
+    from utils.switches import on as switch_on  # type: ignore[import-not-found, no-redef]
 
 HELP = __doc__
 SPECULAR_ROOT = Path(__file__).resolve().parents[3]
@@ -346,7 +348,7 @@ def main(argv: list[str]) -> int:
         if servers:
             plugin_parent = Path(tempfile.mkdtemp(prefix="cursor-plugin-", dir=_plugin_location(child_env)))
             command += ["--plugin-dir", str(_write_plugin(plugin_parent, servers))]
-        if child_env.get("SPECULAR_SANDBOX", "").lower() == "on":
+        if switch_on("SPECULAR_SANDBOX", child_env):
             # On every launch, even with its own sandbox off, Cursor checks that sandbox
             # with a temporary policy file in CURSOR_SANDBOX_POLICY_DIR and exits if it
             # cannot write it. A directory private to this launch keeps the default,

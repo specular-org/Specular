@@ -22,6 +22,7 @@ from pathlib import Path
 if __package__ in (None, ""):  # run by path (the repo-root launcher)
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from specular import rename_check
+from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 
 PROG = "specular"
 VERSION = "1.6.0"
@@ -74,6 +75,7 @@ def _exec(argv: list[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     rename_check.exit_on_legacy_settings()
+    exit_on_invalid_switches()
     args = sys.argv[1:] if argv is None else argv
     if args == ["--version"]:
         sys.stdout.write(f"{PROG} {VERSION}\n")

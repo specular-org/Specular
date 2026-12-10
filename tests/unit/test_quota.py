@@ -318,7 +318,7 @@ class TestCursorQuota(unittest.TestCase):
             os.environ.pop("SPECULAR_CURSOR_QUOTA", None)
             self.assertIsNone(quota.check_for_agent("cursor-cli"))
             self.assertIn("SPECULAR_CURSOR_QUOTA", quota.no_check_reason("cursor-cli"))
-            os.environ["SPECULAR_CURSOR_QUOTA"] = "1"
+            os.environ["SPECULAR_CURSOR_QUOTA"] = "on"
             self.assertIs(quota.check_for_agent("cursor-cli"), quota.cursor_quota)
 
 
@@ -557,7 +557,7 @@ class TestCopilotQuota(unittest.TestCase):
             os.environ.pop("SPECULAR_COPILOT_QUOTA", None)
             self.assertIsNone(quota.check_for_agent("copilot-cli"))
             self.assertIn("SPECULAR_COPILOT_QUOTA", quota.no_check_reason("copilot-cli"))
-            os.environ["SPECULAR_COPILOT_QUOTA"] = "1"
+            os.environ["SPECULAR_COPILOT_QUOTA"] = "on"
             self.assertIs(quota.check_for_agent("copilot-cli"), quota.copilot_quota)
         self.assertNotIn("copilot-cli", quota.MODEL_DEPENDENT_CHECKS)  # one quota for every model
 

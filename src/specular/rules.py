@@ -18,20 +18,18 @@ session process.
 
 from __future__ import annotations
 
-import os
-
+from specular.adapters.utils.switches import on as switch_on
 from specular.prompts import PROMPTS_DIR
 
 RULES_ENV = "SPECULAR_RULES"
 RULES_TEMPLATE = "optional/rules.md"
 RULES_TITLE = "# Specular hard rules"
 RULES_SEPARATOR = "\n---\n\n"
-_ON_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 def enabled() -> bool:
     """Whether rule pinning is on (``SPECULAR_RULES=on``; off by default)."""
-    return os.environ.get(RULES_ENV, "").strip().lower() in _ON_VALUES
+    return switch_on(RULES_ENV)
 
 
 def rules_block() -> str:

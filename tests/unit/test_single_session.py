@@ -245,7 +245,7 @@ def test_prompt_toggles_are_stored_at_creation_and_restored_on_attach(monkeypatc
     document = created._resume_configuration_document()
     assert (document["rules"], document["notes"]) == (True, True)
     monkeypatch.setenv(rules.RULES_ENV, "off")
-    monkeypatch.setenv(NOTES_ENV, "0")
+    monkeypatch.setenv(NOTES_ENV, "off")
     legacy = parse(["--orchestration=phased", "t|g|l|r"])[0]._resume_configuration_document()
     assert "rules" not in legacy and "notes" not in legacy  # identical to runs from before the toggles
 
@@ -312,7 +312,7 @@ def test_delegation_is_stored_for_single_session_runs_and_restored_on_attach(mon
     assert document["delegation"] is True  # on by default
     phased = parse(["--orchestration=phased", "t|g|l|r"])[0]._resume_configuration_document()
     assert "delegation" not in phased  # phased configurations stay unchanged
-    monkeypatch.setenv(delegation.DELEGATION_ENV, "no")
+    monkeypatch.setenv(delegation.DELEGATION_ENV, "off")
     off = parse(["--orchestration=single-session", "t|g|l|r"])[0]._resume_configuration_document()
     assert "delegation" not in off
 

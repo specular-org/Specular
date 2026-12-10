@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from specular.adapters.utils.switches import on as switch_on
+
 RATE_LIMIT_RC = 75
 RATE_LIMIT_RETRIES = 2
 QUOTA_POLL_FALLBACK_SECONDS = 600.0
@@ -502,14 +504,14 @@ OPT_IN_CHECKS = {"cursor-cli": "SPECULAR_CURSOR_QUOTA", "copilot-cli": "SPECULAR
 
 def check_for_agent(agent: str) -> QuotaCheck | None:
     flag = OPT_IN_CHECKS.get(agent)
-    if flag and os.environ.get(flag, "").lower() not in {"1", "true", "yes", "on"}:
+    if flag and not switch_on(flag):
         return None
     return QUOTA_CHECKS.get(agent)
 
 
 def no_check_reason(agent: str) -> str:
     if agent in OPT_IN_CHECKS:
-        return f"off unless {OPT_IN_CHECKS[agent]}=1"
+        return f"off unless {OPT_IN_CHECKS[agent]}=on"
     return NO_QUOTA_CHECK.get(agent, "no usage query is known for this agent")
 
 
