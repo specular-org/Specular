@@ -20,7 +20,7 @@ On Linux, Copilot cannot create its session database, `session-store.db`, inside
 
 The cost is converted from the AI Credits Copilot records, at $0.01 per credit. It is the value of the usage: your bill may be lower when included or pooled credits cover it.
 
-Specular checks the Copilot quota only when `SPECULAR_COPILOT_QUOTA=1` is set, because the check talks to Copilot through an interface GitHub may still change. With it set, Specular reads the account's limited quotas, such as monthly premium requests; quotas that allow paid overage are not checked. Without it, or when the quota cannot be read, Specular waits one hour after a rate limit.
+Specular checks the Copilot quota only when `SPECULAR_COPILOT_QUOTA=on` is set, because the check talks to Copilot through an interface GitHub may still change. With it set, Specular reads the account's limited quotas, such as monthly premium requests; quotas that allow paid overage are not checked. Without it, or when the quota cannot be read, Specular waits one hour after a rate limit.
 
 ## Other notes
 

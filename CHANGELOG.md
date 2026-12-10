@@ -12,10 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports Antigravity CLI.
 - The optional agent sandbox now also supports GitHub Copilot CLI.
 - Antigravity CLI now has a usage check: before each phase and `specular batch` task, and after a rate limit, Specular reads its quota with `agy -p /usage` and waits for the weekly reset when the quota is over the threshold.
-- GitHub Copilot CLI has an opt-in usage check (`SPECULAR_COPILOT_QUOTA=1`): Specular asks the CLI for the account's Copilot quota before each phase and `specular batch` task and after a rate limit.
+- GitHub Copilot CLI has an opt-in usage check (`SPECULAR_COPILOT_QUOTA=on`): Specular asks the CLI for the account's Copilot quota before each phase and `specular batch` task and after a rate limit.
 
 ### Changed
 
+- On/off settings (`SPECULAR_SANDBOX`, `SPECULAR_STOP_GATE`, `SPECULAR_PROGRESS`, `SPECULAR_RULES`, `SPECULAR_NOTES`, `SPECULAR_DELEGATION`, `SPECULAR_STRICT_OUTPUTS`, `SPECULAR_COPILOT_QUOTA` and `SPECULAR_CURSOR_QUOTA`) now accept only `on` or `off`, in any letter case. Any other value, such as `1` or `true`, stops the run with an error that names the setting. Each setting used to accept its own set of values and ignore the rest without a warning, so `SPECULAR_SANDBOX=1` ran agents outside the sandbox.
 - `specular batch` now requires `--queue`. Without it, the command used to run `scripts/exp/tasks.queue`, a queue of Raft repositories kept in the checkout; that file is removed.
 - `specular setup` now asks whether to install the Antigravity CLI skills globally, into `~/.gemini/config/skills`, or locally, into the checkout's `.agents/skills`. It used to install them only locally, so `agy` started outside the checkout did not find them.
 

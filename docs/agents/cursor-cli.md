@@ -22,7 +22,7 @@ Cursor also reads `CURSOR_MODEL`; `cursor-agent models` lists the names. The rea
 
 Cursor reports no cost, so the summary leaves the cost of Cursor's work empty.
 
-Specular checks your Cursor plan usage only when `SPECULAR_CURSOR_QUOTA=1` is set, because the check reads an endpoint Cursor does not document, with the login from `cursor-agent login`. With it set, Specular waits for the billing cycle to reset when the plan usage for the run's model is above the threshold. Without it, or when the usage cannot be read (for example with `CURSOR_API_KEY`), Specular waits one hour after a rate limit.
+Specular checks your Cursor plan usage only when `SPECULAR_CURSOR_QUOTA=on` is set, because the check reads an endpoint Cursor does not document, with the login from `cursor-agent login`. With it set, Specular waits for the billing cycle to reset when the plan usage for the run's model is above the threshold. Without it, or when the usage cannot be read (for example with `CURSOR_API_KEY`), Specular waits one hour after a rate limit.
 
 ## Other notes
 
