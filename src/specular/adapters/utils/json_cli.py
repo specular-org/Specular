@@ -22,7 +22,7 @@ from .resume import capture_session_id
 from .run_lock import inherited_run_lock_fds
 from .text import failure_reason, summary
 from .transient import AUTH_REFRESH_FAILURE_RC, TRANSIENT_FAILURE_RC
-from .usage import augment_opencode_usage, augment_pi_usage
+from .usage import UsageTotals, augment_opencode_usage, augment_pi_usage
 
 RATE_LIMIT_RC = 75  # EX_TEMPFAIL; this is the scheduler contract in specular.quota.
 
@@ -144,20 +144,7 @@ def parse_options(
 
 
 def _empty_usage(adapter_name: str) -> dict[str, object]:
-    return {
-        "agent": adapter_name,
-        "session_id": None,
-        "session_file": None,
-        "total_cost_usd": None,
-        "usage": {
-            "input_tokens": 0,
-            "cached_input_tokens": 0,
-            "cache_write_input_tokens": 0,
-            "output_tokens": 0,
-            "reasoning_output_tokens": 0,
-            "total_tokens": 0,
-        },
-    }
+    return UsageTotals().as_payload(adapter_name)
 
 
 def _write_usage(path: Path, payload: dict[str, object]) -> bool:

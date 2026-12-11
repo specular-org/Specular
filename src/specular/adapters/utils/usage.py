@@ -55,7 +55,7 @@ class UsageTotals:
             "session_id": self.session_id,
             "session_file": None,
             "total_cost_usd": self.total_cost_usd,
-            "usage": self.as_usage(),
+            "usage": {} if agent == "kiro-cli" else self.as_usage(),
         }
         if self.credits is not None:
             payload["credits"] = self.credits
@@ -131,7 +131,7 @@ def accumulate_usage(adapter_name: str, record: object, totals: UsageTotals) -> 
         return
     if adapter_name == "kiro-cli":
         # Kiro reports no token counts and no USD cost, only the credits each turn used
-        # (``metadata.meteringUsage``), so the token counters stay zero (incomplete).
+        # (``metadata.meteringUsage``), so its usage file leaves the token counts out.
         data = record.get("data")
         if not isinstance(data, dict):
             return

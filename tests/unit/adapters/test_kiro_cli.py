@@ -61,7 +61,7 @@ def test_recorded_tool_stream_renders_log_usage_and_session(tmp_path: Path) -> N
     assert status.usage["session_id"] == SESSION
     assert status.usage["total_cost_usd"] is None
     assert status.usage["credits"] == pytest.approx(0.16059556351575455)
-    assert UsageTotals.from_payload(status.usage).as_usage()["total_tokens"] == 0
+    assert status.usage["usage"] == {}
     assert UsageTotals.from_payload(status.usage).credits == status.usage["credits"]
 
     # Bookkeeping updates, tool progress and successful tool results (which replay
@@ -262,6 +262,45 @@ def _run(argv: list[str], env: dict[str, str], cwd: Path) -> subprocess.Complete
     return subprocess.run([str(ADAPTER_SH), *argv], env=env, cwd=cwd, capture_output=True, text=True, check=False)
 
 
+def test_summary_shows_kiro_tokens_as_unknown(tmp_path: Path) -> None:
+    from specular.context_runner import publish_usage
+    from specular.resource_summary import (
+        SUMMARY_FILENAME,
+        ResourceInvocationRecorder,
+        ResourceSummaryTracker,
+        _parse_usage_file,
+    )
+
+    bin_dir, work = tmp_path / "bin", tmp_path / "demo"
+    work.mkdir()
+    _recording_cli(bin_dir, tmp_path / "capture.json")
+    tracker = ResourceSummaryTracker(
+        {"demo": work}, output_root=tmp_path, maximum_parallelism="1", tlc_memory_limit="8G", tlc_worker_limit="4"
+    )
+    tracker.initialize(resume=False)
+    recorder = ResourceInvocationRecorder(tmp_path, "phase1", "a" * 32)
+    recorder.start_target("demo", work)
+    recorder.note_agent(work, work / "agent.usage.json")
+    assert _run(["--prompt=x", f"--log={work / 'agent.log'}"], _env(tmp_path, bin_dir), work).returncode == 0
+    recorder.finish_target("demo")
+    tracker.capture_invocation("phase1", ["demo"], "a" * 32)
+
+    usage = tracker.usage("demo")
+    assert usage is not None
+    phases = usage.to_object()["phases"]
+    assert isinstance(phases, dict)
+    phase = phases["phase1"]
+    assert phase["total_tokens"] is None and phase["cached_input_tokens"] is None and phase["cost_usd"] is None
+    assert phase["complete"] is False
+    summary = (work / SUMMARY_FILENAME).read_text().splitlines()
+    assert next(line for line in summary if line.startswith("| Phase 1 |")).endswith("| - | - |")
+
+    record = _parse_usage_file(work, work / "agent.usage.json")
+    rounds = tmp_path / "main.usage.json"
+    publish_usage(rounds, "kiro-cli", SESSION, [record, record])
+    assert json.loads(rounds.read_text())["usage"] == {"total_tokens": None, "cached_input_tokens": None}
+
+
 def test_invocation_rules_resume_and_usage(tmp_path: Path) -> None:
     bin_dir, capture = tmp_path / "bin", tmp_path / "capture.json"
     _recording_cli(bin_dir, capture)
@@ -293,6 +332,7 @@ def test_invocation_rules_resume_and_usage(tmp_path: Path) -> None:
     usage = json.loads(log.with_suffix(".usage.json").read_text())
     assert usage["agent"] == "kiro-cli" and usage["session_id"] == SESSION
     assert usage["total_cost_usd"] is None and usage["credits"] == 0.5
+    assert usage["usage"] == {}
 
     # A resume continues the exact session and does not duplicate the rules.
     second = _run(
@@ -438,7 +478,8 @@ def test_missing_cli_is_reported(tmp_path: Path) -> None:
     )
     assert result.returncode == 127
     assert "failed to launch kiro-cli" in log.read_text()
-    assert json.loads(log.with_suffix(".usage.json").read_text())["agent"] == "kiro-cli"
+    usage = json.loads(log.with_suffix(".usage.json").read_text())
+    assert usage["agent"] == "kiro-cli" and usage["usage"] == {}
 
 
 def test_older_cli_version_warns(tmp_path: Path) -> None:

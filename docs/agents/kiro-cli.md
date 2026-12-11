@@ -18,7 +18,7 @@ Kiro CLI does not run in the sandbox. With `SPECULAR_SANDBOX=on`, Specular print
 
 ## Resource monitoring
 
-Kiro reports the credits each turn used, not tokens or a cost. Specular records them as `credits` in the launch's `.usage.json`, and the summary marks the usage of Kiro's work as incomplete.
+Kiro reports the credits each turn used, not tokens or a cost. Specular records them as `credits` in the launch's `.usage.json` and leaves the token counts out, so the summary shows Kiro's tokens as `-` and marks the usage of Kiro's work as incomplete.
 
 Specular cannot read the Kiro account's usage, so it waits one hour after a rate limit.
 
