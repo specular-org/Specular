@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,7 @@ from .resume import capture_session_id
 from .run_lock import inherited_run_lock_fds
 from .text import failure_reason, summary
 from .transient import AUTH_REFRESH_FAILURE_RC, TRANSIENT_FAILURE_RC
-from .usage import UsageTotals, augment_opencode_usage, augment_pi_usage
+from .usage import UsageTotals, augment_opencode_usage, augment_pi_usage, opencode_subagent_steps
 
 RATE_LIMIT_RC = 75  # EX_TEMPFAIL; this is the scheduler contract in specular.quota.
 
@@ -245,6 +246,7 @@ def run_json_cli(
     command: list[str],
     options: AdapterOptions,
     child_env: dict[str, str] | None = None,
+    resumed_session_id: str | None = None,
 ) -> int:
     """Run a JSONL CLI and persist its raw, readable, and usage sidecars."""
     inherited_env = dict(child_env if child_env is not None else os.environ)
@@ -287,6 +289,16 @@ def run_json_cli(
                         file=sys.stderr,
                     )
                     activity_path = Path(os.devnull)
+
+            counted_steps: frozenset[str] | None = frozenset()
+            counted_warning: str | None = None
+            if adapter_name == "opencode" and resumed_session_id is not None:
+                try:
+                    counted_steps = opencode_subagent_steps(_opencode_database_path(inherited_env), resumed_session_id)
+                except (OSError, sqlite3.Error) as exc:
+                    counted_steps = None
+                    counted_warning = f"OpenCode session database before the launch: {summary(str(exc), None)}"
+                    print(f"adapter usage warning: {counted_warning}", file=sys.stderr)
 
             try:
                 prompt_stream = options.prompt_path.open("rb")
@@ -345,7 +357,9 @@ def run_json_cli(
                 if adapter_name == "pi":
                     usage = augment_pi_usage(usage, status.subagent_results, pi_session_root)
                 elif adapter_name == "opencode":
-                    usage = augment_opencode_usage(usage, _opencode_database_path(inherited_env))
+                    usage = augment_opencode_usage(
+                        usage, _opencode_database_path(inherited_env), counted_steps, counted_warning
+                    )
             usage_ok = _write_usage(options.log_path.with_suffix(".usage.json"), usage)
             if status is not None and not status.resume_ok:
                 return 1

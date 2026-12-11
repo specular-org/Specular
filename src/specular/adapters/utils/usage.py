@@ -497,11 +497,47 @@ def augment_pi_usage(
     )
 
 
+_OPENCODE_SUBAGENT_STEPS = """
+    WITH RECURSIVE descendants(id) AS (
+        SELECT id FROM session WHERE parent_id = ?
+        UNION
+        SELECT child.id
+        FROM session AS child
+        JOIN descendants AS parent ON child.parent_id = parent.id
+    )
+    SELECT descendants.id, part.id, part.data
+    FROM descendants
+    LEFT JOIN part
+      ON part.session_id = descendants.id
+     AND json_valid(part.data)
+     AND json_extract(part.data, '$.type') = 'step-finish'
+    ORDER BY descendants.id, part.time_created, part.id
+"""
+
+
+def _open_opencode_database(database_path: Path) -> sqlite3.Connection:
+    resolved = database_path.expanduser().resolve(strict=True)
+    return sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
+
+
+def opencode_subagent_steps(database_path: Path | None, session_id: str) -> frozenset[str]:
+    """IDs of the steps the session's subagents already have in OpenCode's database."""
+    if database_path is None:
+        raise OSError("OpenCode session database path unknown")
+    with contextlib.closing(_open_opencode_database(database_path)) as database:
+        if database.execute("SELECT 1 FROM session WHERE id = ?", (session_id,)).fetchone() is None:
+            raise sqlite3.DatabaseError("parent session not found in session database")
+        rows = database.execute(_OPENCODE_SUBAGENT_STEPS, (session_id,))
+        return frozenset(part_id for _session, part_id, _data in rows if isinstance(part_id, str))
+
+
 def augment_opencode_usage(
     parent_payload: dict[str, object],
     database_path: Path | None,
+    counted_steps: frozenset[str] | None = frozenset(),
+    counted_warning: str | None = None,
 ) -> dict[str, object]:
-    """Aggregate persisted descendants of the streamed OpenCode session."""
+    """Aggregate the steps of the streamed OpenCode session's descendants, except ``counted_steps``."""
     parent_totals = UsageTotals.from_payload(parent_payload)
     subagent_totals = UsageTotals(output_includes_reasoning=True)
     sessions: list[dict[str, object]] = []
@@ -513,6 +549,15 @@ def augment_opencode_usage(
             sessions,
             complete=False,
             warning="OpenCode parent session ID unavailable",
+        )
+    if counted_steps is None:
+        return _combined_usage_payload(
+            "opencode",
+            parent_payload,
+            subagent_totals,
+            sessions,
+            complete=False,
+            warning=counted_warning or "OpenCode session database unreadable before the launch",
         )
     if database_path is None or not database_path.is_file():
         return _combined_usage_payload(
@@ -526,9 +571,7 @@ def augment_opencode_usage(
 
     by_session: dict[str, UsageTotals] = {}
     try:
-        resolved = database_path.expanduser().resolve(strict=True)
-        uri = f"{resolved.as_uri()}?mode=ro"
-        with contextlib.closing(sqlite3.connect(uri, uri=True)) as database:
+        with contextlib.closing(_open_opencode_database(database_path)) as database:
             if (
                 database.execute(
                     "SELECT 1 FROM session WHERE id = ?",
@@ -544,27 +587,11 @@ def augment_opencode_usage(
                     complete=False,
                     warning="OpenCode parent session not found in session database",
                 )
-            rows = database.execute(
-                """
-                WITH RECURSIVE descendants(id) AS (
-                    SELECT id FROM session WHERE parent_id = ?
-                    UNION
-                    SELECT child.id
-                    FROM session AS child
-                    JOIN descendants AS parent ON child.parent_id = parent.id
-                )
-                SELECT descendants.id, part.data
-                FROM descendants
-                LEFT JOIN part
-                  ON part.session_id = descendants.id
-                 AND json_valid(part.data)
-                 AND json_extract(part.data, '$.type') = 'step-finish'
-                ORDER BY descendants.id, part.time_created, part.id
-                """,
-                (parent_totals.session_id,),
-            )
-            for session_id, raw_part in rows:
+            rows = database.execute(_OPENCODE_SUBAGENT_STEPS, (parent_totals.session_id,))
+            for session_id, part_id, raw_part in rows:
                 if not isinstance(session_id, str):
+                    continue
+                if part_id in counted_steps:
                     continue
                 totals = by_session.setdefault(
                     session_id,

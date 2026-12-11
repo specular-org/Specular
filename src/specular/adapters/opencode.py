@@ -225,7 +225,7 @@ def main(argv: list[str]) -> int:
         # The rules still lead the task prompt; only the system-prompt copy is lost.
         print(f"opencode adapter: system prompt not staged ({exc}); continuing without it", file=sys.stderr)
     try:
-        return run_json_cli("opencode", command, options, child_env=child_env)
+        return run_json_cli("opencode", command, options, child_env=child_env, resumed_session_id=session_id)
     finally:
         if staged is not None:
             shutil.rmtree(staged, ignore_errors=True)

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
+import subprocess
+import sys
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Any
 
 from .harness import (
     OPENCODE_SH,
@@ -1040,3 +1044,104 @@ class OpenCodeAdapter(AdapterCase):
                 self.assertEqual(result["returncode"], 1)
                 self.assertIn(diagnostic, result["stderr"])
                 self.assertEqual(result["argv"], [])
+
+
+class OpenCodeSubagentRounds(AdapterCase):
+    def setUp(self) -> None:
+        self.base = self.sandbox()
+        self.database = self.base / "data" / "opencode" / "opencode.db"
+        stub = self.base / "bin" / "opencode"
+        stub.parent.mkdir()
+        stub.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sqlite3, sys\n"
+            "sys.stdin.read()\n"
+            "path = os.environ['OPENCODE_DB']\n"
+            "try:\n"
+            "    sqlite3.connect(path).execute('SELECT 1 FROM sqlite_master').fetchall()\n"
+            "except sqlite3.DatabaseError:\n"
+            "    os.unlink(path)\n"
+            "db = sqlite3.connect(path)\n"
+            "db.execute('CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, parent_id TEXT)')\n"
+            "db.execute('CREATE TABLE IF NOT EXISTS part (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)')\n"
+            "db.execute('INSERT OR IGNORE INTO session VALUES (?, NULL)', ('ses_p',))\n"
+            "for part_id, session_id, parent_id, tokens in json.loads(os.environ['NEW_STEPS']):\n"
+            "    db.execute('INSERT OR IGNORE INTO session VALUES (?, ?)', (session_id, parent_id))\n"
+            "    step = {'type': 'step-finish', 'cost': tokens / 100, 'tokens': {'input': tokens, 'output': 0}}\n"
+            "    db.execute('INSERT INTO part VALUES (?, ?, 0, ?)', (part_id, session_id, json.dumps(step)))\n"
+            "db.commit()\n"
+            "step = {'type': 'step-finish', 'reason': 'stop', 'cost': 0.1, 'tokens': {'input': 10, 'output': 0}}\n"
+            "print(json.dumps({'type': 'step_finish', 'sessionID': 'ses_p', 'part': step}))\n"
+        )
+        stub.chmod(0o755)
+
+    def launch(
+        self, new_steps: list[tuple[str, str, str, int]]
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+        env = {
+            "PATH": f"{self.base / 'bin'}:/usr/bin:/bin",
+            "HOME": str(self.base / "home"),
+            "XDG_DATA_HOME": str(self.base / "data"),
+            "OPENCODE_DB": str(self.database),
+            "NEW_STEPS": json.dumps(new_steps),
+        }
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        log = self.base / "main.log"
+        result = subprocess.run(
+            [*OpenCodeAdapter.CMD, "--prompt=go", f"--log={log}", f"--resume-state={self.base / 'resume.json'}"],
+            env=env,
+            cwd=self.base,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result, json.loads(log.with_suffix(".usage.json").read_text())
+
+    def test_each_round_counts_only_its_own_subagent_steps(self) -> None:
+        first, usage = self.launch([("prt_1", "ses_c1", "ses_p", 100)])
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(usage["subagents"]["usage"]["total_tokens"], 100)
+
+        steps = [("prt_2", "ses_c1", "ses_p", 7), ("prt_3", "ses_c2", "ses_c1", 20), ("prt_4", "ses_c3", "ses_p", 3)]
+        second, usage = self.launch(steps)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(usage["parent"]["usage"]["total_tokens"], 10)
+        self.assertEqual(usage["subagents"]["usage"]["total_tokens"], 30)
+        self.assertEqual([s["session_id"] for s in usage["subagents"]["sessions"]], ["ses_c1", "ses_c2", "ses_c3"])
+        self.assertEqual(usage["subagents"]["sessions"][0]["usage"]["total_tokens"], 7)
+        self.assertEqual(usage["usage"]["total_tokens"], 40)
+        self.assertAlmostEqual(usage["total_cost_usd"], 0.4)
+        self.assertTrue(usage["usage_complete"])
+
+        third, usage = self.launch([])
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertEqual(usage["subagents"]["usage"]["total_tokens"], 0)
+        self.assertEqual(usage["subagents"]["sessions"], [])
+        self.assertEqual(usage["usage"]["total_tokens"], 10)
+        self.assertTrue(usage["usage_complete"])
+
+    def test_unreadable_database_before_a_resume_marks_usage_incomplete(self) -> None:
+        for name, break_database in (
+            ("missing", lambda: self.database.unlink()),
+            ("not a database", lambda: self.database.write_text("not sqlite\n")),
+            ("parent session missing", self._drop_parent),
+        ):
+            with self.subTest(name=name):
+                self.database.unlink(missing_ok=True)
+                (self.base / "resume.json").unlink(missing_ok=True)
+                first, _ = self.launch([("prt_1", "ses_c1", "ses_p", 100)])
+                self.assertEqual(first.returncode, 0, first.stderr)
+                break_database()
+                result, usage = self.launch([("prt_2", "ses_c9", "ses_p", 50)])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("adapter usage warning: OpenCode session database before the launch:", result.stderr)
+                self.assertFalse(usage["usage_complete"])
+                self.assertFalse(usage["subagents"]["complete"])
+                self.assertEqual(usage["subagents"]["usage"]["total_tokens"], 0)
+                self.assertEqual(usage["usage"]["total_tokens"], 10)
+                self.assertTrue(usage["usage_warning"].startswith("OpenCode session database before the launch:"))
+
+    def _drop_parent(self) -> None:
+        with contextlib.closing(sqlite3.connect(self.database)) as database:
+            database.execute("DELETE FROM session WHERE id = 'ses_p'")
+            database.commit()
