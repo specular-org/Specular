@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `specular setup` now installs skills globally when you answer `global` after an invalid answer to its global-or-local question; it installed them locally.
 - `specular setup` now stops with an error when its input ends before a question is answered, for example when a script pipes too few answers; it repeated the question forever.
 - Antigravity CLI no longer stops Specular's MCP tool calls, such as trace validation, after 3 minutes: `specular setup` now gives the three MCP servers it registers a 30-minute `timeoutSeconds`. Rerun `specular setup` to apply it.
+- Specular's rules no longer replace a `developer_instructions` set in the Codex profile file selected with `--codex-profile` (`codex_profile` in `--agent-config`); they replaced it without a warning.
 
 ## [1.6.0] - 2026-12-03
 

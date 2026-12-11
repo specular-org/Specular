@@ -182,16 +182,47 @@ class SystemPromptFileAdapters(AdapterCase):
                 self.assertEqual(run["stdin"], "the prompt")
 
     def test_codex_keeps_user_developer_instructions(self) -> None:
+        # The key counts in config.toml and in the selected Codex profile file layered over it;
+        # a profile file that is not selected is not read by Codex, so it does not count.
+        cases: tuple[tuple[str, list[str], bool], ...] = (
+            ("config.toml", [], True),
+            ("p.config.toml", ["--codex-profile=p"], True),
+            ("r.config.toml", ["--codex-profile=q"], False),
+        )
+        for config_file, flags, kept in cases:
+            with self.subTest(config_file=config_file, flags=flags):
+                base = self.sandbox()
+                codex_home = base / "codex-home"
+                codex_home.mkdir()
+                (codex_home / "q.config.toml").write_text('model = "x"\n')
+                (codex_home / config_file).write_text('model = "x"\n  developer_instructions = "mine"\n')
+                run = self.run_codex(
+                    base,
+                    [f"--system-prompt-file={self.system_file(base)}", *flags],
+                    env_extra={"CODEX_HOME": str(codex_home)},
+                )
+                self.assertEqual(run["returncode"], 0, run["stderr"])
+                if kept:
+                    self.assertEqual(self.developer_instructions(run["argv"]), [])
+                    self.assertIn(f"{config_file} sets developer_instructions; leaving it in place", run["stderr"])
+                else:
+                    self.assertEqual(len(self.developer_instructions(run["argv"])), 1)
+                    self.assertNotIn("sets developer_instructions", run["stderr"])
+
+    def test_codex_warning_names_the_profile_file_when_both_files_set_the_key(self) -> None:
         base = self.sandbox()
         codex_home = base / "codex-home"
         codex_home.mkdir()
-        (codex_home / "config.toml").write_text('model = "x"\n  developer_instructions = "mine"\n')
+        for config_file in ("config.toml", "p.config.toml"):
+            (codex_home / config_file).write_text('developer_instructions = "mine"\n')
         run = self.run_codex(
-            base, [f"--system-prompt-file={self.system_file(base)}"], env_extra={"CODEX_HOME": str(codex_home)}
+            base,
+            [f"--system-prompt-file={self.system_file(base)}", "--codex-profile=p"],
+            env_extra={"CODEX_HOME": str(codex_home)},
         )
         self.assertEqual(run["returncode"], 0, run["stderr"])
         self.assertEqual(self.developer_instructions(run["argv"]), [])
-        self.assertIn("sets developer_instructions; leaving it in place", run["stderr"])
+        self.assertIn("p.config.toml sets developer_instructions; leaving it in place", run["stderr"])
 
     def test_codex_without_flag_keeps_legacy_argv_and_rejects_missing_file(self) -> None:
         base = self.sandbox()

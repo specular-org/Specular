@@ -25,7 +25,8 @@
 #   --resume-state PATH    Persist the exact Codex session ID and resume it when
 #                          the state already contains one. Never selects --last.
 #   --system-prompt-file F Pass F's text as Codex developer_instructions (skipped
-#                          when config.toml sets its own developer_instructions).
+#                          when config.toml or the --codex-profile file sets its
+#                          own developer_instructions).
 #   --help                 Show this help
 
 set -euo pipefail
@@ -40,6 +41,7 @@ RESUME_STATE=""
 RESUME_STATE_SET=false
 CODEX_PROFILE=""
 CODEX_PROFILE_SET=false
+codex_profile_file=""
 system_prompt_file=""
 system_prompt_file_set=false
 # Read adapter-specific environment defaults before parsing so an explicit
@@ -517,12 +519,19 @@ run_codex() {
   # survives compaction. It is an exec-level override, so it also applies to
   # `resume`. The text is encoded as a TOML basic string (JSON string escapes
   # are valid TOML) and travels in argv, so it must stay small. A user's own
-  # config.toml developer_instructions is never replaced: the rules then stay in
-  # the task prompt only.
+  # developer_instructions, in config.toml or in the selected profile file, is
+  # never replaced: the rules then stay in the task prompt only. The profile
+  # file is checked first because Codex uses its value when both set the key.
   if [[ -n "$system_prompt_file" ]]; then
-    local codex_config="${CODEX_HOME:-$HOME/.codex}/config.toml"
-    if [[ -f "$codex_config" ]] && grep -Eq '^[[:space:]]*developer_instructions[[:space:]]*=' "$codex_config"; then
-      echo "codex adapter: $codex_config sets developer_instructions; leaving it in place (system prompt file not applied)" >&2
+    local codex_config user_config=""
+    for codex_config in ${codex_profile_file:+"$codex_profile_file"} "${CODEX_HOME:-$HOME/.codex}/config.toml"; do
+      if [[ -f "$codex_config" ]] && grep -Eq '^[[:space:]]*developer_instructions[[:space:]]*=' "$codex_config"; then
+        user_config="$codex_config"
+        break
+      fi
+    done
+    if [[ -n "$user_config" ]]; then
+      echo "codex adapter: $user_config sets developer_instructions; leaving it in place (system prompt file not applied)" >&2
     else
       local developer_instructions
       if ! developer_instructions="$(python3 -I -c '
