@@ -1379,11 +1379,12 @@ def _select_retry_usage(
         continued = logical_relative in continued_usage
         retry = continued or any(relative != logical_relative for relative, _record in snapshots)
         agents = {record.agent for _relative, record in snapshots}
-        # The Claude adapter records each invocation's own usage, reducing a
-        # resumed session's running totals. Codex and Copilot snapshots are
-        # cumulative within a session and are reduced to deltas by
-        # _accumulate_record.
-        precise = agents == {"claude-code"} or (
+        # The Claude and OpenCode adapters record each invocation's own usage:
+        # Claude's reduces a resumed session's running totals, and OpenCode's
+        # counts only the subagent steps the launch added. Codex and Copilot
+        # snapshots are cumulative within a session and are reduced to deltas
+        # by _accumulate_record.
+        precise = agents in ({"claude-code"}, {"opencode"}) or (
             agents in ({"codex"}, {"copilot-cli"})
             and all(record.session_id is not None for _relative, record in snapshots)
         )

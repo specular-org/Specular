@@ -833,11 +833,11 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
                 self.work_dir,
                 "agent.usage.json",
                 _normalized(
-                    session="opencode-retry",
+                    session="pi-retry",
                     tokens=740,
                     cached=200,
                     cost=0.001784,
-                    agent="opencode",
+                    agent="pi",
                 ),
             )
             sidecar.replace(archived)
@@ -851,11 +851,11 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
                 self.work_dir,
                 "agent.usage.json",
                 _normalized(
-                    session="opencode-retry",
+                    session="pi-retry",
                     tokens=250,
                     cached=70,
                     cost=0.001430,
-                    agent="opencode",
+                    agent="pi",
                 ),
             )
             recorder.finish_target("demo")
@@ -874,6 +874,45 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
             [entry["path"] for entry in record["usage"]],
             ["agent.usage.attempt-1.json", "agent.usage.json"],
         )
+
+    def test_opencode_retry_and_manual_continuation_add_up_each_attempt(self) -> None:
+        # Each OpenCode usage file holds that launch's own usage, so attempts add up.
+        first_usage = _normalized(session="opencode", tokens=740, cached=200, cost=0.001784, agent="opencode")
+        second_usage = _normalized(session="opencode", tokens=250, cached=70, cost=0.001430, agent="opencode")
+        for name, first_id, second_id in (("retried", "36" * 16, "36" * 16), ("continued", "34" * 16, "35" * 16)):
+            with self.subTest(name):
+                work_dir = self.target_dir(name)
+                tracker = self.tracker({name: work_dir})
+                tracker.initialize(resume=False)
+                sidecar = work_dir / "agent.usage.json"
+                archived = work_dir / "agent.usage.attempt-1.json"
+                recorder = self.recorder("phase1", first_id)
+                with mock.patch("specular.resource_summary.time.monotonic", side_effect=[0.0, 1.0, 2.0, 3.0]):
+                    recorder.start_target(name, work_dir)
+                    recorder.note_agent(work_dir, sidecar, attempt=1)
+                    self.write_json(work_dir, "agent.usage.json", first_usage)
+                    if second_id != first_id:
+                        # A later pipeline invocation continues the attempt sequence.
+                        recorder.finish_target(name)
+                        tracker.capture_invocation("phase1", [name], first_id)
+                        recorder = self.recorder("phase1", second_id)
+                        recorder.start_target(name, work_dir)
+                    sidecar.replace(archived)
+                    recorder.note_agent(work_dir, sidecar, attempt=2, archived_usage_path=archived)
+                    self.write_json(work_dir, "agent.usage.json", second_usage)
+                    recorder.finish_target(name)
+                tracker.capture_invocation("phase1", [name], second_id)
+
+                phase = self.phase_state(self.state(work_dir), "phase1")
+                self.assertEqual(phase["total_tokens"], 990)
+                self.assertEqual(phase["cached_input_tokens"], 270)
+                self.assertAlmostEqual(cast(float, phase["cost_usd"]), 0.003214)
+                self.assertFalse(phase["usage_incomplete"])
+                record = json.loads(self.record_path(work_dir, second_id).read_text())
+                self.assertTrue(record["usage_complete"])
+                self.assertEqual(
+                    record.get("continued_usage", []), ["agent.usage.json"] if second_id != first_id else []
+                )
 
     def test_manual_resume_does_not_recount_prior_claude_archive(self) -> None:
         tracker = self.tracker()
@@ -934,11 +973,11 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
                 self.work_dir,
                 "agent.usage.json",
                 _normalized(
-                    session="opencode-manual",
+                    session="pi-manual",
                     tokens=740,
                     cached=200,
                     cost=0.001784,
-                    agent="opencode",
+                    agent="pi",
                 ),
             )
             first.finish_target("demo")
@@ -959,11 +998,11 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
                 self.work_dir,
                 "agent.usage.json",
                 _normalized(
-                    session="opencode-manual",
+                    session="pi-manual",
                     tokens=990,
                     cached=270,
                     cost=0.003214,
-                    agent="opencode",
+                    agent="pi",
                 ),
             )
             second.finish_target("demo")

@@ -23,7 +23,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- OpenCode's subagent usage is now counted once. Each launch that resumed the session, such as a context-control round or a retry, counted the session's earlier subagents again.
 - In the agent sandbox on macOS, Go programs such as `gh` can now verify TLS certificates; they failed with `x509: OSStatus -26276`.
 - Codex now runs in the agent sandbox when `SPECULAR_SANDBOX` is set to `ON` or `On`; it ran without the sandbox and without a warning.
 - `SPECULAR_STOP_GATE=OFF` (or `Off`) now turns the stop gate off for Codex, as it already did for Claude Code; the Codex adapter only recognised lowercase `off`.
@@ -34,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `specular setup` now stops with an error when its input ends before a question is answered, for example when a script pipes too few answers; it repeated the question forever.
 - Antigravity CLI no longer stops Specular's MCP tool calls, such as trace validation, after 3 minutes: `specular setup` now gives the three MCP servers it registers a 30-minute `timeoutSeconds`. Rerun `specular setup` to apply it.
 - Specular's rules no longer replace a `developer_instructions` set in the Codex profile file selected with `--codex-profile` (`codex_profile` in `--agent-config`); they replaced it without a warning.
+- OpenCode's usage now adds up correctly when one session runs over several launches. Each context-control round counted the session's earlier subagents again. For a retried turn, the summary showed only the last attempt and marked the usage as incomplete; it now adds up every attempt.
 
 ## [1.6.0] - 2026-12-03
 

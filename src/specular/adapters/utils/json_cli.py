@@ -295,7 +295,8 @@ def run_json_cli(
             if adapter_name == "opencode" and resumed_session_id is not None:
                 try:
                     counted_steps = opencode_subagent_steps(_opencode_database_path(inherited_env), resumed_session_id)
-                except (OSError, sqlite3.Error) as exc:
+                # Before Python 3.13, Path.resolve reports a symlink loop as RuntimeError.
+                except (OSError, RuntimeError, sqlite3.Error) as exc:
                     counted_steps = None
                     counted_warning = f"OpenCode session database before the launch: {summary(str(exc), None)}"
                     print(f"adapter usage warning: {counted_warning}", file=sys.stderr)

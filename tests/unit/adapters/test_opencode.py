@@ -1124,6 +1124,7 @@ class OpenCodeSubagentRounds(AdapterCase):
         for name, break_database in (
             ("missing", lambda: self.database.unlink()),
             ("not a database", lambda: self.database.write_text("not sqlite\n")),
+            ("symlink loop", self._loop_database),
             ("parent session missing", self._drop_parent),
         ):
             with self.subTest(name=name):
@@ -1140,6 +1141,10 @@ class OpenCodeSubagentRounds(AdapterCase):
                 self.assertEqual(usage["subagents"]["usage"]["total_tokens"], 0)
                 self.assertEqual(usage["usage"]["total_tokens"], 10)
                 self.assertTrue(usage["usage_warning"].startswith("OpenCode session database before the launch:"))
+
+    def _loop_database(self) -> None:
+        self.database.unlink()
+        self.database.symlink_to(self.database)
 
     def _drop_parent(self) -> None:
         with contextlib.closing(sqlite3.connect(self.database)) as database:
