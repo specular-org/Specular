@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- OpenCode's subagent usage is now counted once. Each launch that resumed the session, such as a context-control round or a retry, counted the session's earlier subagents again.
 - In the agent sandbox on macOS, Go programs such as `gh` can now verify TLS certificates; they failed with `x509: OSStatus -26276`.
 - Codex now runs in the agent sandbox when `SPECULAR_SANDBOX` is set to `ON` or `On`; it ran without the sandbox and without a warning.
 - `SPECULAR_STOP_GATE=OFF` (or `Off`) now turns the stop gate off for Codex, as it already did for Claude Code; the Codex adapter only recognised lowercase `off`.
