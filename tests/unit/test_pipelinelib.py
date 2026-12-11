@@ -1467,6 +1467,73 @@ class TestParsing(TmpCwd):
                     self.assertEqual(rc, 1)
                     self.assertIn("--agent-config cannot be combined", err.getvalue())
 
+    def test_agent_config_warns_when_environment_tuning_fills_profiles_of_different_agents(self) -> None:
+        tuned = {"agent": "claude-code", "model": "fable", "effort": "max"}
+        both = {"SPECULAR_MODEL": "claude-opus-4-7", "SPECULAR_EFFORT": "low"}
+        model = "WARNING: SPECULAR_MODEL=claude-opus-4-7 is used for every profile that sets no model: "
+        effort = "WARNING: SPECULAR_EFFORT=low is used for every profile that sets no effort: "
+        cases: tuple[tuple[str, dict[str, dict[str, str]], dict[str, str], dict[str, str], list[str]], ...] = (
+            (
+                "a codex profile sets neither",
+                {"r": tuned, "x": {"agent": "codex"}},
+                {"confirm": "x"},
+                both,
+                [model + "x (codex)", effort + "x (codex)"],
+            ),
+            (
+                "only the model is missing",
+                {"r": tuned, "x": {"agent": "codex", "effort": "high"}},
+                {"confirm": "x"},
+                both,
+                [model + "x (codex)"],
+            ),
+            (
+                "two profiles are filled in",
+                {"r": {"agent": "claude-code"}, "x": {"agent": "codex"}},
+                {"confirm": "x"},
+                {"SPECULAR_MODEL": "claude-opus-4-7"},
+                [model + "r (claude-code), x (codex)"],
+            ),
+            ("one agent", {"r": {"agent": "codex"}, "x": {"agent": "codex"}}, {"confirm": "x"}, both, []),
+            (
+                "every profile sets both",
+                {"r": tuned, "x": {"agent": "codex", "model": "gpt-5.5", "effort": "high"}},
+                {"confirm": "x"},
+                both,
+                [],
+            ),
+            (
+                "the other agent's profile is not used",
+                {"r": {"agent": "claude-code"}, "x": {"agent": "codex"}},
+                {},
+                both,
+                [],
+            ),
+            (
+                "empty variables",
+                {"r": tuned, "x": {"agent": "codex"}},
+                {"confirm": "x"},
+                {"SPECULAR_MODEL": "", "SPECULAR_EFFORT": ""},
+                [],
+            ),
+        )
+        for label, profiles, phases, environment, warnings in cases:
+            with self.subTest(label), mock.patch.dict(os.environ, clear=False) as env:
+                env.pop("SPECULAR_MODEL", None)
+                env.pop("SPECULAR_EFFORT", None)
+                env.update(environment)
+                config = self.tmp / "agents.json"
+                config.write_text(
+                    json.dumps({"version": 1, "default_profile": "r", "profiles": profiles, "phases": phases})
+                )
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = pl.Pipeline().parse_args([f"--agent-config={config}", "t"])
+                self.assertIsNone(rc, err.getvalue())
+                self.assertEqual(
+                    [line for line in err.getvalue().splitlines() if line.startswith("WARNING: SPECULAR_")], warnings
+                )
+
     def test_invalid_repair_round_cap_rejected_at_parse(self) -> None:
         for value in ("", "bad", "1.5", "-1", "+1"):
             with self.subTest(value=value):

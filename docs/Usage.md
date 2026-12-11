@@ -330,6 +330,8 @@ With `--incremental`, `default_profile` selects the main Agent and `phases.confi
 
 `--agent-config` cannot be combined with `--agent`, `--model`, or `--effort`; configured agents use their existing CLI authentication.
 
+A profile without a `model` or `effort` takes `SPECULAR_MODEL` or `SPECULAR_EFFORT` when they are set, whichever agent the profile uses. When the profiles use more than one agent, give every profile its own `model` and `effort`; Specular prints a warning that names each profile a variable is used for.
+
 To run a `codex` profile on a model from another provider, see [Use other model providers with Codex](codex-model-providers.md).
 
 ### Models tested by the Specular team

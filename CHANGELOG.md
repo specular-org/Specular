@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On/off settings (`SPECULAR_SANDBOX`, `SPECULAR_STOP_GATE`, `SPECULAR_PROGRESS`, `SPECULAR_RULES`, `SPECULAR_NOTES`, `SPECULAR_DELEGATION`, `SPECULAR_STRICT_OUTPUTS`, `SPECULAR_COPILOT_QUOTA` and `SPECULAR_CURSOR_QUOTA`) now accept only `on` or `off`, in any letter case. Any other value, such as `1` or `true`, stops the run with an error that names the setting. Each setting used to accept its own set of values and ignore the rest without a warning, so `SPECULAR_SANDBOX=1` ran agents outside the sandbox. If you set `SPECULAR_CURSOR_QUOTA=1`, as 1.6.0 documented, change it to `SPECULAR_CURSOR_QUOTA=on`.
 - `specular batch` now requires `--queue`. Without it, the command used to run `scripts/exp/tasks.queue`, a queue of Raft repositories kept in the checkout; that file is removed.
 - `specular setup` now asks whether to install the Antigravity CLI skills globally, into `~/.gemini/config/skills`, or locally, into the checkout's `.agents/skills`. It used to install them only locally, so `agy` started outside the checkout did not find them.
+- With `--agent-config`, Specular now warns when the profiles use more than one agent and `SPECULAR_MODEL` or `SPECULAR_EFFORT` is used for a profile that sets no `model` or `effort`. The warning names the variable, its value and those profiles. The value was used without notice, so a model name meant for one agent could reach another.
 
 ### Fixed
 
