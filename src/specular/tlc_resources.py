@@ -569,15 +569,15 @@ def _load_ledger(path: Path) -> dict[str, Any] | None:
 
 def _process_identity(pid: int) -> str | None:
     proc_stat = Path(f"/proc/{pid}/stat")
-    if proc_stat.is_file():
-        try:
+    try:
+        if proc_stat.is_file():
             raw = proc_stat.read_text()
             _before, separator, after = raw.rpartition(")")
             fields = after.split() if separator else []
             if len(fields) > 19:
                 return f"linux:{fields[19]}"
-        except OSError:
-            return None
+    except OSError:
+        return None
     try:
         result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=False)
     except OSError:
@@ -1054,14 +1054,14 @@ class _ManagedProcess:
             return False
         # A dead child can remain a zombie until the wrapper reaps it.
         proc = Path(f"/proc/{self.pid}/stat")
-        if proc.is_file():
-            try:
+        try:
+            if proc.is_file():
                 return proc.read_text().rpartition(")")[2].split()[0] != "Z"
-            except (FileNotFoundError, ProcessLookupError):
-                # The process exited between the check above and this read.
-                return False
-            except (OSError, IndexError) as exc:
-                raise ResourceError("cannot inspect the managed TLC process state") from exc
+        except (FileNotFoundError, ProcessLookupError):
+            # The process exited while it was being checked.
+            return False
+        except (OSError, IndexError) as exc:
+            raise ResourceError("cannot inspect the managed TLC process state") from exc
         result = subprocess.run(["ps", "-o", "stat=", "-p", str(self.pid)], capture_output=True, text=True, check=False)
         return result.returncode == 0 and bool(result.stdout.strip()) and not result.stdout.lstrip().startswith("Z")
 

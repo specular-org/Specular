@@ -901,15 +901,26 @@ class TestManagedSupervisor(ResourceCase):
 
     def test_posix_fallback_reads_a_process_that_exits_during_the_check_as_exited(self) -> None:
         process = tr._ManagedProcess(os.getpid(), "original", None)
-        # Linux reports either error for /proc/<pid>/stat of a process that has just exited.
+        # Linux reports either error for /proc/<pid>/stat of a process that has just exited,
+        # from the existence check as well as from the read.
         for error in (FileNotFoundError(), ProcessLookupError()):
-            with (
-                self.subTest(error=type(error).__name__),
-                mock.patch.object(tr, "_process_identity", return_value="original"),
-                mock.patch.object(Path, "is_file", return_value=True),
-                mock.patch.object(Path, "read_text", side_effect=error),
-            ):
-                self.assertFalse(process.running())
+            for exists in (mock.Mock(return_value=True), mock.Mock(side_effect=error)):
+                with (
+                    self.subTest(
+                        error=type(error).__name__, raised_by="read" if exists.side_effect is None else "check"
+                    ),
+                    mock.patch.object(tr, "_process_identity", return_value="original"),
+                    mock.patch.object(Path, "is_file", exists),
+                    mock.patch.object(Path, "read_text", side_effect=error),
+                ):
+                    self.assertFalse(process.running())
+
+    def test_identity_of_a_process_that_exits_during_the_check_is_unknown(self) -> None:
+        with (
+            mock.patch.object(Path, "is_file", side_effect=ProcessLookupError()),
+            mock.patch.object(subprocess, "run", side_effect=OSError()),
+        ):
+            self.assertIsNone(tr._process_identity(os.getpid()))
 
     def test_posix_fallback_can_terminate_the_original_process(self) -> None:
         owner = subprocess.Popen(["sleep", "60"])
