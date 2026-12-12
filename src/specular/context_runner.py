@@ -5,6 +5,7 @@ Used by the incremental CI workflow and by the single-session main session.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
@@ -97,6 +98,25 @@ def compaction_usage(agent: str, receipt: dict[str, Any]) -> UsageRecord | None:
     else:
         return None
     return _normalized_usage(totals.as_payload(agent), dict(totals.as_usage()))
+
+
+def add_round_usage(
+    agent: str, records: list[UsageRecord | None], record: UsageRecord | None
+) -> list[UsageRecord | None]:
+    """Add one round's usage to the earlier rounds' of the same invocation.
+
+    The Codex and Copilot collectors read the whole native session, including
+    prior turns, so a round's usage replaces the earlier rounds of that session.
+    Other CLI adapters report the current launch's usage, which is added.
+    """
+    if (
+        agent in SESSION_USAGE_AGENTS
+        and record is not None
+        and record.session_id is not None
+        and record.total_tokens is not None
+    ):
+        records = [r for r in records if r is not None and r.session_id not in (None, record.session_id)]
+    return [*records, record]
 
 
 def publish_usage(path: Path, agent: str, session_id: str | None, records: list[UsageRecord | None]) -> None:
@@ -203,17 +223,17 @@ def run(adapter: Path, arguments: list[str]) -> int:
         while True:
             request = Path(env[REQUEST_ENV])
             request.unlink(missing_ok=True)
+            if round_number and adapter.stem not in SESSION_USAGE_AGENTS:
+                # The last round's usage is already counted and archived; a
+                # round that writes none must not be read as that file again.
+                # A whole-session file stays: read again, it is still the
+                # session's total so far.
+                with contextlib.suppress(OSError):
+                    usage.unlink()
             rc = subprocess.call([str(adapter), *call_arguments], env=env, pass_fds=inherited_run_lock_fds())
             if usage.is_file():
                 shutil.copy2(usage, directory / f"turn-{round_number + 1}.usage.json")
-            record = _parse_usage_file(work, usage)
-            # The Codex and Copilot collectors read the whole native session,
-            # including prior turns. Other CLI adapters report the current
-            # invocation's usage.
-            if adapter.stem in SESSION_USAGE_AGENTS:
-                records = [record]
-            else:
-                records.append(record)
+            records = add_round_usage(adapter.stem, records, _parse_usage_file(work, usage))
             if rc != 0:
                 return rc
             yielded = request.is_file()
@@ -283,7 +303,7 @@ def run(adapter: Path, arguments: list[str]) -> int:
             except (OSError, ValueError):
                 receipt = {"status": "failed", "error": "Native compactor returned no receipt"}
             if runs_sandboxed(adapter.stem):
-                pass  # The compactor skipped it without starting the CLI.
+                pass  # No CLI was started for the compaction.
             elif adapter.stem in SESSION_USAGE_AGENTS:
                 compaction_unpriced = True
             else:

@@ -73,7 +73,7 @@ PHASE_BY_KEY[INCREMENTAL_PHASE.key] = INCREMENTAL_PHASE
 MAIN_PHASE = PhaseDefinition("main", "Main session (Phases 1-3)", ("main.usage.json",))
 PHASE_BY_KEY[MAIN_PHASE.key] = MAIN_PHASE
 
-_TURN_USAGE_RE = re.compile(r"^turn[0-9]{2}_(?:A|B|A-repair)\.usage\.json$")
+_TURN_USAGE_RE = re.compile(r"^turn[0-9]{2}_(?:A|B|A-repair|A-issue)\.usage\.json$")
 _FINDING_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _IMPACT_FINDING_STATUSES = frozenset({"REPRODUCED", "MASKED", "ENV_LIMITED"})
 _REPORT_STATUSES = (
@@ -816,6 +816,10 @@ class ResourceSummaryTracker:
 
         logical_relative = _canonical_usage_path(phase, relative)
         assert logical_relative is not None
+        # The turn that corrects an issue proposal continues its worker turn's
+        # native session, so both files are snapshots of one running total.
+        if logical_relative.endswith("_A-issue.usage.json"):
+            logical_relative = logical_relative.removesuffix("_A-issue.usage.json") + "_A.usage.json"
         identity_seed = f"{phase}\0{logical_relative}\0{record.agent}\0{record.session_id}"
         identity = hashlib.sha256(identity_seed.encode("utf-8", errors="replace")).hexdigest()
         previous = state.sessions.get(identity, SessionState())
