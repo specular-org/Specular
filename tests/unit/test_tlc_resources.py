@@ -916,10 +916,7 @@ class TestManagedSupervisor(ResourceCase):
                     self.assertFalse(process.running())
 
     def test_identity_of_a_process_that_exits_during_the_check_is_unknown(self) -> None:
-        with (
-            mock.patch.object(Path, "is_file", side_effect=ProcessLookupError()),
-            mock.patch.object(subprocess, "run", side_effect=OSError()),
-        ):
+        with mock.patch.object(Path, "is_file", side_effect=ProcessLookupError()):
             self.assertIsNone(tr._process_identity(os.getpid()))
 
     def test_posix_fallback_can_terminate_the_original_process(self) -> None:

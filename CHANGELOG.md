@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With `SPECULAR_SANDBOX=on`, Specular no longer compacts the conversation of Claude Code, Codex or GitHub Copilot CLI, because compaction started the CLI outside the sandbox without a warning. Policy recovery moves on to a fresh conversation instead, and an incremental CI or single-session round continues the same conversation and tells the agent not to request compaction again.
 - The usage summary now counts the turn in which a bug-confirmation worker corrects its issue proposal; that turn's usage was left out with an `unexpected resource usage path` warning, and the phase's usage was marked incomplete.
 - In an incremental CI or single-session run, when the agent asks for compaction and its next launch writes no usage, the usage summary no longer counts the launch before it twice; it marks that run's usage as incomplete.
-- A TLC process that exits at the moment Specular checks it is now read as exited. Where Linux offers no pidfd (kernels before 5.3, or a container that blocks it), the check could fail with `cannot inspect the managed TLC process state`.
+- A TLC process that exits at the moment Specular checks it is now read as exited. Where pidfd is not available (a Python build without `os.pidfd_open`, a Linux kernel before 5.3, or a container that blocks it), the check could fail with `cannot inspect the managed TLC process state`.
 
 ## [1.6.0] - 2026-12-03
 

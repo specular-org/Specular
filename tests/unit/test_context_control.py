@@ -263,8 +263,9 @@ def test_sandboxed_round_skips_compaction_and_keeps_its_usage_complete(
     assert usage["usage"]["total_tokens"] == (300 if agent == "claude-code" else 200)
 
 
+@pytest.mark.parametrize("agent", ["claude-code", "copilot-cli"])
 def test_round_without_a_usage_file_does_not_count_the_round_before_it_again(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agent: str
 ) -> None:
     work = configure(monkeypatch, tmp_path)
     monkeypatch.setattr(runner, "ROOT", tmp_path)
@@ -278,7 +279,7 @@ def test_round_without_a_usage_file_does_not_count_the_round_before_it_again(
         f"import sys\nsys.path.insert(0,{str(real_src)!r})\n"
         "from specular.native_compaction import main\nraise SystemExit(main())\n"
     )
-    adapter = tmp_path / "claude-code.sh"
+    adapter = tmp_path / f"{agent}.sh"
     adapter.write_text(
         f"#!{sys.executable}\n"
         "import json,os,sys\nfrom pathlib import Path\n"
@@ -289,11 +290,11 @@ def test_round_without_a_usage_file_does_not_count_the_round_before_it_again(
         "if resume.exists():\n"
         " log.write_text('SPECULAR_INCREMENTAL_COMPLETE test-run\\n')\n"  # The second launch writes no usage.
         " raise SystemExit(0)\n"
-        f"resume.write_text(json.dumps({{'adapter':'claude-code','session_id':'original-session','cwd':{str(tmp_path)!r}}}))\n"
+        f"resume.write_text(json.dumps({{'adapter':{agent!r},'session_id':'original-session','cwd':{str(tmp_path)!r}}}))\n"
         "(work/'ci-context.md').write_text('Pending')\n"
         "request_compaction('ci-context.md')\n"
         "log.write_text('SPECULAR_CONTEXT_YIELD '+os.environ['SPECULAR_CONTEXT_TOKEN']+'\\n')\n"
-        "log.with_suffix('.usage.json').write_text(json.dumps({'agent':'claude-code','session_id':'original-session',"
+        f"log.with_suffix('.usage.json').write_text(json.dumps({{'agent':{agent!r},'session_id':'original-session',"
         "'total_cost_usd':1.0,'usage':{'total_tokens':100,'cached_input_tokens':0}}))\n"
     )
     adapter.chmod(0o755)
@@ -303,10 +304,16 @@ def test_round_without_a_usage_file_does_not_count_the_round_before_it_again(
     assert runner.run(adapter, args) == 0
 
     usage = json.loads(log.with_suffix(".usage.json").read_text())
-    assert usage["usage_complete"] is False
-    assert usage["total_cost_usd"] is None and usage["usage"]["total_tokens"] is None
-    assert usage["observed_cost_usd"] == 1.0  # Not 1 + 1: the first launch's file is not read again.
+    assert usage["observed_cost_usd"] == 1.0  # Not 1 + 1.
     assert usage["observed_usage"]["total_tokens"] == 100
+    if agent == "claude-code":
+        # Claude Code reports each launch, and the second launch reported nothing.
+        assert usage["usage_complete"] is False
+        assert usage["total_cost_usd"] is None and usage["usage"]["total_tokens"] is None
+    else:
+        # Copilot's file is the session's total so far; it still holds after a launch that wrote none.
+        assert usage["usage_complete"] is True
+        assert usage["total_cost_usd"] == 1.0 and usage["usage"]["total_tokens"] == 100
 
 
 def test_whole_session_usage_replaces_only_the_earlier_rounds_of_its_session() -> None:

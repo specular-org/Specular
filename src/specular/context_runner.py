@@ -226,6 +226,8 @@ def run(adapter: Path, arguments: list[str]) -> int:
             if round_number and adapter.stem not in SESSION_USAGE_AGENTS:
                 # The last round's usage is already counted and archived; a
                 # round that writes none must not be read as that file again.
+                # A whole-session file stays: read again, it is still the
+                # session's total so far.
                 with contextlib.suppress(OSError):
                     usage.unlink()
             rc = subprocess.call([str(adapter), *call_arguments], env=env, pass_fds=inherited_run_lock_fds())
