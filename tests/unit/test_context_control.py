@@ -20,6 +20,7 @@ from specular import context_control as control
 from specular import context_runner as runner
 from specular import native_compaction as native
 from specular.adapters.utils import event_stream
+from specular.resource_summary import UsageRecord
 
 
 def configure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
@@ -260,6 +261,68 @@ def test_sandboxed_round_skips_compaction_and_keeps_its_usage_complete(
     # Codex and Copilot report the whole native session; Claude Code reports each launch.
     assert usage["total_cost_usd"] == (3.0 if agent == "claude-code" else 2.0)
     assert usage["usage"]["total_tokens"] == (300 if agent == "claude-code" else 200)
+
+
+def test_round_without_a_usage_file_does_not_count_the_round_before_it_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    work = configure(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.delenv("SPECULAR_RUN_DIR", raising=False)
+    monkeypatch.setenv("SPECULAR_SANDBOX", "on")  # The compaction is skipped, so only the two launches have usage.
+    real_src = Path(control.__file__).resolve().parents[1]
+    tool = tmp_path / "tools/context_control"
+    (tool / ".venv/bin").mkdir(parents=True)
+    (tool / ".venv/bin/python").symlink_to(sys.executable)
+    (tool / "compact.py").write_text(
+        f"import sys\nsys.path.insert(0,{str(real_src)!r})\n"
+        "from specular.native_compaction import main\nraise SystemExit(main())\n"
+    )
+    adapter = tmp_path / "claude-code.sh"
+    adapter.write_text(
+        f"#!{sys.executable}\n"
+        "import json,os,sys\nfrom pathlib import Path\n"
+        f"sys.path.insert(0,{str(real_src)!r})\n"
+        "from specular.context_control import request_compaction\n"
+        "opts=dict(x[2:].split('=',1) for x in sys.argv[1:] if x.startswith('--') and '=' in x)\n"
+        "work=Path(os.environ['SPECULAR_WORK_DIR']); log=Path(opts['log']); resume=Path(opts['resume-state'])\n"
+        "if resume.exists():\n"
+        " log.write_text('SPECULAR_INCREMENTAL_COMPLETE test-run\\n')\n"  # The second launch writes no usage.
+        " raise SystemExit(0)\n"
+        f"resume.write_text(json.dumps({{'adapter':'claude-code','session_id':'original-session','cwd':{str(tmp_path)!r}}}))\n"
+        "(work/'ci-context.md').write_text('Pending')\n"
+        "request_compaction('ci-context.md')\n"
+        "log.write_text('SPECULAR_CONTEXT_YIELD '+os.environ['SPECULAR_CONTEXT_TOKEN']+'\\n')\n"
+        "log.with_suffix('.usage.json').write_text(json.dumps({'agent':'claude-code','session_id':'original-session',"
+        "'total_cost_usd':1.0,'usage':{'total_tokens':100,'cached_input_tokens':0}}))\n"
+    )
+    adapter.chmod(0o755)
+    log = work / "incremental.log"
+    args = [f"--log={log}", f"--resume-state={work / 'incremental.resume.json'}", "--prompt=Original task"]
+
+    assert runner.run(adapter, args) == 0
+
+    usage = json.loads(log.with_suffix(".usage.json").read_text())
+    assert usage["usage_complete"] is False
+    assert usage["total_cost_usd"] is None and usage["usage"]["total_tokens"] is None
+    assert usage["observed_cost_usd"] == 1.0  # Not 1 + 1: the first launch's file is not read again.
+    assert usage["observed_usage"]["total_tokens"] == 100
+
+
+def test_whole_session_usage_replaces_only_the_earlier_rounds_of_its_session() -> None:
+    def record(session: str | None, tokens: int | None) -> UsageRecord:
+        return UsageRecord("copilot-cli", session, tokens, 0 if tokens is not None else None, None, tokens is not None)
+
+    first, later, other, later_other = record("a", 100), record("a", 300), record("b", 50), record("b", 80)
+    unavailable = record("a", None)
+    add = runner.add_round_usage
+    assert add("copilot-cli", [first], later) == [later]
+    assert add("copilot-cli", [None], later) == [later]  # The session's total covers a round that reported nothing.
+    assert add("copilot-cli", [first], other) == [first, other]  # Another session's total does not include the first.
+    assert add("copilot-cli", [first, other], later_other) == [first, later_other]
+    assert add("copilot-cli", [first], unavailable) == [first, unavailable]  # What was observed is kept.
+    assert add("copilot-cli", [first], None) == [first, None]
+    assert add("claude-code", [first], later) == [first, later]  # Claude Code reports each launch on its own.
 
 
 def test_accounting_includes_compaction_and_does_not_invent_missing_cost(tmp_path: Path) -> None:
