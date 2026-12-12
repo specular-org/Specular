@@ -1625,14 +1625,22 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
 
 class TestIncrementalUsage(ResourceSummaryCase):
     def record(
-        self, phase: str, invocation_id: str, relative: str, *, seconds: float, tokens: int, cost: float
+        self,
+        phase: str,
+        invocation_id: str,
+        relative: str,
+        *,
+        seconds: float,
+        tokens: int,
+        cost: float,
+        session: str | None = None,
     ) -> None:
         recorder = self.recorder(phase, invocation_id)
         with mock.patch("specular.resource_summary.time.monotonic", side_effect=[0.0, seconds]):
             recorder.start_target("demo", self.work_dir)
             recorder.note_agent(self.work_dir, self.work_dir / relative)
             self.write_json(
-                self.work_dir, relative, _normalized(session=None, tokens=tokens, cached=tokens // 2, cost=cost)
+                self.work_dir, relative, _normalized(session=session, tokens=tokens, cached=tokens // 2, cost=cost)
             )
             recorder.finish_target("demo")
 
@@ -1648,6 +1656,24 @@ class TestIncrementalUsage(ResourceSummaryCase):
 
         phase = self.phase_state(self.state(self.work_dir), "phase4a")
         self.assertEqual(phase["total_tokens"], 1600)
+        self.assertFalse(phase["usage_incomplete"])
+
+    def test_issue_proposal_turn_continues_the_running_total_of_its_worker_session(self) -> None:
+        # Codex reports the whole native session, and the turn that corrects
+        # an issue proposal resumes the session of the worker turn before it.
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        (self.work_dir / "confirmation" / "MC-1").mkdir(parents=True)
+        turns = (("A", 1000, 1.0), ("A-issue", 1100, 1.1))
+        for number, (role, tokens, cost) in enumerate(turns, start=1):
+            invocation_id = f"{number}" * 32
+            usage = f"confirmation/MC-1/turn01_{role}.usage.json"
+            self.record("phase4a", invocation_id, usage, seconds=2.0, tokens=tokens, cost=cost, session="worker")
+            tracker.capture_invocation("phase4a", ["demo"], invocation_id)
+
+        phase = self.phase_state(self.state(self.work_dir), "phase4a")
+        self.assertEqual(phase["total_tokens"], 1100)
+        self.assertAlmostEqual(cast(float, phase["cost_usd"]), 1.1)
         self.assertFalse(phase["usage_incomplete"])
 
     def incremental_run(self) -> ResourceSummaryTracker:

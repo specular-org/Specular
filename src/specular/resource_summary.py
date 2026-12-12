@@ -816,6 +816,10 @@ class ResourceSummaryTracker:
 
         logical_relative = _canonical_usage_path(phase, relative)
         assert logical_relative is not None
+        # The turn that corrects an issue proposal continues its worker turn's
+        # native session, so both files are snapshots of one running total.
+        if logical_relative.endswith("_A-issue.usage.json"):
+            logical_relative = logical_relative.removesuffix("_A-issue.usage.json") + "_A.usage.json"
         identity_seed = f"{phase}\0{logical_relative}\0{record.agent}\0{record.session_id}"
         identity = hashlib.sha256(identity_seed.encode("utf-8", errors="replace")).hexdigest()
         previous = state.sessions.get(identity, SessionState())
