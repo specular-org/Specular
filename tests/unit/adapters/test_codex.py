@@ -48,6 +48,38 @@ class CodexAdapter(AdapterCase):
     def base_flags(self, base: Path) -> list[str]:
         return [self.with_prompt_file(base), f"--log={base}/out.log", "--max-turns=0"]
 
+    def test_failed_cli_reports_the_last_log_lines_on_stderr(self) -> None:
+        # Not logged in, an unknown model and similar failures otherwise reach only the phase log.
+        # A message of several lines is shown whole, and at most the last ten lines of the log.
+        started = json.dumps({"type": "thread.started", "thread_id": "019f0000-0000-7000-8000-000000000000"})
+        body = ["unexpected status 400 Bad Request: {", '  "error": {', '    "message": "Invalid request"', "}"]
+        for output, count, first in (
+            (["Error: Not logged in."], 1, "adapter error: Error: Not logged in."),
+            (body, 4, "unexpected status 400 Bad Request: {"),
+            ([f"line {n}" for n in range(1, 13)], 10, "line 3"),
+        ):
+            with self.subTest(first):
+                base = self.sandbox()
+                r = self.run_adapter(
+                    self.CMD,
+                    self.base_flags(base),
+                    fake_name="codex",
+                    fixture_text="\n".join([started, *output]),
+                    env_extra={"ADAPTER_EXIT_CODE": "3"},
+                )
+                self.assertEqual(r["returncode"], 3, r["stderr"])
+                shown = self.assert_log_tail_reported(r, "codex", base / "out.log")
+                self.assertEqual((len(shown), shown[0]), (count, first))
+
+    def test_log_lines_are_not_reported_for_a_success_or_a_rate_limit(self) -> None:
+        base = self.sandbox()
+        succeeded = self.invoke(self.base_flags(base))
+        self.assertEqual(succeeded["returncode"], 0, succeeded["stderr"])
+        rate_limited = self.invoke(self.base_flags(base), env_extra={"ADAPTER_EXIT_CODE": "75"})
+        self.assertEqual(rate_limited["returncode"], 75, rate_limited["stderr"])
+        for r in (succeeded, rate_limited):
+            self.assertNotIn("CLI exited with status", r["stderr"])
+
     def test_command_construction(self) -> None:
         base = self.sandbox()
         r = self.invoke(self.base_flags(base))
@@ -1203,6 +1235,7 @@ class CodexAdapter(AdapterCase):
             record_extra=True,
         )
         self.assertEqual(r["returncode"], 76, r["stderr"])
+        self.assertNotIn("CLI exited with status", r["stderr"])
 
     def test_structured_transient_failure_overrides_ordinary_native_status(self) -> None:
         fixture = json.dumps(
@@ -1227,6 +1260,7 @@ class CodexAdapter(AdapterCase):
                     record_extra=True,
                 )
                 self.assertEqual(r["returncode"], expected, r["stderr"])
+                self.assertNotIn("CLI exited with status", r["stderr"])
 
     def test_structured_rate_limit_keeps_highest_priority(self) -> None:
         base = self.sandbox()

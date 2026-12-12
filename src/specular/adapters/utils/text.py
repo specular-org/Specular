@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
+
+from .transient import _FAILED_LOG_SCAN_BYTES
 
 _ESCAPE_RE = re.compile(r"\x1b(?:\][^\x07]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~])")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _CONTROL_KEEP_NL_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 SUMMARY_LIMIT = 180
+FAILED_LOG_TAIL_LINES = 10
 
 
 def _strip_escapes(text: str) -> str:
@@ -33,6 +37,31 @@ def failure_reason(reason: str, lines: int, log_path: Path) -> str:
     if shown != summary(reason, None):
         return f"{shown} (full message in {log_path.absolute()})"
     return shown
+
+
+def failed_log_tail(log_path: Path) -> list[str]:
+    """The last non-blank lines of a failed CLI's phase log, each as one terminal-safe line."""
+    try:
+        with log_path.open("rb") as stream:
+            stream.seek(0, 2)
+            stream.seek(max(0, stream.tell() - _FAILED_LOG_SCAN_BYTES))
+            tail = stream.read(_FAILED_LOG_SCAN_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    return [shown for line in tail.splitlines() if (shown := summary(line))][-FAILED_LOG_TAIL_LINES:]
+
+
+def report_failed_cli(agent: str, status: str, log_path: Path) -> None:
+    """Print the end of a failed CLI's phase log on stderr, next to the phase failure.
+
+    For the bash adapters, whose CLI output reaches Specular only through that
+    log. The lines are shown as they are: which of them is the reason is not guessed.
+    """
+    lines = failed_log_tail(log_path)
+    if not lines:
+        return
+    header = f"CLI exited with status {status}; last lines of {log_path.absolute()}:"
+    sys.stderr.write("".join(f"{agent} adapter: {line}\n" for line in (header, *(f"| {line}" for line in lines))))
 
 
 def readable(text: str) -> str:

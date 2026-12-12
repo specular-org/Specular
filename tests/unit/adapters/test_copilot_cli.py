@@ -42,6 +42,41 @@ class CopilotAdapter(AdapterCase):
     def base_flags(self, base: Path) -> list[str]:
         return [self.with_prompt_file(base), f"--log={base}/out.log"]
 
+    def test_failed_cli_reports_the_last_log_lines_on_stderr(self) -> None:
+        # Not logged in, an unknown model and similar failures otherwise reach only the phase log,
+        # with and without the JSON stream. Copilot's message has several lines, the reason first.
+        message = [
+            "Error: No authentication information found.",
+            "",
+            "Copilot can be authenticated with GitHub using an OAuth Token or a Fine-Grained Personal Access Token.",
+            "  - Run 'gh auth login' to authenticate with the GitHub CLI",
+        ]
+        for streaming in (False, True):
+            with self.subTest(streaming=streaming):
+                base = self.sandbox()
+                fixture = "\n".join(message) + "\n"
+                env_extra = {"ADAPTER_EXIT_CODE": "3", "COPILOT_HELP_TEXT": self.DEFAULT_HELP}
+                if streaming:
+                    fixture = json.dumps({"type": "session.start", "data": {"sessionId": "session-1"}}) + "\n" + fixture
+                    env_extra["SPECULAR_ACTIVITY_LOG"] = str(base / "out.activity.jsonl")
+                    env_extra["COPILOT_HELP_TEXT"] = "--autopilot\n--output-format\n--stream"
+                r = self.run_adapter(
+                    self.CMD, self.base_flags(base), fake_name="copilot", fixture_text=fixture, env_extra=env_extra
+                )
+                self.assertEqual(r["returncode"], 3, r["stderr"])
+                shown = self.assert_log_tail_reported(r, "copilot-cli", base / "out.log")
+                self.assertEqual(len(shown), 3)
+                self.assertIn("Error: No authentication information found.", shown[0])
+
+    def test_log_lines_are_not_reported_for_a_success_or_a_rate_limit(self) -> None:
+        base = self.sandbox()
+        succeeded = self.invoke(self.base_flags(base))
+        self.assertEqual(succeeded["returncode"], 0, succeeded["stderr"])
+        rate_limited = self.invoke(self.base_flags(base), env_extra={"ADAPTER_EXIT_CODE": "75"})
+        self.assertEqual(rate_limited["returncode"], 75, rate_limited["stderr"])
+        for r in (succeeded, rate_limited):
+            self.assertNotIn("CLI exited with status", r["stderr"])
+
     @staticmethod
     def seed_usage(base: Path, session_id: str) -> None:
         root = base / ".copilot"
@@ -841,6 +876,7 @@ class CopilotAdapter(AdapterCase):
                     },
                 )
                 self.assertEqual(r["returncode"], expected, r["stderr"])
+                self.assertNotIn("CLI exited with status", r["stderr"])
 
     def test_json_stream_plain_transient_diagnostic_uses_failed_cli_status(self) -> None:
         fixture = "\n".join(
@@ -865,6 +901,7 @@ class CopilotAdapter(AdapterCase):
                     },
                 )
                 self.assertEqual(r["returncode"], expected, r["stderr"])
+                self.assertNotIn("CLI exited with status", r["stderr"])
 
     def test_nonstream_transient_failure_uses_failed_log_fallback(self) -> None:
         base = self.sandbox()
@@ -879,6 +916,7 @@ class CopilotAdapter(AdapterCase):
             },
         )
         self.assertEqual(r["returncode"], 74, r["stderr"])
+        self.assertNotIn("CLI exited with status", r["stderr"])
 
     def test_nonstream_typeerror_fetch_failure_uses_failed_log_fallback(self) -> None:
         base = self.sandbox()

@@ -257,6 +257,15 @@ class AdapterCase(unittest.TestCase):
         stub.write_text("\n".join(lines) + "\n")
         stub.chmod(stub.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
 
+    def assert_log_tail_reported(self, r: AdapterRun, agent: str, log: Path) -> list[str]:
+        """The report on stderr is the last ten non-blank lines of the log; return them."""
+        logged = [" ".join(line.split()) for line in log.read_text().splitlines() if line.strip()]
+        shown = logged[-10:]
+        report = [f"CLI exited with status {r['returncode']}; last lines of {log}:", *(f"| {line}" for line in shown)]
+        self.assertIn("".join(f"{agent} adapter: {line}\n" for line in report), r["stderr"])
+        self.assertEqual(r["stderr"].count(f"{agent} adapter: | "), len(shown))
+        return shown
+
     def run_adapter(
         self,
         cmd: list[str],

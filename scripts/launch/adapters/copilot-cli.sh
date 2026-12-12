@@ -349,6 +349,14 @@ failed_log_is_transient_failure() {
     "$SPECULAR_SRC" "$LOG_FILE"
 }
 
+# Not logged in, an unknown model and similar failures otherwise reach only the
+# phase log; show its last lines where the phase failure is reported.
+report_failed_cli() {
+  python3 -I -c \
+    'import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from specular.adapters.utils.text import report_failed_cli; report_failed_cli(sys.argv[2], sys.argv[3], Path(sys.argv[4]))' \
+    "$SPECULAR_SRC" copilot-cli "$1" "$LOG_FILE" || true
+}
+
 if [[ -z "$ACTIVITY_LOG" ]]; then
   set +e
   # SANDBOX_PREFIX is empty unless sandboxed; bash < 4.4 (macOS /bin/bash) treats
@@ -369,6 +377,9 @@ if [[ -z "$ACTIVITY_LOG" ]]; then
   fi
   if (( COPILOT_RC != 0 )) && failed_log_is_transient_failure; then
     exit "$TRANSIENT_FAILURE_RC"
+  fi
+  if (( COPILOT_RC != 0 )); then
+    report_failed_cli "$COPILOT_RC"
   fi
   if (( COPILOT_RC == TRANSIENT_FAILURE_RC || COPILOT_RC == AUTH_REFRESH_FAILURE_RC )); then
     exit 1
@@ -447,6 +458,7 @@ if (( COPILOT_RC != 0 )) && [[ "$COPILOT_JSON_STREAM" != true ]] && failed_log_i
   exit "$TRANSIENT_FAILURE_RC"
 fi
 if (( COPILOT_RC != 0 )); then
+  report_failed_cli "$COPILOT_RC"
   if (( COPILOT_RC == TRANSIENT_FAILURE_RC || COPILOT_RC == AUTH_REFRESH_FAILURE_RC )); then
     exit 1
   fi
