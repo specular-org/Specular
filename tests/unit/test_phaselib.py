@@ -1713,7 +1713,6 @@ class TestHandoffGate(PhaseCase):
                     self.assertEqual(compactions.read_text().split(), ["s-1", "s-1"])
                     self.assertIn("(6/7): compacting the session before continuing (1/2)", out)
                 else:
-                    # Like an agent without a compactor: five continuations, then a fresh conversation.
                     self.assertFalse(compactions.exists())
                     self.assertEqual(
                         _ladder_sessions(captures),

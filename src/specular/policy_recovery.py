@@ -169,7 +169,6 @@ class Ladder:
 
 
 def can_compact(adapter_name: str) -> bool:
-    # The compactor would start a sandboxed agent's CLI outside the sandbox.
     return adapter_name in COMPACTION_AGENTS and not runs_sandboxed(adapter_name)
 
 
