@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Specular's rules no longer replace a `developer_instructions` set in the Codex profile file selected with `--codex-profile` (`codex_profile` in `--agent-config`); they replaced it without a warning.
 - OpenCode's usage now adds up correctly when one session runs over several launches. Each context-control round counted the session's earlier subagents again. For a retried turn, the summary showed only the last attempt and marked the usage as incomplete; it now adds up every attempt.
 - When Codex or Copilot CLI fails for a reason Specular does not classify, such as not being logged in or an unknown model, the terminal and `pipeline.log` now show the CLI's exit status and the last lines of the phase log next to the phase failure, with the log's path.
+- With `SPECULAR_SANDBOX=on`, Specular no longer compacts the conversation of Claude Code, Codex or GitHub Copilot CLI, because compaction started the CLI outside the sandbox without a warning. Policy recovery moves on to a fresh conversation instead, and an incremental CI or single-session round continues the same conversation and tells the agent not to request compaction again.
 
 ## [1.6.0] - 2026-12-03
 
