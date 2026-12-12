@@ -187,7 +187,7 @@ def test_internal_yield_compacts_and_continues_original_session(
     assert json.loads(receipts[0].read_text())["status"] == outcome
     assert json.loads((work / "incremental.resume.json").read_text())["session_id"] == "original-session"
     usage = json.loads(log.with_suffix(".usage.json").read_text())
-    if agent == "codex":
+    if agent in ("codex", "copilot-cli"):
         assert usage["observed_cost_usd"] == 2.0  # Not 1 + 2: native cumulative accounting.
         assert usage["observed_usage"]["total_tokens"] == 200
         assert usage["usage_complete"] is False  # Native compaction's billable usage is unavailable.
@@ -257,9 +257,9 @@ def test_sandboxed_round_skips_compaction_and_keeps_its_usage_complete(
     assert "if it was skipped, do not request it again." in (work / "continue-seen.md").read_text()
     usage = json.loads(log.with_suffix(".usage.json").read_text())
     assert usage["usage_complete"] is True
-    # Codex reports the whole native session; the others report each launch.
-    assert usage["total_cost_usd"] == (2.0 if agent == "codex" else 3.0)
-    assert usage["usage"]["total_tokens"] == (200 if agent == "codex" else 300)
+    # Codex and Copilot report the whole native session; Claude Code reports each launch.
+    assert usage["total_cost_usd"] == (3.0 if agent == "claude-code" else 2.0)
+    assert usage["usage"]["total_tokens"] == (300 if agent == "claude-code" else 200)
 
 
 def test_accounting_includes_compaction_and_does_not_invent_missing_cost(tmp_path: Path) -> None:
@@ -360,6 +360,19 @@ async def test_compactor_never_starts_a_sandboxed_cli_outside_the_sandbox(
     else:
         assert result == {"status": "completed"}
         assert len(started) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox", ["on", "off"])
+async def test_agent_without_native_compaction_is_reported_as_such(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sandbox: str,
+) -> None:
+    monkeypatch.setenv("SPECULAR_SANDBOX", sandbox)
+    state = {"adapter": "cursor-cli", "session_id": "original", "cwd": str(tmp_path)}
+    with pytest.raises(ValueError, match="Native compaction is not available for cursor-cli"):
+        await native.compact(state, tmp_path / "log")
 
 
 @pytest.mark.asyncio

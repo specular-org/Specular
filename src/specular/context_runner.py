@@ -39,6 +39,8 @@ from specular.resumelib import inherited_run_lock_fds
 from specular.rules import with_rules
 
 ROOT = Path(__file__).resolve().parents[2]
+# Agents whose usage file covers the whole native session, not one launch.
+SESSION_USAGE_AGENTS = ("codex", "copilot-cli")
 
 
 def tool_environment(
@@ -196,7 +198,7 @@ def run(adapter: Path, arguments: list[str]) -> int:
     round_number = 0
     session_id: str | None = None
     compacted = False
-    codex_compaction_unpriced = False
+    compaction_unpriced = False
     try:
         while True:
             request = Path(env[REQUEST_ENV])
@@ -205,9 +207,10 @@ def run(adapter: Path, arguments: list[str]) -> int:
             if usage.is_file():
                 shutil.copy2(usage, directory / f"turn-{round_number + 1}.usage.json")
             record = _parse_usage_file(work, usage)
-            # Codex's collector reads the whole native session, including prior
-            # turns. Other CLI adapters report the current invocation's usage.
-            if adapter.stem == "codex":
+            # The Codex and Copilot collectors read the whole native session,
+            # including prior turns. Other CLI adapters report the current
+            # invocation's usage.
+            if adapter.stem in SESSION_USAGE_AGENTS:
                 records = [record]
             else:
                 records.append(record)
@@ -281,10 +284,10 @@ def run(adapter: Path, arguments: list[str]) -> int:
                 receipt = {"status": "failed", "error": "Native compactor returned no receipt"}
             if runs_sandboxed(adapter.stem):
                 pass  # The compactor skipped it without starting the CLI.
-            elif adapter.stem != "codex":
-                records.append(compaction_usage(adapter.stem, receipt))
+            elif adapter.stem in SESSION_USAGE_AGENTS:
+                compaction_unpriced = True
             else:
-                codex_compaction_unpriced = True
+                records.append(compaction_usage(adapter.stem, receipt))
             compacted = True
             status = receipt.get("status", "failed")
             print(f"Context compaction {status}; continuing the same CI conversation.", flush=True)
@@ -296,7 +299,7 @@ def run(adapter: Path, arguments: list[str]) -> int:
             call_arguments.append(f"--prompt-file={prompt}")
     finally:
         if compacted:
-            publish_usage(usage, adapter.stem, session_id, records + ([None] if codex_compaction_unpriced else []))
+            publish_usage(usage, adapter.stem, session_id, records + ([None] if compaction_unpriced else []))
 
 
 def main() -> int:
