@@ -20,6 +20,7 @@ if __package__ in (None, ""):
 
 from specular import stop_gate
 from specular.adapters.utils.claude_usage import invocation_usage
+from specular.adapters.utils.sandbox import runs_sandboxed
 from specular.adapters.utils.usage import UsageTotals, accumulate_usage
 from specular.context_control import (
     CONFIRMATION_REQUEST,
@@ -38,6 +39,8 @@ from specular.resumelib import inherited_run_lock_fds
 from specular.rules import with_rules
 
 ROOT = Path(__file__).resolve().parents[2]
+# Agents whose usage file covers the whole native session, not one launch.
+SESSION_USAGE_AGENTS = ("codex", "copilot-cli")
 
 
 def tool_environment(
@@ -159,7 +162,8 @@ def _continue_prompt(phase: str, status: str, handoff: str, work: Path) -> str:
         f"First read the saved handoff at {handoff}; then open only evidence needed for the next work. "
         "Keep unresolved counterexamples, invalidated results and pending checks pending. "
         "This was an internal pause, not finalization or a new run. "
-        "If compaction failed, continue without repeatedly retrying it. Finish the existing workflow.\n"
+        "If compaction failed, continue without repeatedly retrying it; if it was skipped, do not request it again. "
+        "Finish the existing workflow.\n"
     )
 
 
@@ -194,7 +198,7 @@ def run(adapter: Path, arguments: list[str]) -> int:
     round_number = 0
     session_id: str | None = None
     compacted = False
-    codex_compaction_unpriced = False
+    compaction_unpriced = False
     try:
         while True:
             request = Path(env[REQUEST_ENV])
@@ -203,9 +207,10 @@ def run(adapter: Path, arguments: list[str]) -> int:
             if usage.is_file():
                 shutil.copy2(usage, directory / f"turn-{round_number + 1}.usage.json")
             record = _parse_usage_file(work, usage)
-            # Codex's collector reads the whole native session, including prior
-            # turns. Other CLI adapters report the current invocation's usage.
-            if adapter.stem == "codex":
+            # The Codex and Copilot collectors read the whole native session,
+            # including prior turns. Other CLI adapters report the current
+            # invocation's usage.
+            if adapter.stem in SESSION_USAGE_AGENTS:
                 records = [record]
             else:
                 records.append(record)
@@ -277,14 +282,16 @@ def run(adapter: Path, arguments: list[str]) -> int:
                 receipt = json.loads(receipt_path.read_text())
             except (OSError, ValueError):
                 receipt = {"status": "failed", "error": "Native compactor returned no receipt"}
-            if adapter.stem != "codex":
-                records.append(compaction_usage(adapter.stem, receipt))
+            if runs_sandboxed(adapter.stem):
+                pass  # The compactor skipped it without starting the CLI.
+            elif adapter.stem in SESSION_USAGE_AGENTS:
+                compaction_unpriced = True
             else:
-                codex_compaction_unpriced = True
+                records.append(compaction_usage(adapter.stem, receipt))
             compacted = True
             status = receipt.get("status", "failed")
             print(f"Context compaction {status}; continuing the same CI conversation.", flush=True)
-            if status == "failed" and receipt.get("error"):
+            if status != "completed" and receipt.get("error"):
                 print("Compaction note: " + str(receipt["error"]).replace("\n", " ")[:240], flush=True)
             prompt = directory / "continue.md"
             prompt.write_text(_continue_prompt(phase, status, pending["handoff_path"], work))
@@ -292,7 +299,7 @@ def run(adapter: Path, arguments: list[str]) -> int:
             call_arguments.append(f"--prompt-file={prompt}")
     finally:
         if compacted:
-            publish_usage(usage, adapter.stem, session_id, records + ([None] if codex_compaction_unpriced else []))
+            publish_usage(usage, adapter.stem, session_id, records + ([None] if compaction_unpriced else []))
 
 
 def main() -> int:

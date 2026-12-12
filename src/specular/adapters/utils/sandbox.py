@@ -51,6 +51,11 @@ def wrap(cmd: list[str], work_dir: str, *, write: Iterable[str] = (), allow_pty:
 SUPPORTED_AGENTS = ("agy", "claude-code", "codex", "copilot-cli", "cursor-cli")
 
 
+def runs_sandboxed(agent: str) -> bool:
+    """Whether ``agent``'s adapter runs it in the sandbox for this run."""
+    return agent in SUPPORTED_AGENTS and switch_on("SPECULAR_SANDBOX")
+
+
 def warn_unsupported(agents: Iterable[str]) -> None:
     """Warn about each agent that runs without the sandbox although ``SPECULAR_SANDBOX=on``."""
     if not switch_on("SPECULAR_SANDBOX"):

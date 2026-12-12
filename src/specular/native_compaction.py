@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from specular.adapters.utils.claude_usage import restored_totals
+from specular.adapters.utils.sandbox import runs_sandboxed
 from specular.context_control import write_json
 
 
@@ -291,11 +292,16 @@ async def compact(state: dict[str, Any], log: Path, alias: str = "") -> dict[str
     if not state.get("session_id") or not state.get("cwd"):
         raise ValueError("An existing native session is required")
     agent = state["adapter"]
+    functions = {"codex": codex, "pi": pi, "opencode": opencode, "copilot-cli": copilot}
+    if agent != "claude-code" and agent not in functions:
+        raise ValueError(f"Native compaction is not available for {agent}")
+    if runs_sandboxed(agent):
+        return {
+            "status": "skipped",
+            "error": f"SPECULAR_SANDBOX=on, and compacting would start {agent} outside the sandbox",
+        }
     if agent == "claude-code":
         return await claude(state, log, alias)
-    functions = {"codex": codex, "pi": pi, "opencode": opencode, "copilot-cli": copilot}
-    if agent not in functions:
-        raise ValueError(f"Native compaction is not available for {agent}")
     return await functions[agent](state, log)
 
 

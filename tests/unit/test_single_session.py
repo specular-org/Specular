@@ -1003,6 +1003,13 @@ def test_incremental_compaction_continue_prompt_is_pinned_only_when_rules_are_on
     assert pinned.count(rules.RULES_TITLE) == 1 and strip_rules(pinned) == bare
 
 
+@pytest.mark.parametrize("phase", ["main", "incremental"])
+def test_skipped_compaction_tells_the_agent_not_to_request_it_again(phase: str, tmp_path: Path) -> None:
+    prompt = runner._continue_prompt(phase, "skipped", "h.md", tmp_path)
+    assert "Context compaction skipped." in prompt
+    assert "if it was skipped, do not request it again." in prompt
+
+
 # ── resource summary ─────────────────────────────────────────────────────────
 
 

@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 if str(SRC) not in sys.path:
@@ -162,6 +163,17 @@ class TestLadder(unittest.TestCase):
         for agent in ("claude-code", "codex", "copilot-cli", "opencode", "pi"):
             self.assertTrue(policy_recovery.can_compact(agent))
         self.assertFalse(policy_recovery.can_compact("agy"))
+
+    def test_sandboxed_agents_are_not_compacted(self) -> None:
+        for sandbox in ("on", "ON", "On", "off", ""):
+            with self.subTest(sandbox=sandbox), mock.patch.dict(os.environ, {"SPECULAR_SANDBOX": sandbox}):
+                sandboxed = sandbox.lower() == "on"
+                for agent in ("claude-code", "codex", "copilot-cli"):
+                    self.assertEqual(policy_recovery.can_compact(agent), not sandboxed, agent)
+                for agent in ("opencode", "pi"):
+                    self.assertTrue(policy_recovery.can_compact(agent), agent)
+                for agent in ("agy", "cursor-cli", "kiro-cli"):
+                    self.assertFalse(policy_recovery.can_compact(agent), agent)
 
 
 class TestWorkspaceSnapshot(unittest.TestCase):
