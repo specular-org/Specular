@@ -1636,6 +1636,20 @@ class TestIncrementalUsage(ResourceSummaryCase):
             )
             recorder.finish_target("demo")
 
+    def test_every_kind_of_confirmation_turn_is_counted(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        (self.work_dir / "confirmation" / "MC-1").mkdir(parents=True)
+        for number, role in enumerate(("A", "B", "A-repair", "A-issue"), start=1):
+            invocation_id = f"{number}" * 32
+            usage = f"confirmation/MC-1/turn01_{role}.usage.json"
+            self.record("phase4a", invocation_id, usage, seconds=2.0, tokens=400, cost=0.04)
+            tracker.capture_invocation("phase4a", ["demo"], invocation_id)
+
+        phase = self.phase_state(self.state(self.work_dir), "phase4a")
+        self.assertEqual(phase["total_tokens"], 1600)
+        self.assertFalse(phase["usage_incomplete"])
+
     def incremental_run(self) -> ResourceSummaryTracker:
         tracker = self.tracker()
         tracker.initialize(resume=False)

@@ -73,7 +73,7 @@ PHASE_BY_KEY[INCREMENTAL_PHASE.key] = INCREMENTAL_PHASE
 MAIN_PHASE = PhaseDefinition("main", "Main session (Phases 1-3)", ("main.usage.json",))
 PHASE_BY_KEY[MAIN_PHASE.key] = MAIN_PHASE
 
-_TURN_USAGE_RE = re.compile(r"^turn[0-9]{2}_(?:A|B|A-repair)\.usage\.json$")
+_TURN_USAGE_RE = re.compile(r"^turn[0-9]{2}_(?:A|B|A-repair|A-issue)\.usage\.json$")
 _FINDING_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _IMPACT_FINDING_STATUSES = frozenset({"REPRODUCED", "MASKED", "ENV_LIMITED"})
 _REPORT_STATUSES = (
