@@ -196,6 +196,72 @@ def test_internal_yield_compacts_and_continues_original_session(
         assert usage["total_cost_usd"] is None
 
 
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "copilot-cli"])
+def test_sandboxed_round_skips_compaction_and_keeps_its_usage_complete(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    agent: str,
+) -> None:
+    work = configure(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.delenv("SPECULAR_RUN_DIR", raising=False)
+    monkeypatch.setenv("SPECULAR_SANDBOX", "on")
+    real_src = Path(control.__file__).resolve().parents[1]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for cli in ("claude", "codex", "copilot"):
+        (bin_dir / cli).write_text(f"#!/bin/sh\necho {cli} >> {tmp_path / 'started'}\n")
+        (bin_dir / cli).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    tool = tmp_path / "tools/context_control"
+    (tool / ".venv/bin").mkdir(parents=True)
+    (tool / ".venv/bin/python").symlink_to(sys.executable)
+    (tool / "compact.py").write_text(
+        f"import sys\nsys.path.insert(0,{str(real_src)!r})\n"
+        "from specular.native_compaction import main\nraise SystemExit(main())\n"
+    )
+    adapter = tmp_path / f"{agent}.sh"
+    adapter.write_text(
+        f"#!{sys.executable}\n"
+        "import json,os,shutil,sys\nfrom pathlib import Path\n"
+        f"sys.path.insert(0,{str(real_src)!r})\n"
+        "from specular.context_control import request_compaction\n"
+        "opts=dict(x[2:].split('=',1) for x in sys.argv[1:] if x.startswith('--') and '=' in x)\n"
+        "work=Path(os.environ['SPECULAR_WORK_DIR']); log=Path(opts['log']); resume=Path(opts['resume-state'])\n"
+        "second=resume.exists()\n"
+        "if second:\n"
+        " shutil.copy(opts['prompt-file'], work/'continue-seen.md')\n"
+        " response='SPECULAR_INCREMENTAL_COMPLETE test-run'\n"
+        "else:\n"
+        f" resume.write_text(json.dumps({{'adapter':{agent!r},'session_id':'original-session','cwd':{str(tmp_path)!r}}}))\n"
+        " (work/'ci-context.md').write_text('Pending')\n"
+        " request_compaction('ci-context.md')\n"
+        " response='SPECULAR_CONTEXT_YIELD '+os.environ['SPECULAR_CONTEXT_TOKEN']\n"
+        "log.write_text(response+'\\n'); log.with_suffix('.last-message.txt').write_text(response+'\\n')\n"
+        f"log.with_suffix('.usage.json').write_text(json.dumps({{'agent':{agent!r},'session_id':'original-session','total_cost_usd':2.0 if second else 1.0,'usage':{{'total_tokens':200 if second else 100,'cached_input_tokens':0}}}}))\n"
+    )
+    adapter.chmod(0o755)
+    log = work / "incremental.log"
+    args = [f"--log={log}", f"--resume-state={work / 'incremental.resume.json'}", "--prompt=Original task"]
+
+    assert runner.run(adapter, args) == 0
+
+    assert not (tmp_path / "started").exists()
+    note = f"SPECULAR_SANDBOX=on, and compacting would start {agent} outside the sandbox"
+    receipt = json.loads(next(work.glob(".context-control/invocation-*/1/compaction.json")).read_text())
+    assert receipt == {"status": "skipped", "error": note}
+    out = capsys.readouterr().out
+    assert "Context compaction skipped; continuing the same CI conversation." in out
+    assert f"Compaction note: {note}" in out
+    assert "if it was skipped, do not request it again." in (work / "continue-seen.md").read_text()
+    usage = json.loads(log.with_suffix(".usage.json").read_text())
+    assert usage["usage_complete"] is True
+    # Codex reports the whole native session; the others report each launch.
+    assert usage["total_cost_usd"] == (2.0 if agent == "codex" else 3.0)
+    assert usage["usage"]["total_tokens"] == (200 if agent == "codex" else 300)
+
+
 def test_accounting_includes_compaction_and_does_not_invent_missing_cost(tmp_path: Path) -> None:
     receipt = {"pi_usage": {"input": 10, "output": 4, "cacheRead": 6, "cost": {"total": 0.2}}}
     row = runner.compaction_usage("pi", receipt)
@@ -260,6 +326,40 @@ def mock_process(monkeypatch: pytest.MonkeyPatch, handler: Any) -> tuple[list[li
 
     monkeypatch.setattr(native, "process", fake)
     return commands, inputs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sandbox", ["on", "On", "off", ""])
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "copilot-cli", "opencode", "pi"])
+async def test_compactor_never_starts_a_sandboxed_cli_outside_the_sandbox(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    agent: str,
+    sandbox: str,
+) -> None:
+    started: list[str] = []
+
+    def compactor(name: str) -> Any:
+        async def run(*_args: Any) -> dict[str, Any]:
+            started.append(name)
+            return {"status": "completed"}
+
+        return run
+
+    for name in ("claude", "codex", "copilot", "opencode", "pi"):
+        monkeypatch.setattr(native, name, compactor(name))
+    monkeypatch.setenv("SPECULAR_SANDBOX", sandbox)
+    state = {"adapter": agent, "session_id": "original", "cwd": str(tmp_path)}
+
+    result = await native.compact(state, tmp_path / "log")
+
+    if sandbox.lower() == "on" and agent in ("claude-code", "codex", "copilot-cli"):
+        note = f"SPECULAR_SANDBOX=on, and compacting would start {agent} outside the sandbox"
+        assert result == {"status": "skipped", "error": note}
+        assert started == []
+    else:
+        assert result == {"status": "completed"}
+        assert len(started) == 1
 
 
 @pytest.mark.asyncio

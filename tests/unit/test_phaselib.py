@@ -1650,10 +1650,10 @@ class TestHandoffGate(PhaseCase):
         self.assertEqual(count.read_text(), "x")
         self.assertNotIn("retrying with a revised request", out)
 
-    def use_ladder_adapter(self, *, progress: bool = True) -> Path:
-        """Install the pi-named LADDER_ADAPTER and a fake compactor; return the capture dir."""
+    def use_ladder_adapter(self, *, progress: bool = True, agent: str = "pi") -> Path:
+        """Install LADDER_ADAPTER, named after ``agent``, and a fake compactor; return the capture dir."""
         captures = self.tmp()
-        self.adapter = self.adapter.with_name("pi.sh")
+        self.adapter = self.adapter.with_name(f"{agent}.sh")
         self.write_adapter(LADDER_ADAPTER)
         _install_fake_compactor(self.root)
         self.set_env("COUNT_FILE", str(self.tmp() / "count"))
@@ -1697,6 +1697,30 @@ class TestHandoffGate(PhaseCase):
         self.assertIn("(8/17): starting fresh conversation 1", out)
         self.assertIn("(16/17): starting fresh conversation 2 with research context 1", out)
         self.assertNotIn("(18/17)", out)
+
+    def test_sandboxed_agents_skip_compaction_and_others_still_compact(self) -> None:
+        for agent, compacted in (("claude-code", False), ("codex", False), ("copilot-cli", False), ("pi", True)):
+            with self.subTest(agent=agent):
+                captures = self.use_ladder_adapter(agent=agent)
+                self.set_env("SPECULAR_SANDBOX", "On")
+                self.set_env("SPECULAR_SANDBOX_CONFIG", str(self.tmp() / "sandbox.json"))
+
+                rc, out = self.run_analysis(options=["--policy-retries=7"])
+
+                self.assertEqual(rc, POLICY_BLOCKED_RC, out)
+                compactions = captures / "compactions"
+                if compacted:
+                    self.assertEqual(compactions.read_text().split(), ["s-1", "s-1"])
+                    self.assertIn("(6/7): compacting the session before continuing (1/2)", out)
+                else:
+                    # Like an agent without a compactor: five continuations, then a fresh conversation.
+                    self.assertFalse(compactions.exists())
+                    self.assertEqual(
+                        _ladder_sessions(captures),
+                        ["1 new", *[f"{n} resumed s-1" for n in range(2, 7)], "7 new", "8 resumed s-7"],
+                    )
+                    self.assertIn("(6/7): starting fresh conversation 1", out)
+                    self.assertNotIn("compacting the session", out)
 
     def test_failed_compaction_starts_a_fresh_conversation_on_the_same_budget_unit(self) -> None:
         captures = self.use_ladder_adapter()
