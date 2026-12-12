@@ -899,6 +899,18 @@ class TestManagedSupervisor(ResourceCase):
             process.send(signal.SIGTERM)
         kill.assert_called_once_with(os.getpid(), 0)
 
+    def test_posix_fallback_reads_a_process_that_exits_during_the_check_as_exited(self) -> None:
+        process = tr._ManagedProcess(os.getpid(), "original", None)
+        # Linux reports either error for /proc/<pid>/stat of a process that has just exited.
+        for error in (FileNotFoundError(), ProcessLookupError()):
+            with (
+                self.subTest(error=type(error).__name__),
+                mock.patch.object(tr, "_process_identity", return_value="original"),
+                mock.patch.object(Path, "is_file", return_value=True),
+                mock.patch.object(Path, "read_text", side_effect=error),
+            ):
+                self.assertFalse(process.running())
+
     def test_posix_fallback_can_terminate_the_original_process(self) -> None:
         owner = subprocess.Popen(["sleep", "60"])
         self.addCleanup(owner.wait)

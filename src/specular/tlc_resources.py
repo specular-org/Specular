@@ -1057,7 +1057,8 @@ class _ManagedProcess:
         if proc.is_file():
             try:
                 return proc.read_text().rpartition(")")[2].split()[0] != "Z"
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # The process exited between the check above and this read.
                 return False
             except (OSError, IndexError) as exc:
                 raise ResourceError("cannot inspect the managed TLC process state") from exc
