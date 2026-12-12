@@ -343,8 +343,8 @@ def compaction_continue_prompt(status: str, handoff: str, work: Path) -> str:
         f"First read the saved handoff at {handoff}; then open only evidence needed for the next work. "
         "Keep unresolved counterexamples, invalidated results and pending checks pending. "
         "This was an internal pause, not finalization or a new run. "
-        "If compaction failed, continue without repeatedly retrying it. Continue the workflow, and hand off "
-        "to confirmation as instructed when validation is complete.\n",
+        "If compaction failed, continue without repeatedly retrying it; if it was skipped, do not request it again. "
+        "Continue the workflow, and hand off to confirmation as instructed when validation is complete.\n",
         work_dir=work,
         notes=True,
         delegation=True,

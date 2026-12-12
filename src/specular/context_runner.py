@@ -20,6 +20,7 @@ if __package__ in (None, ""):
 
 from specular import stop_gate
 from specular.adapters.utils.claude_usage import invocation_usage
+from specular.adapters.utils.sandbox import runs_sandboxed
 from specular.adapters.utils.usage import UsageTotals, accumulate_usage
 from specular.context_control import (
     CONFIRMATION_REQUEST,
@@ -159,7 +160,8 @@ def _continue_prompt(phase: str, status: str, handoff: str, work: Path) -> str:
         f"First read the saved handoff at {handoff}; then open only evidence needed for the next work. "
         "Keep unresolved counterexamples, invalidated results and pending checks pending. "
         "This was an internal pause, not finalization or a new run. "
-        "If compaction failed, continue without repeatedly retrying it. Finish the existing workflow.\n"
+        "If compaction failed, continue without repeatedly retrying it; if it was skipped, do not request it again. "
+        "Finish the existing workflow.\n"
     )
 
 
@@ -277,14 +279,16 @@ def run(adapter: Path, arguments: list[str]) -> int:
                 receipt = json.loads(receipt_path.read_text())
             except (OSError, ValueError):
                 receipt = {"status": "failed", "error": "Native compactor returned no receipt"}
-            if adapter.stem != "codex":
+            if runs_sandboxed(adapter.stem):
+                pass  # The compactor skipped it without starting the CLI.
+            elif adapter.stem != "codex":
                 records.append(compaction_usage(adapter.stem, receipt))
             else:
                 codex_compaction_unpriced = True
             compacted = True
             status = receipt.get("status", "failed")
             print(f"Context compaction {status}; continuing the same CI conversation.", flush=True)
-            if status == "failed" and receipt.get("error"):
+            if status != "completed" and receipt.get("error"):
                 print("Compaction note: " + str(receipt["error"]).replace("\n", " ")[:240], flush=True)
             prompt = directory / "continue.md"
             prompt.write_text(_continue_prompt(phase, status, pending["handoff_path"], work))

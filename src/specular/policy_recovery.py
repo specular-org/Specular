@@ -36,6 +36,7 @@ if __package__ in (None, ""):
 
 from specular import progress
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
+from specular.adapters.utils.sandbox import runs_sandboxed
 from specular.prompts import render
 
 SESSION_CONTINUATIONS = 5
@@ -168,7 +169,8 @@ class Ladder:
 
 
 def can_compact(adapter_name: str) -> bool:
-    return adapter_name in COMPACTION_AGENTS
+    # The compactor would start a sandboxed agent's CLI outside the sandbox.
+    return adapter_name in COMPACTION_AGENTS and not runs_sandboxed(adapter_name)
 
 
 def step_label(step: Step, ladder: Ladder) -> str:
