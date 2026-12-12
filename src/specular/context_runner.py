@@ -5,6 +5,7 @@ Used by the incremental CI workflow and by the single-session main session.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
@@ -222,10 +223,11 @@ def run(adapter: Path, arguments: list[str]) -> int:
         while True:
             request = Path(env[REQUEST_ENV])
             request.unlink(missing_ok=True)
-            if round_number:
+            if round_number and adapter.stem not in SESSION_USAGE_AGENTS:
                 # The last round's usage is already counted and archived; a
                 # round that writes none must not be read as that file again.
-                usage.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    usage.unlink()
             rc = subprocess.call([str(adapter), *call_arguments], env=env, pass_fds=inherited_run_lock_fds())
             if usage.is_file():
                 shutil.copy2(usage, directory / f"turn-{round_number + 1}.usage.json")
