@@ -43,6 +43,8 @@ Classify properties as:
 - interaction properties that observe the changed behavior through an old consumer;
 - structural properties needed to keep focused checking meaningful.
 
+For each changed Action and each old consumer of its result, also state what users must not pay there: added latency or waiting, lost availability, stalled progress, or wrong or lost data, with the bound that the old code, its comments, tests, or documentation promise (for example, that a retry delay ends at the first successful request). A property that only checks that a mechanism still happens, such as a retry being delayed or a timeout existing, cannot expose an update that makes users pay more than the old version did.
+
 Do not weaken a still-promised property merely because the draft violates it. The later validation phase decides whether a violation is a model issue, property issue, or implementation bug.
 
 ## 4. Reuse Finding Lineage

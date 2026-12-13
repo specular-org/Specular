@@ -15,7 +15,8 @@ Before delegating, attach only the evidence the main skill needs:
 - the changed source sites and source-reference-Update mappings;
 - the affected and interacting Actions in the counterexample;
 - relevant prior finding/reproduction/repair lineage from the old run;
-- whether the update introduced a new mechanism, moved an old mechanism, removed a mask, or merely made an existing path reachable.
+- whether the update introduced a new mechanism, moved an old mechanism, removed a mask, or merely made an existing path reachable;
+- what users pay under the new revision that the old one did not impose (latency, availability, progress, data), and the old promise in code, tests, comments, or documentation that this breaks.
 
 Confirm and reproduce against the new implementation revision. When the same test and environment are compatible with the old revision, run it as a control to distinguish introduced, newly exposed, and pre-existing behavior. The old-version control strengthens attribution but does not replace reproduction on the new version.
 
