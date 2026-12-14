@@ -16,7 +16,7 @@ Keep planned exploration time limits distinct from failed startup, parsing error
 
 ## Incremental Campaign
 
-For `MODEL_CHANGE_REQUIRED`, run in this order:
+For `MODEL_CHANGE_REQUIRED`, first run `specular update-coverage /path/to/.specular-output/spec --out /path/to/.specular-output/spec/update-coverage`. It runs each checking config in a short simulation and reports the checks that never run while an `AffectedActions` disjunct happens, the affected Actions no config reaches, and whether any config checks a liveness property. Fix each gap in the configs, for example a workload, limit, or disabled check that rules the Action out, or record why it is acceptable in `validation_limits`. Then run in this order:
 
 1. **Full update check** — check update properties over complete `MCNext` using the generated full config. This is the guard against interactions omitted by focused models.
 2. **Concrete focused check** — run the generated `AffectedActions \/ InteractionActions` configs so TLC spends its state budget on the changed mechanism and its high-risk unchanged producers, consumers, retries, faults, persistence, and recovery.
