@@ -459,8 +459,6 @@ specular specgen --agent=codex --artifact=/path/to/source name
 
 A single-target individual command uses `.specular-output/` in the current directory; a multi-target command uses `<name>/.specular-output/` for each target. When `SPECULAR_RUN_DIR` is set, every target uses `$SPECULAR_RUN_DIR/<name>/.specular-output/`. After an adapter exits successfully, each nonterminal step reuses the next step's existing prerequisite check before returning; the downstream command repeats that same check when it starts, so a wait between steps cannot turn an earlier success into an unchecked handoff.
 
-Validation writes a boolean `workflow_complete` in `spec/findings.json`. If required checks are unfinished, validation keeps partial findings and stops before confirmation. See `spec/bug-report.md` for the remaining work and resume the run with `--run-id`. Standalone confirmation still accepts older reports without this field.
-
 Use `--check` to run a lightweight path-level preflight without starting an agent. It checks the paths currently gated by that step, but does not validate file contents; warnings such as zero trace files remain non-fatal:
 
 ```bash
