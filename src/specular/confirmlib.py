@@ -1493,12 +1493,17 @@ def _validate_turn_output(f: Finding, status: str | None, text: str) -> str:
     return evidence
 
 
+# Captured output can legitimately be empty. Keep it in the evidence fingerprint,
+# but require a separate test even when the logs contain output.
+_REPRO_LOG_SUFFIXES = {".log", ".stdout", ".stderr", ".out", ".err", ".output"}
+
+
 def _validate_final_artifacts(cfg: ConfirmConfig, f: Finding, status: str) -> None:
     _validate_status_source(f, status)
     if status == "REPRODUCED":
-        repros = _repro_files(cfg, f)
+        repros = [p for p in _repro_files(cfg, f) if p.suffix.lower() not in _REPRO_LOG_SUFFIXES]
         if not repros or any(p.stat().st_size == 0 for p in repros):
-            raise InvalidAgentOutput(f"{f.id}: REPRODUCED requires a non-empty repro/test_bug{f.id}_* artifact")
+            raise InvalidAgentOutput(f"{f.id}: REPRODUCED requires a non-empty repro/test_bug{f.id}_* test file")
     if status == "PENDING REPAIR":
         _read_repair_draft(cfg, f)
 

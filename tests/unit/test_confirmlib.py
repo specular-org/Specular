@@ -4527,6 +4527,30 @@ class TestValidationContracts(ConfirmCase):
             verdict = ws.work_dir(f"T{rc}") / "confirmation" / "MC-1" / "verdict.json"
             self.assertFalse(verdict.exists())  # not cached
 
+    def test_empty_output_is_allowed_beside_a_test_but_output_alone_is_not_a_test(self) -> None:
+        ws = self.seed("T", [])
+        cfg = self.cfg(ws, "T")
+        finding = self.finding(ws, "T")
+        shared = ws.work_dir("T") / "repro"
+        shared.mkdir()
+        local = finding.fdir / "repro"
+        local.mkdir(parents=True)
+        for suffix in ("log", "stdout", "stderr", "out", "err", "output"):
+            (local / f"test_bugMC-1_build.{suffix}").touch()
+        (shared / "test_bugMC-1_run.log").write_text("execution output")
+        test = shared / "test_bugMC-1_case.c"
+        for missing in (True, False):
+            if not missing:
+                test.touch()
+            with self.assertRaises(C.InvalidAgentOutput):
+                C._validate_final_artifacts(cfg, finding, "REPRODUCED")
+        test.write_text("int main(void) { return 0; }")
+        outcome = C.Outcome(finding, "REPRODUCED", True, 0, EVIDENCE)
+        C._save_verdict(outcome, cfg)
+        self.assertIsNotNone(C._load_verdict(finding, cfg))
+        (local / "test_bugMC-1_build.log").write_text("changed")
+        self.assertIsNone(C._load_verdict(finding, cfg))
+
     def test_reproduced_accepts_a_repro_written_under_the_finding_directory(self) -> None:
         ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
         finding = self.finding(ws, "T")
