@@ -201,6 +201,8 @@ specular run --incremental --ci-dir=/work/project-ci
 
 Specular computes the changes since the current model's source version, then runs a main Agent through the incremental-modeling workflow using the existing model and harness. New MC and code-review candidates use the one-shot confirmation workflow; the main Agent waits for confirmation and resumes with its results. The repository path and user guidance are reused. Use `--agent`, `--model`, and `--effort` for the default Agent, or [hybrid agent configuration](#hybrid-agent-configuration) to select a separate confirmation Agent. See `specular run --incremental --help` for supported options.
 
+When the update changes the model, the Agent runs `specular update-coverage` on the updated spec before its model-checking campaigns. Each checking config runs in a short TLC simulation, and the report lists the checks that never run while an Action in `AffectedActions` happens, the affected Actions no config reaches, and whether any config checks a liveness property. The Agent fixes the configs or records why a gap is acceptable. Run `specular update-coverage --help` for its options.
+
 New incremental runs use the same retry defaults as one-shot runs: `--policy-retries=40` for provider-policy interruptions and `--transient-resumes=20` for temporary provider or transport failures. Each budget applies separately to the main Agent conversation and each confirmation turn. Set either option to a non-negative integer to override its budget; `0` disables that recovery path. Resuming an existing run preserves its saved budgets.
 
 Completed runs update `current/model/` in the CI directory. Reports, diffs, logs, and resource usage are saved under `runs/<run-id>/` in the same directory.
