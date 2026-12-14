@@ -2,7 +2,7 @@
 
 Pins the decision tree (fail-open, BLOCKED.md surrender, fuse, live-pid
 detection, per-phase deliverable contracts) and the by-path CLI entry points
-(claude/codex hook wire contract, accept exit codes).
+(claude/codex/agy hook wire contract, accept exit codes).
 
 stdlib unittest, no pytest needed:
 
@@ -52,6 +52,31 @@ class GateCase(unittest.TestCase):
     # helpers
     def deliver(self, phase: str = "spec_validation", text: str = "# report\n") -> None:
         (self.wd / sg.CONTRACTS[phase]).write_text(text)
+
+    def run_hook(
+        self,
+        flavor: str,
+        phase: str = "spec_validation",
+        gate_work_dir: Path | None = None,
+        payload: dict[str, object] | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> tuple[int, str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SPECULAR_CONTEXT_")}
+        env["SPECULAR_PHASE"] = phase
+        env["SPECULAR_WORK_DIR"] = str(self.wd)
+        if gate_work_dir is not None:
+            env["SPECULAR_STOP_GATE_WORK_DIR"] = str(gate_work_dir)
+        env.update(extra_env or {})
+        if payload is None:
+            payload = {"hook_event_name": "Stop", "stop_hook_active": False}
+        r = subprocess.run(
+            [sys.executable, str(GATE), flavor],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        return r.returncode, r.stdout
 
     def spawn_sleeper(self, pid_file: Path) -> subprocess.Popen[bytes]:
         proc = subprocess.Popen(["sleep", "300"])
@@ -495,26 +520,6 @@ class TestHookEntry(GateCase):
     """The claude/codex subcommands, driven exactly as the CLIs drive them:
     by file path, hook JSON on stdin, decision JSON on stdout."""
 
-    def run_hook(
-        self,
-        flavor: str,
-        phase: str = "spec_validation",
-        gate_work_dir: Path | None = None,
-    ) -> tuple[int, str]:
-        env = os.environ.copy()
-        env["SPECULAR_PHASE"] = phase
-        env["SPECULAR_WORK_DIR"] = str(self.wd)
-        if gate_work_dir is not None:
-            env["SPECULAR_STOP_GATE_WORK_DIR"] = str(gate_work_dir)
-        r = subprocess.run(
-            [sys.executable, str(GATE), flavor],
-            input=json.dumps({"hook_event_name": "Stop", "stop_hook_active": False}),
-            capture_output=True,
-            text=True,
-            env=env,
-        )
-        return r.returncode, r.stdout
-
     def test_claude_block_wire_contract(self) -> None:
         rc, out = self.run_hook("claude")
         self.assertEqual(rc, 0)
@@ -591,6 +596,159 @@ class TestHookEntry(GateCase):
                     sys.stdin = old
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue(), "")
+
+
+class TestAgyHook(GateCase):
+    """The agy subcommand: camelCase input, {"decision": "continue"} to keep
+    the agent going, {} to let it stop (agy parses hook output strictly)."""
+
+    def agy_payload(self, reason: str | None = "NO_TOOL_CALL", **extra: object) -> dict[str, object]:
+        # The shape agy 1.5.27 sends (recorded from a real run).
+        payload: dict[str, object] = {
+            "conversationId": "c-1",
+            "rootConversationId": "c-1",
+            "workspacePaths": [str(self.wd)],
+            "transcriptPath": str(self.wd / "no-transcript.jsonl"),
+            "hookEventName": "Stop",
+            "cwd": str(self.wd),
+            "executionNum": 0,
+            "error": "",
+            "fullyIdle": True,
+            "continuationActive": False,
+        }
+        if reason is not None:
+            payload["terminationReason"] = reason
+        payload.update(extra)
+        return payload
+
+    def transcript(self, *responses: str, extra_lines: tuple[str, ...] = ()) -> str:
+        path = self.wd / "transcript_full.jsonl"
+        lines = [json.dumps({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "go"})]
+        for i, text in enumerate(responses, 1):
+            lines.append(json.dumps({"step_index": i, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": text}))
+        path.write_text("\n".join([*lines, *extra_lines]) + "\n")
+        return str(path)
+
+    def test_agy_continue_wire_contract(self) -> None:
+        rc, out = self.run_hook("agy", payload=self.agy_payload())
+        self.assertEqual(rc, 0)
+        self.assertEqual(set(json.loads(out)), {"decision", "reason"})
+        self.assertEqual(json.loads(out)["decision"], "continue")
+        self.assertIn("bug-report.md", json.loads(out)["reason"])
+        self.assertEqual(sg._read_blocks(self.wd), 1)
+        log = (self.wd / sg.STATE_DIRNAME / "gate.log").read_text()
+        self.assertIn("agy phase=spec_validation block (continuationActive=False)", log)
+
+    def test_agy_allow_prints_an_empty_object(self) -> None:
+        self.deliver()
+        rc, out = self.run_hook("agy", payload=self.agy_payload())
+        self.assertEqual((rc, out), (0, "{}\n"))
+        self.assertEqual(sg._read_blocks(self.wd), 0)
+
+    def test_agy_lets_stops_it_did_not_choose_through(self) -> None:
+        for reason in sorted(sg.AGY_FORCED_STOPS):
+            with self.subTest(reason=reason):
+                rc, out = self.run_hook("agy", payload=self.agy_payload(reason, error="Error 429"))
+                self.assertEqual((rc, out), (0, "{}\n"))
+                self.assertEqual(sg._read_blocks(self.wd), 0)
+                log = (self.wd / sg.STATE_DIRNAME / "gate.log").read_text().splitlines()[-1]
+                self.assertIn(f"allow (continuationActive=False) agy ended the turn itself ({reason})", log)
+
+    def test_agy_lets_subagent_stops_through(self) -> None:
+        rc, out = self.run_hook("agy", payload=self.agy_payload(conversationId="sub-2"))
+        self.assertEqual((rc, out), (0, "{}\n"))
+        self.assertEqual(sg._read_blocks(self.wd), 0)
+        log = (self.wd / sg.STATE_DIRNAME / "gate.log").read_text()
+        self.assertIn("allow (continuationActive=False) a subagent stopped", log)
+
+    def test_agy_lets_stops_with_its_own_background_work_through(self) -> None:
+        # agy resumes the agent when its own work finishes; the gate checks that later stop.
+        self.spawn_sleeper(self.wd / "tlc" / "run.pid")
+        rc, out = self.run_hook("agy", payload=self.agy_payload(fullyIdle=False))
+        self.assertEqual((rc, out), (0, "{}\n"))
+        self.assertEqual(sg._read_blocks(self.wd), 0)
+        rc, out = self.run_hook("agy", payload=self.agy_payload(fullyIdle=True))
+        self.assertIn("run.pid", json.loads(out)["reason"])
+
+    def test_agy_gates_every_other_stop(self) -> None:
+        # Without the fields that mark a subagent or agy's own background work.
+        bare = self.agy_payload()
+        for key in ("conversationId", "rootConversationId", "fullyIdle"):
+            del bare[key]
+        payloads: list[tuple[str, dict[str, object]]] = [
+            *(
+                (f"terminationReason={r}", self.agy_payload(r))
+                for r in ("NO_TOOL_CALL", "TERMINAL_STEP_TYPE", "NEW", None)
+            ),
+            ("no ids or fullyIdle", bare),
+            *((f"fullyIdle={v!r}", self.agy_payload(fullyIdle=v)) for v in (None, 0, "false")),
+        ]
+        for name, payload in payloads:
+            with self.subTest(name):
+                sg.reset_state(self.wd)  # keep the fuse closed
+                out = self.run_hook("agy", payload=payload)[1]
+                self.assertEqual(json.loads(out)["decision"], "continue")
+
+    def test_agy_continuation_is_logged_and_still_counts_toward_the_fuse(self) -> None:
+        os.environ["SPECULAR_STOP_GATE_CAP"] = "2"
+        outs = [self.run_hook("agy", payload=self.agy_payload(continuationActive=i > 0))[1] for i in range(3)]
+        self.assertEqual([json.loads(o)["decision"] for o in outs[:2]], ["continue", "continue"])
+        self.assertEqual(outs[2], "{}\n")  # fuse open: the stop goes through
+        self.assertTrue((self.wd / sg.STATE_DIRNAME / "FAILED-HOOK-CAP").is_file())
+        log = (self.wd / sg.STATE_DIRNAME / "gate.log").read_text()
+        self.assertIn("block (continuationActive=True)", log)
+
+    def test_agy_live_background_job_blocks(self) -> None:
+        self.deliver()
+        self.spawn_sleeper(self.wd / "tlc" / "run.pid")
+        rc, out = self.run_hook("agy", payload=self.agy_payload())
+        self.assertEqual(json.loads(out)["decision"], "continue")
+        self.assertIn("run.pid", json.loads(out)["reason"])
+
+    def test_agy_malformed_input_fails_open(self) -> None:
+        for raw in ("not json", "[]", ""):
+            with self.subTest(raw=raw):
+                r = subprocess.run(
+                    [sys.executable, str(GATE), "agy"],
+                    input=raw,
+                    capture_output=True,
+                    text=True,
+                    env={k: v for k, v in os.environ.items() if not k.startswith("SPECULAR_")},
+                )
+                self.assertEqual((r.returncode, r.stdout), (0, "{}\n"))
+
+    def test_agy_last_message_comes_from_the_transcript(self) -> None:
+        request = self.wd / "request.json"
+        request.write_text(json.dumps({"token": "tok", "handoff_path": "h.md"}))
+        env = {"SPECULAR_CONTEXT_REQUEST": str(request), "SPECULAR_CONTEXT_TOKEN": "tok"}
+
+        def decision(path: str) -> str:
+            out = self.run_hook("agy", "main", payload=self.agy_payload(transcriptPath=path), extra_env=env)[1]
+            return str(json.loads(out).get("decision", "stop"))
+
+        # The yield is a pause, not the end of the phase.
+        self.assertEqual(decision(self.transcript("Saving.", "Saved.\nSPECULAR_CONTEXT_YIELD tok")), "stop")
+        # A turn that kept working past its request meets the contract.
+        self.assertEqual(decision(self.transcript("SPECULAR_CONTEXT_YIELD tok", "Kept working; all done.")), "continue")
+        self.assertEqual(decision(self.transcript("SPECULAR_CONTEXT_YIELD other")), "continue")
+        # Other steps after the last response do not hide it.
+        later = json.dumps({"step_index": 9, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "note"})
+        self.assertEqual(decision(self.transcript("SPECULAR_CONTEXT_YIELD tok", extra_lines=(later,))), "stop")
+        # Without a readable transcript the gate knows no message, and a pending
+        # request counts as the pause, as for a Claude hook input without one.
+        self.assertEqual(decision(str(self.wd / "missing.jsonl")), "stop")
+        self.assertEqual(decision(self.transcript("x", extra_lines=('{"type": "PLANNER_RESPONSE", broken',))), "stop")
+        request.unlink()
+        self.assertEqual(decision(self.transcript("SPECULAR_CONTEXT_YIELD tok")), "continue")
+
+    def test_agy_last_message_helper(self) -> None:
+        self.assertIsNone(sg._agy_last_message({}))
+        self.assertIsNone(sg._agy_last_message({"transcriptPath": 3}))
+        self.assertIsNone(sg._agy_last_message({"transcriptPath": str(self.wd)}))  # a directory
+        self.assertIsNone(sg._agy_last_message({"transcriptPath": self.transcript()}))
+        self.assertEqual(sg._agy_last_message({"transcriptPath": self.transcript("a", "b\nc")}), "b\nc")
+        bad = json.dumps({"type": "PLANNER_RESPONSE", "content": None})
+        self.assertIsNone(sg._agy_last_message({"transcriptPath": self.transcript("a", extra_lines=(bad,))}))
 
 
 class TestAcceptEntry(GateCase):

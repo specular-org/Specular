@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from specular.adapters.utils.event_stream import stream_events
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
@@ -424,3 +425,219 @@ def test_sandbox_off_launches_agy_directly(tmp_path: Path) -> None:
         assert capture.exists()
     assert not calls.exists()
     assert not (tmp_path / "home" / ".gemini").exists()
+
+
+# A fake agy that finds the stop-gate plugin among its --add-dir directories
+# and runs its Stop hook as agy does: `sh -c` in the plugin folder, with the
+# hook input on stdin.
+_GATE_AGY = """
+import json, os, subprocess, sys
+argv = sys.argv[1:]
+added = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--add-dir"]
+record = {"argv": argv, "added": added, "plugins": []}
+for root in added:
+    plugin = os.path.join(root, ".agents", "plugins", "specular-stop-gate")
+    if not os.path.isdir(plugin):
+        continue
+    hooks = json.load(open(os.path.join(plugin, "hooks.json")))
+    payload = {"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL", "continuationActive": False}
+    hook = hooks["specular-stop-gate"]["Stop"][0]
+    run = subprocess.run(["sh", "-c", hook["command"]], cwd=plugin, input=json.dumps(payload), capture_output=True, text=True)
+    record["plugins"].append({
+        "root": root,
+        "manifest": json.load(open(os.path.join(plugin, "plugin.json"))),
+        "hooks": hooks,
+        "hook_rc": run.returncode,
+        "hook_stdout": run.stdout,
+    })
+open(os.environ["GATE_CAPTURE"], "w").write(json.dumps(record))
+print(json.dumps({"event": "init", "conversation_id": "conv-1", "init": {"cwd": "."}}))
+print(json.dumps({"event": "result", "result": {"conversation_id": "conv-1", "status": "SUCCESS", "response": "OK", "num_turns": 1}}))
+sys.exit(int(os.environ.get("GATE_AGY_EXIT", "0")))
+"""
+
+
+def _gate_run(
+    tmp_path: Path, cwd: Path, *, pwd: str | None = None, **extra_env: str
+) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    bin_dir, capture = tmp_path / "bin", tmp_path / "gate-capture.json"
+    bin_dir.mkdir(exist_ok=True)
+    capture.unlink(missing_ok=True)
+    _make_fake_agy(bin_dir, _GATE_AGY)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SPECULAR_")}
+    env.update(PATH=f"{bin_dir}:{env.get('PATH', '')}", HOME=str(tmp_path / "home"), GATE_CAPTURE=str(capture))
+    env["PWD"] = pwd if pwd is not None else str(cwd)
+    env.update(extra_env)
+    result = subprocess.run(
+        [str(ADAPTER_SH), "--prompt=Check invariant", f"--log={tmp_path / 'phase.log'}"],
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result, json.loads(capture.read_text()) if capture.exists() else {}
+
+
+def test_stop_gate_plugin_runs_the_gate_and_is_removed(tmp_path: Path) -> None:
+    run_dir = (tmp_path / "run").resolve()
+    work = run_dir / "case" / ".specular-output"
+    (work / ".stop-gate").mkdir(parents=True)
+    (work / ".stop-gate" / "blocks").write_text("3\n")
+    (work / ".stop-gate" / "FAILED-HOOK-CAP").write_text("x\n")
+    for code in (0, 1):
+        result, record = _gate_run(
+            tmp_path,
+            run_dir,
+            SPECULAR_PHASE="spec_validation",
+            SPECULAR_WORK_DIR=str(work),
+            GATE_AGY_EXIT=str(code),
+        )
+        assert result.returncode == code, result.stderr
+        [plugin] = record["plugins"]
+        root = Path(plugin["root"])
+        # Inside the gate's state directory, which is inside the working directory.
+        assert root.parent == work / ".stop-gate" and root.name.startswith(".agy-stop-gate-")
+        assert record["added"][-1] == str(root)
+        assert plugin["manifest"] == {"name": "specular-stop-gate"}
+        gate = REPO_ROOT / "src" / "specular" / "stop_gate.py"
+        [stop] = plugin["hooks"]["specular-stop-gate"]["Stop"]
+        assert set(plugin["hooks"]) == {"specular-stop-gate"} and set(plugin["hooks"]["specular-stop-gate"]) == {"Stop"}
+        assert stop["type"] == "command" and stop["timeout"] == 60
+        assert stop["command"].endswith(f" {gate} agy")
+        # The hook ran the real gate: the deliverable is missing, so it keeps the agent going.
+        assert plugin["hook_rc"] == 0
+        decision = json.loads(plugin["hook_stdout"])
+        assert decision["decision"] == "continue" and "bug-report.md" in decision["reason"]
+        # The fuse was reset before the launch, so this is the first block.
+        assert (work / ".stop-gate" / "blocks").read_text() == "1\n"
+        assert not (work / ".stop-gate" / "FAILED-HOOK-CAP").exists()
+        assert not root.exists()
+        assert sorted(p.name for p in (work / ".stop-gate").iterdir()) == ["blocks", "gate.log"]
+
+
+def test_stop_gate_plugin_sorts_after_the_working_directory(tmp_path: Path) -> None:
+    # agy runs shell commands in the first workspace by path, so the plugin
+    # directory must never sort before the working directory.
+    real = (tmp_path / "real-run").resolve()
+    real.mkdir()
+    link = tmp_path / "a-link"
+    link.symlink_to(real)
+    outside = (tmp_path / "elsewhere" / ".specular-output").resolve()
+    outside.mkdir(parents=True)
+    env = {"SPECULAR_PHASE": "spec_validation", "SPECULAR_WORK_DIR": str(outside)}
+
+    # The gate's state is outside the working directory: the plugin goes in the working directory.
+    _, record = _gate_run(tmp_path, real, **env)
+    [plugin] = record["plugins"]
+    assert Path(plugin["root"]).parent == real
+
+    # agy names the working directory by $PWD when it is a symlink to it, as Go's os.Getwd does.
+    _, record = _gate_run(tmp_path, link, pwd=str(link), **env)
+    [plugin] = record["plugins"]
+    assert plugin["root"].startswith(f"{link}/.agy-stop-gate-")
+    _, record = _gate_run(tmp_path, link, pwd=f"{link}/", **env)
+    [plugin] = record["plugins"]
+    assert plugin["root"].startswith(f"{link}/.agy-stop-gate-")
+
+    # A state directory inside the working directory is reached through the same name.
+    inside = real / "case" / ".specular-output"
+    inside.mkdir(parents=True)
+    _, record = _gate_run(tmp_path, link, pwd=str(link), SPECULAR_PHASE="main", SPECULAR_WORK_DIR=str(inside))
+    [plugin] = record["plugins"]
+    assert plugin["root"].startswith(f"{link}/case/.specular-output/.stop-gate/.agy-stop-gate-")
+
+    # A $PWD that is not the working directory is ignored.
+    _, record = _gate_run(tmp_path, real, pwd=str(tmp_path), **env)
+    [plugin] = record["plugins"]
+    assert Path(plugin["root"]).parent == real
+    assert not any(p.name.startswith(".agy-stop-gate-") for p in real.iterdir())
+
+
+def test_stop_gate_plugin_uses_the_worker_scope(tmp_path: Path) -> None:
+    run_dir = (tmp_path / "run").resolve()
+    work = run_dir / ".specular-output"
+    scope = work / "confirmation" / "MC-1"
+    scope.mkdir(parents=True)
+    (scope / ".stop-gate").mkdir()
+    (scope / ".stop-gate" / "blocks").write_text("4\n")
+    result, record = _gate_run(
+        tmp_path,
+        run_dir,
+        SPECULAR_PHASE="bug_confirmation_turn",
+        SPECULAR_WORK_DIR=str(work),
+        SPECULAR_STOP_GATE_WORK_DIR=str(scope),
+    )
+    assert result.returncode == 0, result.stderr
+    [plugin] = record["plugins"]
+    assert Path(plugin["root"]).parent == scope / ".stop-gate"
+    assert plugin["hook_stdout"] == "{}\n"  # no contract for a turn, no live jobs
+    assert not (scope / ".stop-gate" / "blocks").exists()
+    assert not (work / ".stop-gate").exists()
+
+
+def test_stop_gate_is_not_armed_without_phase_context_or_when_off(tmp_path: Path) -> None:
+    run_dir = (tmp_path / "run").resolve()
+    work = run_dir / ".specular-output"
+    (work / ".stop-gate").mkdir(parents=True)
+    cases: tuple[dict[str, str], ...] = (
+        {},
+        {"SPECULAR_WORK_DIR": str(work)},
+        {"SPECULAR_PHASE": "main"},
+        {"SPECULAR_PHASE": "main", "SPECULAR_WORK_DIR": str(tmp_path / "missing")},
+        {"SPECULAR_PHASE": "main", "SPECULAR_WORK_DIR": str(work), "SPECULAR_STOP_GATE_WORK_DIR": str(tmp_path / "x")},
+        {"SPECULAR_PHASE": "main", "SPECULAR_WORK_DIR": str(work), "SPECULAR_STOP_GATE": "off"},
+        {"SPECULAR_PHASE": "main", "SPECULAR_WORK_DIR": str(work), "SPECULAR_STOP_GATE": "OFF"},
+    )
+    for env in cases:
+        (work / ".stop-gate" / "blocks").write_text("2\n")
+        result, record = _gate_run(tmp_path, run_dir, **env)
+        assert result.returncode == 0, (env, result.stderr)
+        assert record["plugins"] == [], env
+        assert (work / ".stop-gate" / "blocks").read_text() == "2\n", env
+    assert sorted(p.name for p in run_dir.iterdir()) == [".specular-output"]
+    result, record = _gate_run(tmp_path, run_dir, SPECULAR_PHASE="main", SPECULAR_WORK_DIR=str(work))
+    assert len(record["plugins"]) == 1
+    for value in ("On", "on", ""):
+        _, record = _gate_run(
+            tmp_path, run_dir, SPECULAR_PHASE="main", SPECULAR_WORK_DIR=str(work), SPECULAR_STOP_GATE=value
+        )
+        assert len(record["plugins"]) == 1, value
+
+
+def test_stop_gate_setup_failure_runs_without_the_gate(tmp_path: Path) -> None:
+    run_dir = (tmp_path / "run").resolve()
+    run_dir.mkdir()
+    work = (tmp_path / "out" / ".specular-output").resolve()
+    work.mkdir(parents=True)
+    run_dir.chmod(0o500)  # the plugin would go in the working directory, which is read-only
+    try:
+        result, record = _gate_run(tmp_path, run_dir, SPECULAR_PHASE="main", SPECULAR_WORK_DIR=str(work))
+    finally:
+        run_dir.chmod(0o700)
+    assert result.returncode == 0, result.stderr
+    assert "agy adapter: stop-gate setup failed" in result.stderr
+    assert "continuing without the gate" in result.stderr
+    assert record["plugins"] == []
+    assert list(run_dir.iterdir()) == []
+
+
+def test_sandbox_runs_agy_with_the_stop_gate_plugin(tmp_path: Path) -> None:
+    run_dir = tmp_path.resolve()
+    work = run_dir / "case" / ".specular-output"
+    work.mkdir(parents=True)
+    result, capture, calls = _sandbox_run(
+        tmp_path,
+        SPECULAR_SANDBOX="on",
+        SPECULAR_SANDBOX_BACKEND="/x/backend.mjs",
+        SPECULAR_WORK_DIR=str(work),
+        SPECULAR_PHASE="main",
+        PWD=str(run_dir),
+    )
+    assert result.returncode == 0, result.stderr
+    argv = json.loads(capture.read_text(encoding="utf-8"))["argv"]
+    root = Path(argv[len(argv) - 1 - argv[::-1].index("--add-dir") + 1])
+    assert root.parent == work / ".stop-gate"
+    args = calls.read_text().splitlines()
+    assert args[args.index("--") + 1 :] == ["agy", *argv]
+    assert not root.exists()

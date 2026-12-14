@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The optional agent sandbox now also supports GitHub Copilot CLI.
 - Antigravity CLI now has a usage check: before each phase and `specular batch` task, and after a rate limit, Specular reads its quota with `agy -p /usage` and waits for the weekly reset when the quota is over the threshold.
 - GitHub Copilot CLI has an opt-in usage check (`SPECULAR_COPILOT_QUOTA=on`): Specular asks the CLI for the account's Copilot quota before each phase and `specular batch` task and after a rate limit.
+- Antigravity CLI now runs with the stop gate, as Claude Code and Codex do: the agent cannot end its turn while a background job it started, such as TLC, is still running, or before the phase's deliverable is written.
 
 ### Changed
 
