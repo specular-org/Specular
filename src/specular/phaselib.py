@@ -3366,7 +3366,7 @@ Use the installed Specular skill {prompt_skill_ids("validation-workflow")}. Read
 Do everything the skill specifies. Do not add, relax, or override any step here. Harness and traces already exist from Phase 2.5 under `{wd}/traces/` and `{wd}/harness/`; the skill's Phase 0 covers verifying and (if needed) regenerating them.
 """
         prompt += """
-In `spec/findings.json`, set the top-level boolean `workflow_complete` to true only after completing the required checks on the current model. If work remains, set it to false, preserve the findings so far and list unfinished checks in `spec/bug-report.md`.
+In `spec/findings.json`, set the top-level boolean `workflow_complete` to true only after completing the required checks on the current model. If work remains, set it to false, preserve the findings so far and list unfinished checks in `spec/bug-report.md`. Keep working through recoverable interruptions and end the phase with `workflow_complete=false` only when genuinely blocked from making further progress.
 """
         prompt += notes_section(wd, first=False)
         return self._with_extra(ws, name, prompt)
