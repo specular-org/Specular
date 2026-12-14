@@ -191,7 +191,7 @@ with (capture / (stem + ".system")).open("a") as system:
 repro = work / "repro" / f"test_bug{fdir.name}_case.sh"
 proposal = json.loads(os.environ["ISSUE_PROPOSAL"])
 proposal["id"] = fdir.name
-if stem.endswith("_A-issue"):
+if stem.endswith(("_A-issue", "-verdict")):
     count = capture / (stem + ".count")
     count.write_text(count.read_text() + "x" if count.exists() else "x")
     with (capture / (stem + ".sessions")).open("a") as sessions:
@@ -212,6 +212,9 @@ if stem.endswith("_A-issue"):
     if mode == "fail-once" and count.read_text() == "x":
         log.write_text("interrupted before the provider recorded the request\\n")
         raise SystemExit(int(os.environ.get("ISSUE_FAIL_RC", "75")))
+    if stem.endswith("-verdict"):
+        log.write_text(os.environ.get("FIX_LINE", "VERDICT: REPRODUCED") + "\\n")
+        raise SystemExit(0)
     if mode != "keep":
         proposal["title"] = "Fixture defect"
         (fdir / "issue.json").write_text(json.dumps(proposal))
@@ -219,13 +222,14 @@ if stem.endswith("_A-issue"):
     raise SystemExit(0)
 resume.write_text(f"session-{fdir.name}-{stem}\\n")
 (capture / (stem + ".cwd")).write_text(os.getcwd())
-if stem.endswith("_A"):
+if stem.endswith("_A") and os.environ.get("SKIP_REPRO") != "1":
     repro.parent.mkdir(parents=True, exist_ok=True)
     repro.write_text("#!/bin/sh\\n# fixture reproduction\\nexit 0\\n")
     if os.environ.get("ISSUE_WRITE", "1") == "1":
         (fdir / "issue.json").write_text(json.dumps(proposal))
 verdict = os.environ.get(stem + "_VERDICT", "REPRODUCED")
-log.write_text(os.environ["EVIDENCE"] + "\\nVERDICT: " + verdict + "\\n")
+line = "判定：已复现" if verdict == "translated" else "VERDICT: " + verdict
+log.write_text(os.environ["EVIDENCE"] + "\\n" + line + "\\n")
 """
 
 
@@ -310,6 +314,55 @@ class TestIssueProposal(ConfirmCase):
         (finding.fdir / "issue.json").write_text(json.dumps(multiline))
         error = C._issue_proposal_error(cfg, finding, "MASKED")
         self.assertIn("dependency boundaries must be single lines", str(error))
+
+    def test_translated_verdict_corrected_once_in_the_same_session_without_replacing_evidence(self) -> None:
+        with self.env(turn01_A_VERDICT="translated", ISSUE_WRITE="0"):
+            self.assertEqual(C.run_parallel_confirmation(self.issue_cfg()), 0)
+            self.assertEqual(C.run_parallel_confirmation(self.issue_cfg()), 0)  # cached
+        self.assertEqual(self.calls(), ["turn01_A", "turn01_A-verdict"])
+        session, cwd = (self.root / "turn01_A-verdict.sessions").read_text().split()
+        self.assertEqual(session, "session-MC-1-turn01_A")
+        self.assertEqual(cwd, (self.root / "turn01_A.cwd").read_text())
+        self.assertIn("判定：已复现", (self.fdir / "turn01_A.log").read_text())
+        self.assertIn(EVIDENCE, (self.work / "confirmed-bugs.md").read_text())
+        self.assert_judged_evidence()
+
+    def test_invalid_verdict_correction_stays_incomplete(self) -> None:
+        with self.env(turn01_A_VERDICT="invalid", FIX_LINE="VERDICT: MASKED\nVERDICT: REPRODUCED"):
+            self.assertEqual(C.run_parallel_confirmation(self.issue_cfg()), 1)
+        self.assertEqual(self.calls(), ["turn01_A", "turn01_A-verdict"])
+        self.assertFalse((self.fdir / "verdict.json").exists())
+        self.assertIn("| 1 | MC-1 | INCOMPLETE |", (self.work / "confirmed-bugs.md").read_text())
+
+    def test_corrected_verdict_still_requires_the_original_reproduction(self) -> None:
+        with self.env(turn01_A_VERDICT="translated", SKIP_REPRO="1"):
+            self.assertEqual(C.run_parallel_confirmation(self.issue_cfg()), 1)
+        self.assertEqual(self.calls(), ["turn01_A", "turn01_A-verdict"])
+        self.assertIn("requires a non-empty repro", (self.fdir / "error.txt").read_text())
+        self.assertFalse((self.fdir / "verdict.json").exists())
+
+    def test_missing_session_or_substantive_evidence_does_not_start_a_correction(self) -> None:
+        with self.env(turn01_A_VERDICT="invalid", EVIDENCE=""):
+            self.assertEqual(C.run_parallel_confirmation(self.issue_cfg()), 1)
+        self.assertEqual(self.calls(), ["turn01_A"])
+        cfg = self.cfg(self.ws, "T")
+        with mock.patch.object(C, "run_agent_blocking", return_value=(0, EVIDENCE)) as invoke:
+            (self.fdir / "turn01_A.resume.json").unlink()
+            self.assertEqual(C.run_parallel_confirmation(cfg), 1)
+        self.assertEqual(invoke.call_count, 1)
+
+    def test_rate_limit_retries_only_the_challenger_verdict_correction(self) -> None:
+        cfg = self.issue_cfg(debate=True)
+        with self.env(turn02_B_VERDICT="translated", ISSUE_FIX="fail-once", ISSUE_WRITE="0"):
+            self.assertEqual(C.run_parallel_confirmation(cfg, retain_rate_limited_state=True), 75)
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        self.assertEqual(self.calls(), ["turn01_A", "turn02_B", "turn02_B-verdict", "turn02_B-verdict"])
+        self.assert_judged_evidence()
+
+    def test_manual_attach_continues_a_verdict_correction_without_repeating_the_investigation(self) -> None:
+        self._attach(C.run_parallel_confirmation, turn01_A_VERDICT="translated", ISSUE_FIX="fail-once", ISSUE_WRITE="0")
+        self.assertEqual(self.calls(), ["turn01_A", "turn01_A-verdict", "turn01_A-verdict"])
+        self.assert_judged_evidence()
 
     def test_invalid_title_is_corrected_in_the_worker_session_and_registered(self) -> None:
         with self.env():
@@ -3958,6 +4011,16 @@ class TestPromptExtraAndLog(ConfirmCase):
 
 
 class TestCacheContracts(ConfirmCase):
+    def test_accepted_verdict_from_before_format_correction_stays_cached(self) -> None:
+        ws = self.seed("T", [])
+        cfg = self.cfg(ws, "T")
+        finding = self.finding(ws, "T")
+        prompts = C._prompt_sources()
+        prompts.pop("verdict-fix.md")
+        with mock.patch.object(C, "_prompt_sources", return_value=prompts):
+            C._save_verdict(C.Outcome(finding, "FALSE POSITIVE", True, 0, EVIDENCE), cfg)
+        self.assertIsNotNone(C._load_verdict(finding, cfg))
+
     def test_candidate_reorder_invalidates_bug_number_and_rr_link_cache(self) -> None:
         first = {"id": "MC-1", "source": "model-checking", "title": "one", "summary": "s"}
         second = {"id": "MC-2", "source": "model-checking", "title": "two", "summary": "s"}

@@ -1648,14 +1648,14 @@ class TestIncrementalUsage(ResourceSummaryCase):
         tracker = self.tracker()
         tracker.initialize(resume=False)
         (self.work_dir / "confirmation" / "MC-1").mkdir(parents=True)
-        for number, role in enumerate(("A", "B", "A-repair", "A-issue"), start=1):
+        for number, role in enumerate(("A", "B", "A-repair", "A-issue", "A-verdict", "B-verdict"), start=1):
             invocation_id = f"{number}" * 32
             usage = f"confirmation/MC-1/turn01_{role}.usage.json"
             self.record("phase4a", invocation_id, usage, seconds=2.0, tokens=400, cost=0.04)
             tracker.capture_invocation("phase4a", ["demo"], invocation_id)
 
         phase = self.phase_state(self.state(self.work_dir), "phase4a")
-        self.assertEqual(phase["total_tokens"], 1600)
+        self.assertEqual(phase["total_tokens"], 2400)
         self.assertFalse(phase["usage_incomplete"])
 
     def test_issue_proposal_turn_continues_the_running_total_of_its_worker_session(self) -> None:
@@ -1664,7 +1664,7 @@ class TestIncrementalUsage(ResourceSummaryCase):
         tracker = self.tracker()
         tracker.initialize(resume=False)
         (self.work_dir / "confirmation" / "MC-1").mkdir(parents=True)
-        turns = (("A", 1000, 1.0), ("A-issue", 1100, 1.1))
+        turns = (("A", 1000, 1.0), ("A-verdict", 1050, 1.05), ("A-issue", 1100, 1.1))
         for number, (role, tokens, cost) in enumerate(turns, start=1):
             invocation_id = f"{number}" * 32
             usage = f"confirmation/MC-1/turn01_{role}.usage.json"

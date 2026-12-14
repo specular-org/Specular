@@ -39,7 +39,7 @@ import time
 import traceback
 from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +99,7 @@ _LEGACY_DIFF_ABBREVS = range(7, 13)
 _CANDIDATE_CACHE = ".candidates-cache.json"
 
 _VERDICT_RE = re.compile(r"^\s*VERDICT:\s*(.+?)\s*$", re.MULTILINE)
+_MIN_EVIDENCE_CHARS = 20
 _rr_lock = threading.RLock()
 _print_lock = threading.Lock()
 _log_file: Path | None = None  # when set, _log also tees here (the phase's bug-confirmation.log)
@@ -203,6 +204,17 @@ class _RepairTurn:
 
 
 @dataclass
+class _VerdictFix:
+    """Keep the original response while its session corrects only the verdict line."""
+
+    turn: int
+    role: str
+    prompt_digest: str
+    original: str
+    evidence: dict[str, str]
+
+
+@dataclass
 class _IssueFix:
     """The one best-effort correction of a final verdict's persistent issue proposal."""
 
@@ -231,6 +243,7 @@ class _FindingLease:
     turn_cwds: dict[tuple[int, str], Path] = field(default_factory=dict)
     repair_turns: dict[tuple[int, str], _RepairTurn] = field(default_factory=dict)
     no_correction_drafts: dict[tuple[int, str], str] = field(default_factory=dict)
+    verdict_fix: _VerdictFix | None = None
     issue_fix: _IssueFix | None = None
     _run_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
     _closed: bool = False
@@ -325,6 +338,7 @@ def _persist_lease(cfg: ConfirmConfig, f: Finding, lease: _FindingLease) -> None
             }
             for (previous_turn, previous_role), draft_digest in sorted(lease.no_correction_drafts.items())
         ],
+        "verdict_fix": asdict(lease.verdict_fix) if lease.verdict_fix is not None else None,
         "issue_fix": (
             None
             if lease.issue_fix is None
@@ -550,6 +564,23 @@ def _load_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
             verdict,
             disabled,
         )
+    raw_fix = value.get("verdict_fix")
+    if raw_fix is not None:
+        if not isinstance(raw_fix, dict):
+            raise ConfirmationFailed(f"{f.id}: invalid verdict correction checkpoint")
+        turn, role = raw_fix.get("turn"), raw_fix.get("role")
+        if (
+            type(turn) is not int
+            or role not in ("A", "B")
+            or (turn, role) not in lease.turn_cwds
+            or (turn, role) in lease.completed_turns
+            or not isinstance(raw_fix.get("prompt_digest"), str)
+            or not isinstance(raw_fix.get("original"), str)
+            or not _valid_evidence_snapshot(f, raw_fix.get("evidence"))
+            or value.get("issue_fix") is not None
+        ):
+            raise ConfirmationFailed(f"{f.id}: invalid verdict correction checkpoint")
+        lease.verdict_fix = _VerdictFix(turn, role, raw_fix["prompt_digest"], raw_fix["original"], raw_fix["evidence"])
     raw_issue_fix = value.get("issue_fix")
     if raw_issue_fix is not None:
         worker_turn = raw_issue_fix.get("worker_turn") if isinstance(raw_issue_fix, dict) else None
@@ -562,19 +593,7 @@ def _load_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
             or not isinstance(raw_issue_fix.get("prompt"), (str, type(None)))
             or not isinstance(raw_issue_fix.get("attempted"), bool)
             or not isinstance(raw_issue_fix.get("dropped"), (str, type(None)))
-            or (
-                evidence is not None
-                and (
-                    not isinstance(evidence, dict)
-                    or any(
-                        not isinstance(name, str)
-                        or not _is_repro_name(f, name)
-                        or not isinstance(digest, str)
-                        or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-                        for name, digest in evidence.items()
-                    )
-                )
-            )
+            or (evidence is not None and not _valid_evidence_snapshot(f, evidence))
         ):
             raise ConfirmationFailed(f"{f.id}: invalid issue-proposal correction checkpoint")
         lease.issue_fix = _IssueFix(
@@ -737,6 +756,7 @@ class ConfirmConfig:
             lease.turn_cwds.clear()
             lease.repair_turns.clear()
             lease.no_correction_drafts.clear()
+            lease.verdict_fix = None
             lease.issue_fix = None
             if not retain_worktree:
                 try:
@@ -952,7 +972,8 @@ def run_turn(
         model=cfg.model,
         effort=cfg.effort,
         codex_profile=cfg.codex_profile,
-        policy_retries=cfg.policy_retries,
+        # A fresh conversation cannot restate the original worker's conclusion.
+        policy_retries=0 if role.endswith("-verdict") else cfg.policy_retries,
         transient_resumes=cfg.transient_resumes,
         policy_state=policy_state,
         resume_logical=resume_logical,
@@ -971,6 +992,52 @@ def run_turn(
         raise InvalidAgentOutput(f"{f.id} turn {turn_no} {role}: empty agent output")
     verdict = parse_verdict(text)
     return verdict, text
+
+
+def _run_verdict_turn(
+    cfg: ConfirmConfig, f: Finding, role: str, turn_no: int, prompt: str, *, cwd: Path, lease: _FindingLease
+) -> tuple[str | None, str]:
+    """Ask the original worker once for a missing verdict, retaining its evidence."""
+    fix = lease.verdict_fix
+    session = f.fdir / f"turn{turn_no:02d}_{role}.resume.json"
+    if fix is None or (turn_no, role) in lease.completed_turns:
+        status, text = run_turn(cfg, f, role, turn_no, prompt, cwd=cwd, lease=lease)
+        if (
+            status is not None
+            or len(_without_verdict_lines(text)) < _MIN_EVIDENCE_CHARS
+            or not session.is_file()
+            or session.is_symlink()
+        ):
+            return status, text
+        fix = _VerdictFix(turn_no, role, _turn_prompt_digest(prompt), text, _snapshot_issue_evidence(cfg, f))
+        lease.verdict_fix = fix
+        _log(f"  [{f.id}] turn {turn_no} {role}: asking the same session to correct the verdict line")
+    elif (fix.turn, fix.role, fix.prompt_digest) != (turn_no, role, _turn_prompt_digest(prompt)):
+        raise ConfirmationFailed(f"{f.id}: verdict correction no longer matches the original turn")
+
+    # A separate logical turn keeps the first response and its session intact.
+    # A rate-limit replay resumes the correction without repeating the investigation.
+    correction_role = f"{role}-verdict"
+    try:
+        status, reply = run_turn(
+            cfg,
+            f,
+            correction_role,
+            turn_no,
+            render("confirmation/verdict-fix", finding_id=f.id, canon=" / ".join(CANON)),
+            cwd=cwd,
+            lease=lease,
+            resume_from=session,
+        )
+    finally:
+        _restore_issue_evidence(cfg, f, fix.evidence)
+    cfg.clear_policy_states(("finding", f.id, str(turn_no), correction_role))
+    lease.verdict_fix = None
+    _persist_lease(cfg, f, lease)
+    _remove_path(f.fdir / _ISSUE_EVIDENCE_DIR)
+    if status is None or reply.strip() != f"VERDICT: {status}":
+        raise InvalidAgentOutput(f"{f.id}: correction did not return one canonical VERDICT line")
+    return status, fix.original
 
 
 def _accept_turn(
@@ -1488,7 +1555,7 @@ def _validate_turn_output(f: Finding, status: str | None, text: str) -> str:
         raise InvalidAgentOutput(f"{f.id}: output has no canonical VERDICT")
     _validate_status_source(f, status)
     evidence = _without_verdict_lines(text)
-    if len(evidence) < 20:
+    if len(evidence) < _MIN_EVIDENCE_CHARS:
         raise InvalidAgentOutput(f"{f.id}: VERDICT has no substantive supporting evidence")
     return evidence
 
@@ -1584,6 +1651,16 @@ def _is_repro_name(f: Finding, name: str) -> bool:
     return name.startswith(f"test_bug{f.id}_") and "/" not in name and "\\" not in name
 
 
+def _valid_evidence_snapshot(f: Finding, evidence: object) -> bool:
+    return isinstance(evidence, dict) and all(
+        isinstance(name, str)
+        and _is_repro_name(f, name)
+        and isinstance(digest, str)
+        and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+        for name, digest in evidence.items()
+    )
+
+
 def _remove_path(path: Path) -> None:
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path)
@@ -1647,7 +1724,7 @@ def _restore_issue_evidence(cfg: ConfirmConfig, f: Finding, digests: dict[str, s
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(root / name, path)
     if extra or changed:
-        _log(f"  WARNING: {f.id}: issue-proposal correction changed reproduction evidence; restored it")
+        _log(f"  WARNING: {f.id}: correction changed reproduction evidence; restored it")
 
 
 def _close_issue_evidence(cfg: ConfirmConfig, f: Finding, lease: _FindingLease) -> None:
@@ -1829,6 +1906,8 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
                 # Before any replayed validation: an interrupted metadata turn
                 # must not leave changed evidence behind for this verdict.
                 _restore_issue_evidence(cfg, f, lease.issue_fix.evidence)
+            if lease.verdict_fix is not None:
+                _restore_issue_evidence(cfg, f, lease.verdict_fix.evidence)
             repo_for_agent = lease.repo_for_agent
             turn = 1
 
@@ -1958,7 +2037,7 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
         a_turn = 1  # the latest A turn: the worker session that owns issue.json
         a_prompt = prompt_reproduce(cfg, f, repo_for_agent)
         a_cwd = _fresh_turn_cwd(f, "A", 1, lease)
-        a_verdict, a_text = run_turn(
+        a_verdict, a_text = _run_verdict_turn(
             cfg,
             f,
             "A",
@@ -1997,7 +2076,7 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
             turn += 1
             b_prompt = prompt_challenge(cfg, f, repo_for_agent, str(debate))
             b_cwd = _fresh_turn_cwd(f, "B", turn, lease)
-            b_verdict, b_text = run_turn(
+            b_verdict, b_text = _run_verdict_turn(
                 cfg,
                 f,
                 "B",
@@ -2032,7 +2111,7 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
             turn += 1
             defend_prompt = prompt_defend(cfg, f, repo_for_agent, str(debate))
             defend_cwd = _fresh_turn_cwd(f, "A", turn, lease)
-            a_verdict, a_text = run_turn(
+            a_verdict, a_text = _run_verdict_turn(
                 cfg,
                 f,
                 "A",
@@ -2260,7 +2339,15 @@ def _repo_cache_identities(cfg: ConfirmConfig) -> Iterator[dict[str, str]]:
 def _prompt_sources() -> dict[str, str]:
     root = Path(__file__).resolve().parent / "prompts" / "confirmation"
     result: dict[str, str] = {}
-    for name in ("context.md", "reproduce.md", "challenge.md", "defend.md", "repair-draft-retry.md", "issue-fix.md"):
+    for name in (
+        "context.md",
+        "reproduce.md",
+        "challenge.md",
+        "defend.md",
+        "repair-draft-retry.md",
+        "issue-fix.md",
+        "verdict-fix.md",
+    ):
         path = root / name
         result[name] = path.read_text() if path.is_file() else ""
     return result
@@ -2343,6 +2430,7 @@ def _verdict_fingerprints(cfg: ConfirmConfig, f: Finding) -> Iterator[str]:
         confirmation_identity = {
             "repair_token": cfg.repair_token or f"repair-round:{cfg.repair_round}",
         }
+    prompts = _prompt_sources()
     identity = {
         "version": _VERDICT_FINGERPRINT_VERSION,
         "generation": confirmation_identity,
@@ -2355,13 +2443,16 @@ def _verdict_fingerprints(cfg: ConfirmConfig, f: Finding) -> Iterator[str]:
         "prompt_extra": cfg.prompt_extra,
         "max_turns": cfg.max_turns,
         "tuning": _tuning_identity(cfg),
-        "prompts": _prompt_sources(),
+        "prompts": prompts,
         "skill": _skill_identity(),
         **_worker_notes_identity(),
         **_rules_identity(),
     }
     for repo in _repo_cache_identities(cfg):
         yield _digest({**identity, "repo": repo})
+        # Earlier accepted verdicts already passed without a format correction.
+        legacy = {key: value for key, value in prompts.items() if key != "verdict-fix.md"}
+        yield _digest({**identity, "repo": repo, "prompts": legacy})
 
 
 def _rr_field_text(text: str, key: str) -> list[str]:
