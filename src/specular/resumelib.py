@@ -16,11 +16,14 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import stat
+import sys
 import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +160,47 @@ def inherited_run_lock_fds() -> tuple[int, ...]:
         return adapter_run_lock.inherited_run_lock_fds()
     except adapter_run_lock.RunLockError as exc:
         raise ResumeError(str(exc)) from exc
+
+
+def _run_lock_holders(lock: os.stat_result) -> list[str]:
+    """Find live copies of the locked file description, including orphaned workers."""
+    if sys.platform != "linux":
+        return []
+    holders: dict[str, str] = {}
+    deadline = time.monotonic() + 1
+    for fd in Path("/proc").glob("[0-9]*/fd/[0-9]*"):
+        if time.monotonic() >= deadline:
+            break
+        proc = fd.parents[1]
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            if proc.name in holders or not os.path.samestat(lock, fd.stat()):
+                continue
+            # Another process can open the same inode without sharing the lease.
+            # The PID in the FLOCK record may be the original, now dead, dispatcher.
+            info = (proc / "fdinfo" / fd.name).read_bytes()
+            if not re.search(rb"^lock:\s+\d+: FLOCK\s+\S+\s+WRITE\b", info, re.MULTILINE):
+                continue
+            holders[proc.name] = f"Lock holder PID {proc.name}"
+            # Field 22 follows the parenthesized comm, which may contain ')'.
+            ticks = int((proc / "stat").read_bytes().rsplit(b")", 1)[1].split()[19])
+            age = time.clock_gettime(time.CLOCK_BOOTTIME) - ticks / os.sysconf("SC_CLK_TCK")
+            holders[proc.name] += f" (process age {timedelta(seconds=max(0, int(age)))})"
+    return list(holders.values())
+
+
+def run_lock_details(run_dir: Path, lock: os.stat_result) -> str:
+    """Report lock contention without treating unfinished conversations as live processes."""
+    details: list[str] = []
+    with contextlib.suppress(OSError):
+        details.extend(_run_lock_holders(lock))
+    with contextlib.suppress(ResumeError, OSError, ValueError):
+        entries = _entries(active_dir(run_dir), "active conversation")
+        for entry in entries[:5]:
+            details.append(f"Unfinished {entry['phase']} for {entry['target']} — log {entry['log_file']}")
+        if len(entries) > 5:
+            details.append(f"{len(entries) - 5} more unfinished conversations")
+    details.append(f"Pipeline log {run_dir / 'pipeline.log'}")
+    return "".join(f"\n  {line}" for line in details)
 
 
 def _read_object(path: Path, label: str) -> dict[str, Any]:
