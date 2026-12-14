@@ -127,7 +127,7 @@ def _arm_stop_gate(env: dict[str, str]) -> Path | None:
         return None
     root: Path | None = None
     try:
-        # Fresh fuse per agent run, through the gate's own CLI as the other adapters do.
+        # Fresh fuse per agent run.
         subprocess.run([sys.executable, str(STOP_GATE), "reset", gate_work_dir], check=False)
         state_dir = Path(gate_work_dir).resolve() / ".stop-gate"
         cwd = Path.cwd()

@@ -496,7 +496,6 @@ def test_stop_gate_plugin_runs_the_gate_and_is_removed(tmp_path: Path) -> None:
         assert result.returncode == code, result.stderr
         [plugin] = record["plugins"]
         root = Path(plugin["root"])
-        # Inside the gate's state directory, which is inside the working directory.
         assert root.parent == work / ".stop-gate" and root.name.startswith(".agy-stop-gate-")
         assert record["added"][-1] == str(root)
         assert plugin["manifest"] == {"name": "specular-stop-gate"}
@@ -505,11 +504,9 @@ def test_stop_gate_plugin_runs_the_gate_and_is_removed(tmp_path: Path) -> None:
         assert set(plugin["hooks"]) == {"specular-stop-gate"} and set(plugin["hooks"]["specular-stop-gate"]) == {"Stop"}
         assert stop["type"] == "command" and stop["timeout"] == 60
         assert stop["command"].endswith(f" {gate} agy")
-        # The hook ran the real gate: the deliverable is missing, so it keeps the agent going.
         assert plugin["hook_rc"] == 0
         decision = json.loads(plugin["hook_stdout"])
         assert decision["decision"] == "continue" and "bug-report.md" in decision["reason"]
-        # The fuse was reset before the launch, so this is the first block.
         assert (work / ".stop-gate" / "blocks").read_text() == "1\n"
         assert not (work / ".stop-gate" / "FAILED-HOOK-CAP").exists()
         assert not root.exists()
@@ -527,7 +524,6 @@ def test_stop_gate_plugin_sorts_after_the_working_directory(tmp_path: Path) -> N
     outside.mkdir(parents=True)
     env = {"SPECULAR_PHASE": "spec_validation", "SPECULAR_WORK_DIR": str(outside)}
 
-    # The gate's state is outside the working directory: the plugin goes in the working directory.
     _, record = _gate_run(tmp_path, real, **env)
     [plugin] = record["plugins"]
     assert Path(plugin["root"]).parent == real
@@ -540,14 +536,12 @@ def test_stop_gate_plugin_sorts_after_the_working_directory(tmp_path: Path) -> N
     [plugin] = record["plugins"]
     assert plugin["root"].startswith(f"{link}/.agy-stop-gate-")
 
-    # A state directory inside the working directory is reached through the same name.
     inside = real / "case" / ".specular-output"
     inside.mkdir(parents=True)
     _, record = _gate_run(tmp_path, link, pwd=str(link), SPECULAR_PHASE="main", SPECULAR_WORK_DIR=str(inside))
     [plugin] = record["plugins"]
     assert plugin["root"].startswith(f"{link}/case/.specular-output/.stop-gate/.agy-stop-gate-")
 
-    # A $PWD that is not the working directory is ignored.
     _, record = _gate_run(tmp_path, real, pwd=str(tmp_path), **env)
     [plugin] = record["plugins"]
     assert Path(plugin["root"]).parent == real
@@ -571,7 +565,7 @@ def test_stop_gate_plugin_uses_the_worker_scope(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     [plugin] = record["plugins"]
     assert Path(plugin["root"]).parent == scope / ".stop-gate"
-    assert plugin["hook_stdout"] == "{}\n"  # no contract for a turn, no live jobs
+    assert plugin["hook_stdout"] == "{}\n"
     assert not (scope / ".stop-gate" / "blocks").exists()
     assert not (work / ".stop-gate").exists()
 
@@ -610,7 +604,7 @@ def test_stop_gate_setup_failure_runs_without_the_gate(tmp_path: Path) -> None:
     run_dir.mkdir()
     work = (tmp_path / "out" / ".specular-output").resolve()
     work.mkdir(parents=True)
-    run_dir.chmod(0o500)  # the plugin would go in the working directory, which is read-only
+    run_dir.chmod(0o500)
     try:
         result, record = _gate_run(tmp_path, run_dir, SPECULAR_PHASE="main", SPECULAR_WORK_DIR=str(work))
     finally:

@@ -603,7 +603,7 @@ class TestAgyHook(GateCase):
     the agent going, {} to let it stop (agy parses hook output strictly)."""
 
     def agy_payload(self, reason: str | None = "NO_TOOL_CALL", **extra: object) -> dict[str, object]:
-        # The shape agy 1.5.27 sends (recorded from a real run).
+        # As recorded from agy 1.5.27.
         payload: dict[str, object] = {
             "conversationId": "c-1",
             "rootConversationId": "c-1",
@@ -685,7 +685,7 @@ class TestAgyHook(GateCase):
         ]
         for name, payload in payloads:
             with self.subTest(name):
-                sg.reset_state(self.wd)  # keep the fuse closed
+                sg.reset_state(self.wd)
                 out = self.run_hook("agy", payload=payload)[1]
                 self.assertEqual(json.loads(out)["decision"], "continue")
 
@@ -693,7 +693,7 @@ class TestAgyHook(GateCase):
         os.environ["SPECULAR_STOP_GATE_CAP"] = "2"
         outs = [self.run_hook("agy", payload=self.agy_payload(continuationActive=i > 0))[1] for i in range(3)]
         self.assertEqual([json.loads(o)["decision"] for o in outs[:2]], ["continue", "continue"])
-        self.assertEqual(outs[2], "{}\n")  # fuse open: the stop goes through
+        self.assertEqual(outs[2], "{}\n")
         self.assertTrue((self.wd / sg.STATE_DIRNAME / "FAILED-HOOK-CAP").is_file())
         log = (self.wd / sg.STATE_DIRNAME / "gate.log").read_text()
         self.assertIn("block (continuationActive=True)", log)
@@ -726,12 +726,9 @@ class TestAgyHook(GateCase):
             out = self.run_hook("agy", "main", payload=self.agy_payload(transcriptPath=path), extra_env=env)[1]
             return str(json.loads(out).get("decision", "stop"))
 
-        # The yield is a pause, not the end of the phase.
         self.assertEqual(decision(self.transcript("Saving.", "Saved.\nSPECULAR_CONTEXT_YIELD tok")), "stop")
-        # A turn that kept working past its request meets the contract.
         self.assertEqual(decision(self.transcript("SPECULAR_CONTEXT_YIELD tok", "Kept working; all done.")), "continue")
         self.assertEqual(decision(self.transcript("SPECULAR_CONTEXT_YIELD other")), "continue")
-        # Other steps after the last response do not hide it.
         later = json.dumps({"step_index": 9, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "note"})
         self.assertEqual(decision(self.transcript("SPECULAR_CONTEXT_YIELD tok", extra_lines=(later,))), "stop")
         # Without a readable transcript the gate knows no message, and a pending
@@ -744,7 +741,7 @@ class TestAgyHook(GateCase):
     def test_agy_last_message_helper(self) -> None:
         self.assertIsNone(sg._agy_last_message({}))
         self.assertIsNone(sg._agy_last_message({"transcriptPath": 3}))
-        self.assertIsNone(sg._agy_last_message({"transcriptPath": str(self.wd)}))  # a directory
+        self.assertIsNone(sg._agy_last_message({"transcriptPath": str(self.wd)}))
         self.assertIsNone(sg._agy_last_message({"transcriptPath": self.transcript()}))
         self.assertEqual(sg._agy_last_message({"transcriptPath": self.transcript("a", "b\nc")}), "b\nc")
         bad = json.dumps({"type": "PLANNER_RESPONSE", "content": None})

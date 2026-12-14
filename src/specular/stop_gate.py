@@ -77,10 +77,8 @@ BLOCKED_LOCATIONS = ("spec/BLOCKED.md", "BLOCKED.md")
 
 DEFAULT_CAP = 5
 
-# agy also runs its Stop hooks when the turn ends for a reason other than the
-# agent finishing (the hook input's terminationReason). Keeping such a turn
-# going would repeat a failed model call (a rate limit included) or override a
-# limit or a cancel, so the gate lets these stops through (see _agy_passthrough).
+# agy's terminationReason values for stops the agent did not choose; keeping
+# such a turn going would only repeat a failed model call, a limit or a cancel.
 AGY_FORCED_STOPS = frozenset(
     {
         "ERROR",
