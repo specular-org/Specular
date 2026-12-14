@@ -3732,6 +3732,21 @@ class TestAggregate(ConfirmCase):
 
 
 class TestPromptExtraAndLog(ConfirmCase):
+    def test_verdict_line_stays_in_english_regardless_of_body_language(self) -> None:
+        ws = self.seed("T", [])
+        cfg = self.cfg(ws, "T")
+        finding = self.finding(ws, "T")
+        for prompt in (
+            C.prompt_reproduce(cfg, finding, "/repo"),
+            C.prompt_challenge(cfg, finding, "/repo", "/debate.md"),
+            C.prompt_defend(cfg, finding, "/repo", "/debate.md"),
+        ):
+            self.assertIn("literal ASCII prefix `VERDICT: `", " ".join(prompt.splitlines()))
+            self.assertIn("Do not translate", prompt)
+            self.assertIn(" / ".join(C.CANON), prompt)
+        self.assertEqual(C.parse_verdict("中文正文\nVERDICT: REPRODUCED"), "REPRODUCED")
+        self.assertIsNone(C.parse_verdict("中文正文\n判定：已复现"))
+
     def test_confirmation_prompts_keep_source_specific_outcomes(self) -> None:
         expected = "| MC | `MASKED`, `ENV_LIMITED`, `PENDING REPAIR`, `NEEDS MORE INFO` | `FALSE POSITIVE`, `DROPPED` |"
         for template in ("reproduce", "orchestrate"):

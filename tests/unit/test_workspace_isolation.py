@@ -835,7 +835,30 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
             self.assertEqual(contender.resolve_run_dir(acquire_lock=True), 1)
 
         self.assertIn("wait for it to finish or terminate it manually", err.getvalue())
+        assert running.run_dir is not None
+        self.assertIn("Unfinished code_analysis for foo", err.getvalue())
+        self.assertIn(str(running.run_dir / "foo/.specular-output/agent.log"), err.getvalue())
+        self.assertIn(str(running.run_dir / "pipeline.log"), err.getvalue())
         self.assertEqual(resumelib.active_entries(running.run_dir), before)
+
+    def test_lock_conflict_still_reported_without_process_or_checkpoint_details(self) -> None:
+        root = self.tmp()
+        running = self._pipeline(["--run-id=locked", "foo|o/r|Go|ref"], root)
+        running._acquire_run_lock()
+        self.addCleanup(running._release_run_lock)
+        assert running.run_dir is not None
+        (resumelib.active_dir(running.run_dir) / "broken.json").write_text("{")
+        contender = pl.Pipeline()
+        self.assertIsNone(contender.parse_args(["--run-id=locked"]))
+        err = io.StringIO()
+        with (
+            mock.patch.object(resumelib, "_run_lock_holders", side_effect=PermissionError),
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(contender.resolve_run_dir(acquire_lock=True), 1)
+        self.assertIn("live phase or agent", err.getvalue())
+        self.assertIn(str(running.run_dir / "pipeline.log"), err.getvalue())
+        self.assertNotIn("Lock holder PID", err.getvalue())
 
     def test_live_inherited_run_lock_blocks_attach_after_dispatcher_closes(self) -> None:
         root = self.tmp()
@@ -867,11 +890,16 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
         contender = pl.Pipeline()
         self.assertIsNone(contender.parse_args(["--run-id=orphaned"]))
         err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        # An unrelated open of run.lock must not be reported as a holder.
+        lock = resumelib.resume_dir(running.run_dir) / "run.lock"
+        with lock.open("rb"), contextlib.redirect_stderr(err):
             self.assertEqual(contender.resolve_run_dir(acquire_lock=True), 1)
 
         self.assertIn("live phase or agent", err.getvalue())
         self.assertIn("terminate it manually", err.getvalue())
+        if sys.platform == "linux":
+            self.assertIn(f"Lock holder PID {child.pid} (process age ", err.getvalue())
+            self.assertNotIn(f"Lock holder PID {os.getpid()} ", err.getvalue())
         self.assertEqual(resumelib.active_entries(running.run_dir), before)
 
         child.terminate()

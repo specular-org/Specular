@@ -1587,7 +1587,8 @@ class Pipeline:
             fd = os.open(lock_path, flags, 0o600)
         except OSError as exc:
             raise resumelib.ResumeError(f"cannot open safe run lock {lock_path}: {exc}") from exc
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        lock_info = os.fstat(fd)
+        if not stat.S_ISREG(lock_info.st_mode):
             os.close(fd)
             raise resumelib.ResumeError(f"run lock is not a regular file: {lock_path}")
         os.set_inheritable(fd, False)
@@ -1598,6 +1599,7 @@ class Pipeline:
             raise resumelib.ResumeError(
                 f"run {self.run_id} still has a live phase or agent; "
                 "wait for it to finish or terminate it manually before attaching"
+                + resumelib.run_lock_details(self.run_dir, lock_info)
             ) from exc
         self._run_lock_fd = fd
         os.environ[resumelib.RUN_LOCK_FD_ENV] = str(fd)
