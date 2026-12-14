@@ -3791,9 +3791,15 @@ def _validate_candidates(
     return errs
 
 
-def _expected_mc_ids(spec_dir: Path) -> tuple[dict[str, dict[str, Any]] | None, list[str]]:
+def _expected_mc_ids(
+    spec_dir: Path, *, require_complete: bool = False
+) -> tuple[dict[str, dict[str, Any]] | None, list[str]]:
+    """New validation handoffs require a completion flag. Standalone confirmation
+    can still read older reports, but must respect an explicit incomplete result."""
     path = spec_dir / "findings.json"
     if not path.is_file():
+        if require_complete:
+            return None, ["missing spec/findings.json with workflow_complete and findings"]
         return None, []
     try:
         doc = json.loads(path.read_text())
@@ -3802,6 +3808,10 @@ def _expected_mc_ids(spec_dir: Path) -> tuple[dict[str, dict[str, Any]] | None, 
     findings = doc.get("findings") if isinstance(doc, dict) else None
     if not isinstance(findings, list):
         return None, ["invalid findings.json: 'findings' missing or not a list"]
+    if doc.get("workflow_complete") is False:
+        return None, ["validation incomplete (workflow_complete=false). See spec/bug-report.md for unfinished checks."]
+    if (require_complete or "workflow_complete" in doc) and doc.get("workflow_complete") is not True:
+        return None, ["invalid findings.json: set workflow_complete to true if finished, false otherwise"]
     findings_by_id: dict[str, dict[str, Any]] = {}
     errs: list[str] = []
     for i, finding in enumerate(findings):

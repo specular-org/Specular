@@ -251,7 +251,7 @@ def handoff_problems(work: Path, *, strict: bool, sany_optional: bool = False) -
                 problems.append(f"`{relative}/` is missing or empty: write the harness sources it holds.")
     findings = work / "spec" / "findings.json"
     if _has_content(findings):
-        _, errors = _expected_mc_ids(work / "spec")
+        _, errors = _expected_mc_ids(work / "spec", require_complete=True)
         problems += [
             f"`spec/findings.json`: {error.removeprefix('invalid findings.json: ')} "
             "(see the validation skill's findings format)"

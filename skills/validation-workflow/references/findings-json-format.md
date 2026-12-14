@@ -25,6 +25,7 @@ about what it knows avoids a P3 agent inventing code-review entries it never saw
   "schema_version": "2",
   "system": "<system name>",
   "generated_by": "validation-workflow",
+  "workflow_complete": true,
   "findings": [
     {
       "id": "MC-1",
@@ -47,6 +48,13 @@ about what it knows avoids a P3 agent inventing code-review entries it never saw
 Phase 4 step 0 writes `spec/candidates.json` in this format with `generated_by: "consolidate"`. Each candidate may list the defect-ledger rows it confirms in `ledger_ids` (for example `["D-3"]`). A ledger row that is not confirmed by its own candidate — absorbed by a model-checking candidate, merged into another candidate, or removed — is listed in the top-level `ledger_dispositions`, each entry `{"id": "D-3", "disposition": "absorbed" | "merged" | "removed", "into": "MC-2" | null, "reason": "..."}`.
 
 ## Field rules
+
+Set the top-level boolean `workflow_complete` to `true` only when the required
+validation and hunting steps for the current model are finished. A safety run
+that used its time budget counts as a bounded check. Record inconclusive
+liveness results as such. If required work was interrupted or never run, use
+`false`, keep the findings so far, and list the remaining checks in
+`bug-report.md`. Update the flag after resuming or repairing the model.
 
 - **id** — stable within a run. Model-checking findings use `MC-<n>`; the
   splitter uses `CR-<n>` for code-review findings it pulls from the brief. The
@@ -82,7 +90,6 @@ zero bugs, emit `"findings": []` (a valid, present file), not a missing file.
 
 ## Why a present-but-empty file over a missing one
 
-Consumers treat a missing `findings.json` as "this run predates the contract"
-and fall back to the splitter. An empty `findings.json` means "P3 ran under the
-contract and genuinely found nothing" — a different, cheaper signal. Always
-write the file.
+Always write the file. An empty findings list with `"workflow_complete": true`
+means validation finished with no findings. Standalone confirmation can
+still read older reports without the flag or index.

@@ -141,7 +141,7 @@ A real trace can show the implementation breaking a promise before model checkin
    - If BFS did not exhaust the state space → **Run 2 (Simulation)**: Launch TLC simulation (30 min, `-S -n 999999999`) on the same config with enough depth to reach the target interactions. Skip this for liveness configs.
    - Save all TLC output to `spec/output/`
 3. Produce `spec/bug-report.md` with all findings — **read `references/bug-report-format.md`** for the template
-4. Produce `spec/findings.json` — a structured mirror of the same findings — **read `references/findings-json-format.md`** for the schema. Every `## Bug N` in the report gets exactly one entry; emit `"findings": []` (present, not missing) when no bugs are found.
+4. Produce `spec/findings.json` — **read `references/findings-json-format.md`** for the schema. Set `workflow_complete` to `true` only after finishing the required checks on the current model. If interrupted, set it to `false` and document the outstanding checks in the report. Include one entry per `## Bug N` and emit `"findings": []` when no bugs are found.
 5. If no bugs found across all configs: still write the report (state space coverage, diameter achieved per config, whether each liveness config's BFS finished, + "no violations found")
 
 ---

@@ -3263,6 +3263,20 @@ Prerequisites:
             return True
         return False
 
+    def finalize_outputs(
+        self, ws: Workspace, names: list[str], *, adapter: Path, dry_run: bool
+    ) -> list[tuple[str, int]]:
+        from specular.confirmlib import _expected_mc_ids
+
+        failures = []
+        if not dry_run:
+            for name in names:
+                _, errors = _expected_mc_ids(ws.work_dir(name) / "spec", require_complete=True)
+                if errors:
+                    print(f"  {name}: {errors[0]}")
+                    failures.append((name, 1))
+        return failures
+
     def check(self, ws: Workspace, names: list[str]) -> bool:
         ok = True
         for name in names:
@@ -3350,6 +3364,9 @@ You are validating the TLA+ specification for **{name}** through iterative trace
 Use the installed Specular skill {prompt_skill_ids("validation-workflow")}. Read it in full and follow it exactly — it is the single source of methodology (its iterative trace-validation ↔ model-checking loop, the Case A/B/C classification, convergence, bug hunting, and required artifacts such as changelog.md / bug-report.md), including the {prompt_skill_ids("tla-trace-workflow")} and {prompt_skill_ids("tla-checking-workflow")} skills it delegates to.
 
 Do everything the skill specifies. Do not add, relax, or override any step here. Harness and traces already exist from Phase 2.5 under `{wd}/traces/` and `{wd}/harness/`; the skill's Phase 0 covers verifying and (if needed) regenerating them.
+"""
+        prompt += """
+In `spec/findings.json`, set the top-level boolean `workflow_complete` to true only after completing the required checks on the current model. If work remains, set it to false, preserve the findings so far and list unfinished checks in `spec/bug-report.md`.
 """
         prompt += notes_section(wd, first=False)
         return self._with_extra(ws, name, prompt)
@@ -3506,6 +3523,14 @@ Prerequisites:
         if ws.opts.get("legacy"):
             if dry_run:
                 return None
+            # Legacy confirmation bypasses the normal dispatcher's input checks.
+            from specular.confirmlib import _expected_mc_ids
+
+            for name in names:
+                _, errors = _expected_mc_ids(ws.work_dir(name) / "spec")
+                if errors:
+                    print(f"  {name}: {errors[0]}")
+                    return 1
             preflight_failures = self._legacy_rr_identity_failures(
                 ws,
                 names,

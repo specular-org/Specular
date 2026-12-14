@@ -675,7 +675,7 @@ def write_valid_outputs(work: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         module = Path(relative).stem
         path.write_text(f"---- MODULE {module} ----\n====\n" if relative.endswith(".tla") else f"fixture {relative}\n")
-    (work / "spec/findings.json").write_text(json.dumps({"findings": []}))
+    (work / "spec/findings.json").write_text(json.dumps({"workflow_complete": True, "findings": []}))
     (work / "traces").mkdir(exist_ok=True)
     (work / "traces/t.ndjson").write_text("{}\n")
 
@@ -1330,7 +1330,7 @@ def handoff_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[single
     for relative in output_contract.REQUIRED_FILES:
         (work / relative).parent.mkdir(parents=True, exist_ok=True)
         (work / relative).write_text(f"fixture {relative}\n")
-    (work / "spec/findings.json").write_text(json.dumps({"findings": []}))
+    (work / "spec/findings.json").write_text(json.dumps({"workflow_complete": True, "findings": []}))
     (work / "traces").mkdir()
     (work / "traces/t.ndjson").write_text("{}\n")
 

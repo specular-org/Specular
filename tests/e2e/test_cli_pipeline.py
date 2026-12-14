@@ -268,7 +268,7 @@ class CliE2E(unittest.TestCase):
             "      exit 9\n"
             "    fi\n"
             '    printf "# Fixture report\\nValidation remains unverified.\\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md"\n'
-            '    printf \'{"schema_version":"2","system":"footest","generated_by":"validation-workflow","findings":[]}\\n\' '
+            '    printf \'{"schema_version":"2","system":"footest","generated_by":"validation-workflow","workflow_complete":true,"findings":[]}\\n\' '
             '> "$SPECULAR_WORK_DIR/spec/findings.json"\n'
             '    printf "# Fixture validation limits\\nMC was not run by this fixture.\\n" > "$SPECULAR_WORK_DIR/spec/changelog.md"\n'
             "    ;;\n"
@@ -460,7 +460,7 @@ class CliE2E(unittest.TestCase):
             "    ;;\n"
             "  spec_validation)\n"
             '    printf "# Bug report\\n\\nNo violations found.\\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md"\n'
-            '    printf \'{"schema_version":"2","system":"footest","generated_by":"validation-workflow","findings":[]}\\n\' '
+            '    printf \'{"schema_version":"2","system":"footest","generated_by":"validation-workflow","workflow_complete":true,"findings":[]}\\n\' '
             '> "$SPECULAR_WORK_DIR/spec/findings.json"\n'
             '    printf "# Validation changelog\\n" > "$SPECULAR_WORK_DIR/spec/changelog.md"\n'
             "    ;;\n"
@@ -522,7 +522,12 @@ class CliE2E(unittest.TestCase):
     def test_ambient_model_rejection_preserves_interrupted_validation_resume(self) -> None:
         self._resume_interrupted_validation(enable_reviews=False, reject_ambient_model=True)
 
-    def _resume_interrupted_validation(self, *, enable_reviews: bool, reject_ambient_model: bool = False) -> None:
+    def test_incomplete_validation_preserves_session_despite_zero_exit(self) -> None:
+        self._resume_interrupted_validation(enable_reviews=False, incomplete=True)
+
+    def _resume_interrupted_validation(
+        self, *, enable_reviews: bool, reject_ambient_model: bool = False, incomplete: bool = False
+    ) -> None:
         root = self.specroot()
         work = self.workdir()
         artifact = work / "artifact"
@@ -544,10 +549,16 @@ class CliE2E(unittest.TestCase):
             '    if [ "$attempt" -eq 1 ]; then\n'
             '      printf "validation-session\n" > "$resume"\n'
             '      printf "interrupted\n" > "$log"\n'
+            f"      if [ {int(incomplete)} -eq 1 ]; then\n"
+            '        printf "partial report" > "$SPECULAR_WORK_DIR/spec/bug-report.md"\n'
+            '        printf \'{"workflow_complete":false,"findings":[]}\' > "$SPECULAR_WORK_DIR/spec/findings.json"\n'
+            "        exit 0\n"
+            "      fi\n"
             "      exit 9\n"
             "    fi\n"
             '    test "$(cat "$resume")" = "validation-session"\n'
             '    cp "$prompt" "$0.validation-prompt"\n'
+            '    printf \'{"workflow_complete":true,"findings":[]}\\n\' > "$SPECULAR_WORK_DIR/spec/findings.json"\n'
             '    printf "bug report\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md"\n'
             "    ;;\n"
             "  bug_confirmation_turn)\n"
@@ -633,16 +644,20 @@ class CliE2E(unittest.TestCase):
                 "--skip-analysis",
                 "--skip-specgen",
                 "--skip-harness",
-                "--skip-confirmation",
-                "--skip-classification",
-                "--skip-repair-loop",
+                *([] if incomplete else ["--skip-confirmation", "--skip-classification", "--skip-repair-loop"]),
             ],
             cwd=work,
         )
-        self.assertEqual(first.returncode, 9, first.stdout + first.stderr)
+        expected = 1 if incomplete else 9
+        self.assertEqual(first.returncode, expected, first.stdout + first.stderr)
         interrupted_log = pipeline_log.read_bytes()
         self.assertTrue(interrupted_log.startswith(setup_log))
-        self.assertIn(b"finished (exit 9)", interrupted_log)
+        self.assertIn(f"finished (exit {expected})".encode(), interrupted_log)
+        if incomplete:
+            self.assertIn(b"workflow_complete=false", interrupted_log)
+            self.assertNotIn(b"PHASE 4: BUG CONFIRMATION", interrupted_log)
+            self.assertEqual((wd / "spec/bug-report.md").read_text(), "partial report")
+            self.assertFalse((wd / "confirmed-bugs.md").exists())
         if enable_reviews:
             self.assertFalse(Path(f"{reviewer}.args").exists())
             config.unlink()
@@ -681,7 +696,7 @@ class CliE2E(unittest.TestCase):
         starts = re.findall(r"=== Pipeline invocation ([0-9a-f]{32}): started at", log_text)
         finishes = re.findall(r"=== Pipeline invocation ([0-9a-f]{32}): finished \(exit (\d+)\)", log_text)
         self.assertEqual(len(set(starts)), 3, log_text)
-        self.assertEqual(finishes, list(zip(starts, ("0", "9", "0"), strict=True)))
+        self.assertEqual(finishes, list(zip(starts, ("0", str(expected), "0"), strict=True)))
         self.assertEqual(Path(f"{adapter}.validation-count").read_text(), "xx")
         self.assertEqual(
             Path(f"{adapter}.validation-prompt").read_text(),

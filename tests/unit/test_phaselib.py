@@ -1471,6 +1471,22 @@ class TestHandoffGate(PhaseCase):
         self.assertIn("MISSING modeling-brief.md", out)
         self.assertIn("Handoff validation failures:", out)
 
+    def test_validation_requires_completion_but_standalone_confirmation_can_read_old_indexes(self) -> None:
+        from specular import confirmlib
+
+        self.seed(["modeling-brief.md", "spec/bug-report.md"])
+        spec = self.work_dir() / "spec"
+        ws = phaselib.Workspace([NAME])
+        phase = phaselib.SpecValidationPhase()
+        indexes: list[dict[str, object] | None] = [None, {"findings": []}, {"workflow_complete": False, "findings": []}]
+        for doc in indexes:
+            with self.subTest(doc=doc):
+                if doc is not None:
+                    (spec / "findings.json").write_text(json.dumps(doc))
+                self.assertEqual(phase.finalize_outputs(ws, [NAME], adapter=self.adapter, dry_run=False), [(NAME, 1)])
+                _, errors = confirmlib._expected_mc_ids(spec)
+                self.assertEqual(bool(errors), bool(doc and "workflow_complete" in doc))
+
     def test_live_analysis_refreshes_human_index_after_success(self) -> None:
         (self.run_dir / "pipeline.log").write_text("pipeline\n")
         self.write_adapter(
@@ -1954,7 +1970,8 @@ class TestHandoffGate(PhaseCase):
             '    printf "guide\n" > "$SPECULAR_WORK_DIR/harness/INSTRUMENTATION.md"\n'
             '    printf "{}\n" > "$SPECULAR_WORK_DIR/traces/one.ndjson"\n'
             "    ;;\n"
-            '  spec_validation) printf "bug report\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md" ;;\n'
+            '  spec_validation) printf \'{"workflow_complete":true,"findings":[]}\' > "$SPECULAR_WORK_DIR/spec/findings.json"\n'
+            '    printf "bug report\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md" ;;\n'
             '  bug_confirmation) printf "confirmed\n" > "$SPECULAR_WORK_DIR/confirmed-bugs.md" ;;\n'
             "  bug_classification)\n"
             '    printf "# Severity Classification\\n\\n## Summary\\n\\n## Per-entry classification\\n" '

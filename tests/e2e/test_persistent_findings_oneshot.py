@@ -38,7 +38,7 @@ class OneShotFindings(unittest.TestCase):
                         if not pf.check(work, source, 'MC-1'):
                             pf.reuse_issue(work, source, run_id, 'MC-1', 'Same fixture mechanism, consequence and premises.')
                             current = []
-                    (work/'spec/findings.json').write_text(json.dumps({'findings':current}))
+                    (work/'spec/findings.json').write_text(json.dumps({'workflow_complete': True, 'findings': current}))
                 elif location.name == '.consolidate.prompt.md':
                     work = location.parent.parent
                     (work/'spec/candidates.json').write_text((work/'spec/findings.json').read_text())
@@ -171,7 +171,7 @@ class OneShotFindings(unittest.TestCase):
                     candidates = [{'id': fid, 'source': 'model-checking', 'title': 'Fixture ' + fid,
                                    'invariant': 'ReplySafety', 'config': 'spec/MC.cfg',
                                    'counterexample': 'spec/ce.txt'} for fid in ('MC-1', 'MC-2')]
-                    (work/'spec/findings.json').write_text(json.dumps({'findings': candidates}))
+                    (work/'spec/findings.json').write_text(json.dumps({'workflow_complete': True, 'findings': candidates}))
                     raise SystemExit(0)
                 if location.name == '.consolidate.prompt.md':
                     work = location.parent.parent

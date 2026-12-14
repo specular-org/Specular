@@ -256,7 +256,7 @@ def validation() -> None:
                 "counterexample": "spec/output/x.out",
             }
         )
-    (spec / "findings.json").write_text(json.dumps({"findings": findings}))
+    (spec / "findings.json").write_text(json.dumps({"workflow_complete": True, "findings": findings}))
 
 
 def fix_rejected_outputs(reason: str) -> None:
@@ -288,7 +288,7 @@ def repair_pass(session: str, call: int) -> None:
                 text = rr.read_text().replace("status: OPEN", "status: CONSUMED").replace("round: 0", "round: 1")
                 rr.write_text(text + "\n- r1: Fixed model; full trace regression and scoped checks passed.\n")
         (work / "spec/base.tla").write_text("fixture repaired model\n")
-        (work / "spec/findings.json").write_text(json.dumps({"findings": []}))
+        (work / "spec/findings.json").write_text(json.dumps({"workflow_complete": True, "findings": []}))
         if consume:
             remember(session, stage)
     block(f"main-{call}", session=session)
