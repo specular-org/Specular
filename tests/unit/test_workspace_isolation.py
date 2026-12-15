@@ -897,7 +897,7 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
 
         self.assertIn("live phase or agent", err.getvalue())
         self.assertIn("terminate it manually", err.getvalue())
-        if sys.platform == "linux":
+        if sys.platform in ("linux", "darwin"):
             self.assertIn(f"Lock holder PID {child.pid} (process age ", err.getvalue())
             self.assertNotIn(f"Lock holder PID {os.getpid()} ", err.getvalue())
         self.assertEqual(resumelib.active_entries(running.run_dir), before)
@@ -1677,6 +1677,80 @@ class TestMonitorLine(EnvIsolatedCase):
                     os.environ.pop("SPECULAR_RUN_DIR", None)
                 ws = phaselib.Workspace(["foo"])
                 self.assertIsNone(phaselib.CodeAnalysisPhase().monitor_line(ws))
+
+
+# lsof and ps output recorded on macOS: PID 227 holds the lock on fd 3 and also
+# opened the file without it on fd 4; PID 229 inherited the lock.
+LSOF = "p227\nf3\nG0x4003;0x3\nD0x100000e\ni98813063\nf4\nG0x1;0x2\nD0x100000e\ni98813063\np229\nf3\nG0x4003;0x1\nD0x100000e\ni98813063\n"
+PS = "  227 00:19\n  229 07-15:29:08\n"
+LOCK = os.stat_result((0o100600, 98813063, 0x100000E, 1, 501, 20, 0, 0, 0, 0))
+
+
+class TestMacosRunLockHolders(unittest.TestCase):
+    def holders(
+        self, lsof: str | BaseException = LSOF, ps: str | BaseException = PS
+    ) -> tuple[list[str], list[list[str]]]:
+        calls: list[list[str]] = []
+
+        def run(argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(argv)
+            output = lsof if Path(argv[0]).name == "lsof" else ps
+            if isinstance(output, BaseException):
+                raise output
+            return subprocess.CompletedProcess(argv, 0, output, "")
+
+        with mock.patch.object(subprocess, "run", side_effect=run):
+            return resumelib._macos_run_lock_holders(LOCK, Path("/runs/r/.resume/run.lock")), calls
+
+    def test_lists_each_process_holding_the_lock_once(self) -> None:
+        holders, calls = self.holders()
+        self.assertEqual(
+            holders,
+            ["Lock holder PID 227 (process age 0:00:19)", "Lock holder PID 229 (process age 7 days, 15:29:08)"],
+        )
+        self.assertEqual(calls[0][-2:], ["--", "/runs/r/.resume/run.lock"])
+        self.assertEqual(calls[1][-2:], ["-p", "227,229"])
+
+    def test_skips_opens_without_the_lock_and_other_files(self) -> None:
+        lsof = (
+            "p300\nf5\nG0x1;0x2\nD0x100000e\ni98813063\n"
+            "p301\nf3\nG0x4003;0x1\nD0x100000e\ni11\n"
+            "p302\nf3\nG0x4003;0x1\nD0x200000e\ni98813063\n"
+            "p303\nf3\nD0x100000e\ni98813063\n"
+            "pabc\nf3\nG0x4003;0x1\nD0x100000e\ni98813063\n"
+        )
+        holders, calls = self.holders(lsof=lsof)
+        self.assertEqual(holders, [])
+        self.assertEqual(len(calls), 1)
+
+    def test_lists_nothing_when_lsof_fails(self) -> None:
+        for failure in (
+            FileNotFoundError("lsof"),
+            subprocess.TimeoutExpired("lsof", 2),
+            "lsof: WARNING: can't stat() file system\n",
+        ):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.holders(lsof=failure)[0], [])
+
+    def test_lists_pids_without_age_when_ps_fails(self) -> None:
+        for failure in (OSError("ps"), subprocess.TimeoutExpired("ps", 2), "", "  227 bad\n"):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.holders(ps=failure)[0], ["Lock holder PID 227", "Lock holder PID 229"])
+
+    def test_elapsed_seconds(self) -> None:
+        for etime, seconds in (("00:19", 19), ("59:59", 3599), ("1:02:03", 3723), ("07-15:29:08", 660548)):
+            with self.subTest(etime=etime):
+                self.assertEqual(resumelib._elapsed_seconds(etime), seconds)
+
+    def test_run_lock_details_reads_the_run_lock_on_macos(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys, "platform", "darwin"):
+            run_dir = Path(tmp)
+            holders, calls = self.holders()
+            with mock.patch.object(resumelib, "_macos_run_lock_holders", return_value=holders) as macos:
+                details = resumelib.run_lock_details(run_dir, LOCK)
+        macos.assert_called_once_with(LOCK, resumelib.resume_dir(run_dir) / "run.lock")
+        self.assertIn("\n  Lock holder PID 229 (process age 7 days, 15:29:08)", details)
+        self.assertIn(f"\n  Pipeline log {run_dir / 'pipeline.log'}", details)
 
 
 if __name__ == "__main__":

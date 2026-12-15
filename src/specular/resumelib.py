@@ -17,7 +17,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -162,8 +164,76 @@ def inherited_run_lock_fds() -> tuple[int, ...]:
         raise ResumeError(str(exc)) from exc
 
 
-def _run_lock_holders(lock: os.stat_result) -> list[str]:
+# XNU's sys/fcntl.h: the open file description holds a flock() lock.
+_FHASLOCK = 0x4000
+
+
+def _elapsed_seconds(etime: str) -> int:
+    """Seconds in a `ps -o etime` value, [[dd-]hh:]mm:ss."""
+    days, _, clock = etime.rpartition("-")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return int(days or 0) * 86400 + seconds
+
+
+def _holds_lock(fields: dict[str, str], lock: os.stat_result) -> bool:
+    try:
+        return (
+            int(fields["D"], 16) == lock.st_dev
+            and int(fields["i"]) == lock.st_ino
+            and int(fields["G"].split(";")[0], 16) & _FHASLOCK != 0
+        )
+    except (KeyError, ValueError):
+        return False
+
+
+def _macos_run_lock_holders(lock: os.stat_result, path: Path) -> list[str]:
+    """macOS has no /proc; lsof shows each open file description's flags."""
+    try:
+        listing = subprocess.run(
+            [shutil.which("lsof") or "/usr/sbin/lsof", "-w", "-n", "-P", "+fg", "-F", "pfGDi", "--", str(path)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pids: list[str] = []
+    pid = ""
+    fields: dict[str, str] = {}
+    for line in [*listing.splitlines(), "f"]:
+        tag, value = line[:1], line[1:]
+        if tag not in ("p", "f"):
+            fields[tag] = value
+            continue
+        if pid.isdigit() and pid not in pids and _holds_lock(fields, lock):
+            pids.append(pid)
+        fields = {}
+        if tag == "p":
+            pid = value
+    ages: dict[str, str] = {}
+    if pids:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            listing = subprocess.run(
+                [shutil.which("ps") or "/bin/ps", "-o", "pid=,etime=", "-p", ",".join(pids)],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            ).stdout
+            for line in listing.splitlines():
+                with contextlib.suppress(ValueError):
+                    row_pid, etime = line.split()
+                    ages[row_pid] = f" (process age {timedelta(seconds=_elapsed_seconds(etime))})"
+    return [f"Lock holder PID {pid}{ages.get(pid, '')}" for pid in pids]
+
+
+def _run_lock_holders(lock: os.stat_result, path: Path) -> list[str]:
     """Find live copies of the locked file description, including orphaned workers."""
+    if sys.platform == "darwin":
+        return _macos_run_lock_holders(lock, path)
     if sys.platform != "linux":
         return []
     holders: dict[str, str] = {}
@@ -192,7 +262,7 @@ def run_lock_details(run_dir: Path, lock: os.stat_result) -> str:
     """Report lock contention without treating unfinished conversations as live processes."""
     details: list[str] = []
     with contextlib.suppress(OSError):
-        details.extend(_run_lock_holders(lock))
+        details.extend(_run_lock_holders(lock, resume_dir(run_dir) / "run.lock"))
     with contextlib.suppress(ResumeError, OSError, ValueError):
         entries = _entries(active_dir(run_dir), "active conversation")
         for entry in entries[:5]:

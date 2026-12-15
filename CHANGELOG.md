@@ -44,6 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - In an incremental CI or single-session run, when the agent asks for compaction and its next launch writes no usage, the usage summary no longer counts the launch before it twice; it marks that run's usage as incomplete.
 - A TLC process that exits at the moment Specular checks it is now read as exited. Where pidfd is not available (a Python build without `os.pidfd_open`, a Linux kernel before 5.3, or a container that blocks it), the check could fail with `cannot inspect the managed TLC process state`.
 - Bug confirmation now works when the source has no Git history of its own: a plain directory, a repository subdirectory copied by `--keep-original`, or a repository without commits. It used to stop every finding with `worktree isolation requested but '<path>' is not a git checkout`. For a directory that its repository ignores, each finding's isolated checkout now contains the directory's files; it used to contain only the rest of the repository.
+- When a run is still locked by a live phase or agent, the error now names the processes holding the lock on macOS too, such as an orphaned agent; it named them only on Linux.
 
 ## [1.6.0] - 2026-12-03
 
