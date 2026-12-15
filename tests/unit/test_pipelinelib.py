@@ -2076,6 +2076,50 @@ class TestSourceSnapshots(TmpCwd):
         self.assertEqual(os.environ["SPECULAR_SANDBOX_EXTRA_WRITE"].split(os.pathsep), ["/cache", str(source)])
         self.assertFalse(any(arg.startswith("--artifact=") for arg in p._phase_args(p.targets)))
 
+    def test_repository_subdirectory_gets_isolated_confirmation_worktrees(self) -> None:
+        from specular import confirmlib, persistent_findings, snapshotlib
+
+        parent = self.tmp / "monorepo"
+        original = parent / "component"
+        original.mkdir(parents=True)
+        (parent / "other.txt").write_text("outside the target\n")
+        (original / "file.txt").write_text("original\n")
+        git = ["git", "-C", str(parent), "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "base"], check=True)
+        run = self.tmp / "run"
+        run.mkdir()
+        p = make_pipeline(["demo|g|l|r"], keep_original=True, run_dir=run)
+        p._snapshot_sources = {"demo": original}
+        os.environ["SPECULAR_SOURCE_SNAPSHOT"] = "1"
+        quiet(p.prepare_source_snapshots, ["demo"])
+        snapshot = snapshotlib.load_sources(run)["demo"]
+        private = snapshot.source
+        (private / "file.txt").write_text("instrumented\n")
+        (private / "new.txt").write_text("added by harness\n")
+
+        ws = Workspace(p.targets, run_dir=run)
+        cfg = confirmlib.ConfirmConfig("demo", ws, Path("/unused"), repo_dir=ws.find_repo_dir("demo"))
+        with contextlib.ExitStack() as stack:
+            for fid in ("MC-1", "MC-2"):
+                finding = confirmlib.Finding({"id": fid}, ws.work_dir("demo") / "confirmation" / fid)
+                path, cleanup = quiet(confirmlib.setup_repo, cfg, finding)[0]
+                stack.callback(cleanup)
+                tree = Path(path)
+                self.assertFalse((tree / "other.txt").exists())
+                self.assertEqual((tree / "file.txt").read_text(), "instrumented\n")
+                self.assertEqual((tree / "new.txt").read_text(), "added by harness\n")
+                (tree / "file.txt").write_text(fid)
+
+        self.assertFalse((private / ".git").exists())
+        self.assertIsNone(p._summary_run_details("demo").attempt_source_commit)
+        self.assertIn("unversioned source", persistent_findings._source_revision(private))
+        self.assertTrue(snapshotlib.capture_changes(run)["demo"])
+        self.assertIn("+instrumented", snapshot.patch.read_text())
+        self.assertEqual((original / "file.txt").read_text(), "original\n")
+        self.assertFalse(subprocess.check_output([*git, "status", "--porcelain"]))
+
     def test_attempt_provenance_uses_the_private_snapshot_commit(self) -> None:
         original = self.tmp / "original"
         original.mkdir()

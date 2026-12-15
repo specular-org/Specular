@@ -5797,19 +5797,178 @@ class TestRepoIsolation(ConfirmCase):
         self.assertFalse((f.fdir / "verdict.json").exists())
         self.assertEqual((repo / "tracked.txt").read_text(), "base\n")
 
-    def test_non_git_repo_never_falls_back_to_running_agent(self) -> None:
+    def _outside_commit_source(self, layout: str) -> tuple[Path, Path | None]:
+        """Return a source that no Git commit contains, and the repository around it if any."""
+        base = Path(self.tmp) / layout
+        repo: Path | None = None
+        if layout == "enclosing":
+            repo = _git_repo(base)
+            source = repo / "component"
+            source.mkdir()
+        else:
+            source = base
+            source.mkdir()
+            if layout == "uncommitted":
+                subprocess.run(["git", "init", "-q", str(source)], check=True)
+                repo = source
+        (source / "main.c").write_text("int main(void) { return 0; }\n")
+        (source / ".gitignore").write_text("build/\n")
+        (source / "build").mkdir()
+        (source / "build" / "main.o").write_text("object\n")
+        (source / "run.sh").write_text("#!/bin/sh\n")
+        (source / "run.sh").chmod(0o755)
+        (source / "sysinc").symlink_to("/usr/include")
+        (source / "alias.c").symlink_to("main.c")
+        dep = source / "vendor" / "dep"
+        dep.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(dep)], check=True)
+        (dep / "dep.c").write_text("committed dependency\n")
+        self._commit(dep, "dep.c")
+        fresh = source / "vendor" / "fresh"
+        fresh.mkdir()
+        subprocess.run(["git", "init", "-q", str(fresh)], check=True)
+        (fresh / "fresh.c").write_text("uncommitted dependency\n")
+        return source, repo
+
+    @staticmethod
+    def _worktree_list(repo: Path) -> bytes:
+        return subprocess.run(
+            ["git", "-C", str(repo), "worktree", "list", "--porcelain"], check=True, capture_output=True
+        ).stdout
+
+    def test_non_git_source_runs_agent_in_a_snapshot_worktree(self) -> None:
         repo = Path(self.tmp) / "not-git"
         repo.mkdir()
         source = repo / "source.c"
         source.write_text("original\n")
         cfg, ws = self._repo_cfg(repo, worktree=True)
         f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
-        with mock.patch.object(C, "run_agent_blocking") as run_agent:
+        seen: list[tuple[Path, str]] = []
+
+        def agent(_adapter: Path, prompt: str, *_args: object, **_kwargs: object) -> tuple[int, str]:
+            tree = Path(cfg._finding_leases[f.id].repo_for_agent)
+            seen.append((tree, prompt))
+            (tree / "source.c").write_text("patched by the agent\n")
+            return 0, _response("NEEDS MORE INFO")
+
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
             outcome = C.run_finding_safe(cfg, f)
-        run_agent.assert_not_called()
-        self.assertEqual((outcome.status, outcome.failure_code), (C.INCOMPLETE, 1))
-        self.assertIn("not a git checkout", (f.fdir / "error.txt").read_text())
+        self.assertEqual(outcome.status, "NEEDS MORE INFO")
+        [(tree, prompt)] = seen
+        self.assertTrue(tree.is_relative_to(f.fdir.absolute()))
+        self.assertIn("Specular snapshot of the source", prompt)
         self.assertEqual(source.read_text(), "original\n")
+        self.assertFalse((repo / ".git").exists())
+
+    def test_source_outside_a_commit_gets_isolated_snapshot_worktrees(self) -> None:
+        for layout in ("plain", "uncommitted", "enclosing"):
+            with self.subTest(layout=layout):
+                source, repo = self._outside_commit_source(layout)
+                cfg, ws = self._repo_cfg(source, worktree=True)
+                ws.work_dir("T").mkdir()
+                (ws.work_dir("T") / "own-output.log").write_text("dispatcher output\n")
+                worktrees_before = self._worktree_list(repo) if repo else b""
+                trees: list[Path] = []
+                with contextlib.ExitStack() as stack:
+                    for fid in ("MC-1", "MC-2"):
+                        f = C.Finding({"id": fid, "source": "model-checking"}, ws.work_dir("T") / "confirmation" / fid)
+                        path, cleanup = C.setup_repo(cfg, f)
+                        stack.callback(cleanup)
+                        trees.append(Path(path))
+                    for tree in trees:
+                        self.assertTrue(C._is_snapshot_worktree(cfg, tree))
+                        self.assertEqual((tree / "main.c").read_text(), "int main(void) { return 0; }\n")
+                        self.assertTrue(os.access(tree / "run.sh", os.X_OK))
+                        self.assertEqual(os.readlink(tree / "sysinc"), "/usr/include")
+                        self.assertEqual(os.readlink(tree / "alias.c"), "main.c")
+                        self.assertEqual((tree / "vendor/dep/dep.c").read_text(), "committed dependency\n")
+                        self.assertEqual((tree / "vendor/fresh/fresh.c").read_text(), "uncommitted dependency\n")
+                        self.assertFalse((tree / "vendor/dep/.git").exists())
+                        self.assertFalse((tree / "build").exists())
+                        self.assertFalse((tree / ".specular-output").exists())
+                        self.assertFalse((tree / "tracked.txt").exists())
+                    (trees[0] / "main.c").write_text("finding one mutation\n")
+                    self.assertEqual((trees[1] / "main.c").read_text(), "int main(void) { return 0; }\n")
+                    self.assertEqual((source / "main.c").read_text(), "int main(void) { return 0; }\n")
+                self.assertFalse(any(tree.exists() for tree in trees))
+                if repo:
+                    self.assertEqual(self._worktree_list(repo), worktrees_before)
+                if layout == "plain":
+                    self.assertFalse((source / ".git").exists())
+                if layout == "uncommitted":
+                    head = subprocess.run(["git", "-C", str(source), "rev-parse", "--verify", "-q", "HEAD"])
+                    self.assertNotEqual(head.returncode, 0)
+
+    def test_snapshot_identity_follows_visible_source_content(self) -> None:
+        source, _repo = self._outside_commit_source("plain")
+        cfg, ws = self._repo_cfg(source, worktree=True)
+        ws.work_dir("T").mkdir()
+        f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
+        first = C._repo_cache_identity(cfg)
+        C._save_verdict(C.Outcome(f, "NEEDS MORE INFO", True, 0, EVIDENCE), cfg)
+        # A snapshot interrupted while writing its index leaves this lock behind.
+        (C._snapshot_repo(cfg) / "index.lock").write_text("")
+        (ws.work_dir("T") / "own-output.log").write_text("dispatcher output\n")
+        (source / "build" / "main.o").write_text("rebuilt but ignored\n")
+        self.assertEqual(C._repo_cache_identity(cfg), first)
+        self.assertIsNotNone(C._load_verdict(f, cfg))
+
+        (source / "main.c").write_text("changed\n")
+        self.assertIsNone(C._load_verdict(f, cfg))
+        (source / "main.c").write_text("int main(void) { return 0; }\n")
+        self.assertEqual(C._repo_cache_identity(cfg), first)
+        self.assertIsNotNone(C._load_verdict(f, cfg))
+
+        seen = {first["head"]}
+        for change in (
+            lambda: (source / "run.sh").chmod(0o644),
+            lambda: (source / "new.c").write_text("added\n"),
+            lambda: (source / "alias.c").unlink(),
+            lambda: (source / "vendor" / "fresh" / "fresh.c").write_text("changed dependency\n"),
+        ):
+            change()
+            head = C._repo_cache_identity(cfg)["head"]
+            self.assertNotIn(head, seen)
+            seen.add(head)
+
+    def test_snapshot_worktree_resumes_and_is_removed_through_the_snapshot_repository(self) -> None:
+        source, _repo = self._outside_commit_source("plain")
+        cfg, ws = self._repo_cfg(source, worktree=True)
+        f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
+        root = Path(self.tmp)
+        resumelib.initialize_run(root)
+        resumelib.save_configuration(root, {"agent": "x"})
+        with mock.patch.dict(os.environ, {resumelib.INVOCATION_ENV: "first"}):
+            lease = cfg.acquire_finding_lease(f)
+            C._persist_lease(cfg, f, lease)
+            restored = C._load_lease(cfg, f)
+        tree = Path(restored.repo_for_agent)
+        self.assertEqual(tree, Path(lease.repo_for_agent))
+        store = C._snapshot_repo(cfg)
+        self.assertIn(os.fsencode(tree), self._worktree_list(store))
+        restored.cleanup()
+        self.assertFalse(tree.exists())
+        self.assertNotIn(os.fsencode(tree), self._worktree_list(store))
+
+        # A worktree retained from an earlier attempt is replaced.
+        _path, cleanup = C.setup_repo(cfg, f)
+        (source / "main.c").write_text("changed before the retry\n")
+        path, cleanup = C.setup_repo(cfg, f)
+        try:
+            self.assertEqual((Path(path) / "main.c").read_text(), "changed before the retry\n")
+        finally:
+            cleanup()
+
+    def test_worktree_from_a_commit_gets_no_snapshot_note(self) -> None:
+        repo = self._repo()
+        cfg, ws = self._repo_cfg(repo, worktree=True)
+        f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
+        path, cleanup = C.setup_repo(cfg, f)
+        try:
+            self.assertFalse(C._is_snapshot_worktree(cfg, Path(path)))
+            self.assertNotIn("Specular snapshot", C._context(cfg, f, path))
+        finally:
+            cleanup()
 
     def test_cleanup_failure_does_not_replace_active_rate_limit(self) -> None:
         repo = self._repo()

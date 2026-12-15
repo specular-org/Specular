@@ -407,7 +407,12 @@ def _load_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
         )
         if probe.returncode != 0 or probe.stdout.strip() != "true":
             raise ConfirmationFailed(f"{f.id}: retained worktree is unavailable")
-        cleanup = _retained_worktree_cleanup(Path(source_repo), repo_path, f.id)
+        if _is_snapshot_worktree(cfg, repo_path):
+            cleanup = _retained_worktree_cleanup(_snapshot_repo(cfg), repo_path, f.id, clean_git_environment())
+        else:
+            cleanup = _retained_worktree_cleanup(
+                Path(source_repo), repo_path, f.id, _dispatcher_git_env(Path(source_repo))
+            )
     else:
         if repo_for_agent != current_source:
             raise ConfirmationFailed(f"{f.id}: retained repository no longer matches")
@@ -799,10 +804,19 @@ class Outcome:
 
 def _context(cfg: ConfirmConfig, f: Finding, repo_for_agent: str) -> str:
     wd = cfg.ws.work_dir(cfg.name).absolute()
+    repo = repo_for_agent
+    if repo and _is_snapshot_worktree(cfg, Path(repo)):
+        # Part of the value, not the template, so verdicts cached under the
+        # current prompt files stay valid.
+        repo += (
+            "\n  - This checkout comes from a Specular snapshot of the source. Its Git history"
+            " contains only that snapshot, not the project's history; look for earlier reports"
+            " and fixes in the issue tracker."
+        )
     return render(
         "confirmation/context",
         finding_json=json.dumps(f.data, indent=2, ensure_ascii=False),
-        repo=repo_for_agent,
+        repo=repo,
         spec_dir=str(wd / "spec"),
         repro_dir=str(wd / "repro"),
         fdir=str(f.fdir.absolute()),
@@ -1149,9 +1163,9 @@ def _consolidate_cwd(work_dir: Path, *, fresh: bool) -> Path:
 # ── per-finding git worktree (build isolation) ───────────────────────────────
 
 
-def _retained_worktree_cleanup(root: Path, wt: Path, finding_id: str) -> Callable[[], None]:
-    git_env = _dispatcher_git_env(root)
-
+def _retained_worktree_cleanup(
+    root: Path, wt: Path, finding_id: str, git_env: dict[str, str] | None
+) -> Callable[[], None]:
     def cleanup() -> None:
         result = subprocess.run(
             ["git", "-C", str(root), "worktree", "remove", "--force", str(wt)],
@@ -1283,8 +1297,11 @@ def _validate_snapshot_symlink(root: Path, relative: Path) -> None:
         raise ConfirmationFailed(f"untracked repository symlink escapes the isolated worktree: {source}") from exc
 
 
-def _untracked_snapshot_paths(root: Path, raw_names: bytes) -> list[Path]:
-    """Expand untracked nested checkouts into the working files to snapshot."""
+def _untracked_snapshot_paths(root: Path, raw_names: bytes, *, contained_symlinks: bool = True) -> list[Path]:
+    """Expand untracked nested checkouts into the working files to snapshot.
+
+    ``contained_symlinks`` rejects a symlink that points outside *root*.
+    """
     paths: set[Path] = set()
     pending = [(Path(), raw_names)]
     expanded: set[Path] = set()
@@ -1303,7 +1320,8 @@ def _untracked_snapshot_paths(root: Path, raw_names: bytes) -> list[Path]:
             relative, entry_stat = visible
             paths.add(relative)
             if stat.S_ISLNK(entry_stat.st_mode):
-                _validate_snapshot_symlink(root, relative)
+                if contained_symlinks:
+                    _validate_snapshot_symlink(root, relative)
                 continue
             if stat.S_ISREG(entry_stat.st_mode) or relative in expanded:
                 continue
@@ -1370,9 +1388,155 @@ def _copy_untracked_paths(root: Path, wt: Path, paths: list[Path]) -> None:
         os.chmod(destination, mode, follow_symlinks=False)
 
 
+def _source_pathspec(cfg: ConfirmConfig, root: Path) -> list[str]:
+    """Pathspec for every source path except this dispatcher's own output."""
+    pathspec = ["--", "."]
+    try:
+        output_rel = cfg.ws.work_dir(cfg.name).resolve().relative_to(root)
+    except ValueError:
+        output_rel = None
+    if output_rel is not None and output_rel.parts:
+        rel = output_rel.as_posix()
+        pathspec += [f":(exclude){rel}", f":(exclude){rel}/**"]
+    return pathspec
+
+
+def _in_source_commit(repo: str) -> bool:
+    """Whether the source directory is part of its repository's HEAD commit."""
+    result = subprocess.run(
+        ["git", "-C", repo, "rev-parse", "--verify", "--quiet", "HEAD:./"],
+        env=_dispatcher_git_env(repo),
+        capture_output=True,
+    )
+    return result.returncode == 0
+
+
+# A source outside any Git commit (a plain directory, a directory its enclosing
+# repository does not track, or a repository without commits) gets isolated
+# worktrees from this Specular-owned snapshot repository instead.
+_SNAPSHOT_REPO = ".source.git"
+_SNAPSHOT_MESSAGE = "Specular source snapshot"
+# Keep source bytes exactly: no line-ending conversion, filters, or ident expansion.
+_SNAPSHOT_ATTRIBUTES = "* -filter -ident -text !eol !working-tree-encoding\n"
+_snapshot_lock = threading.Lock()
+
+
+def _snapshot_repo(cfg: ConfirmConfig) -> Path:
+    return cfg.ws.work_dir(cfg.name).absolute() / "confirmation" / _SNAPSHOT_REPO
+
+
+def _is_snapshot_worktree(cfg: ConfirmConfig, wt: Path) -> bool:
+    """Whether *wt* is a worktree of the snapshot repository."""
+    marker = wt / ".git"
+    try:
+        if marker.is_symlink() or not marker.is_file():
+            return False
+        text = marker.read_text()
+    except (OSError, UnicodeError):
+        return False
+    if not text.startswith("gitdir:"):
+        return False
+    return Path(text[len("gitdir:") :].strip()).resolve().is_relative_to(_snapshot_repo(cfg).resolve())
+
+
+def _snapshot_source(cfg: ConfirmConfig, repo: str) -> str:
+    """Commit the source's visible files to the snapshot repository and return the commit.
+
+    As for a Git checkout, ignored files and this dispatcher's output stay out;
+    files of nested repositories are included without their Git metadata.
+    The same content always gives the same commit.
+    """
+    root = Path(repo).resolve()
+    store = _snapshot_repo(cfg)
+    env = clean_git_environment(
+        {
+            "GIT_DIR": str(store),
+            "GIT_WORK_TREE": str(root),
+            "GIT_AUTHOR_DATE": "@0 +0000",
+            "GIT_COMMITTER_DATE": "@0 +0000",
+        }
+    )
+
+    def git(*args: str, index: str = "index", stdin: bytes | None = None) -> bytes:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=root,
+            env={**env, "GIT_INDEX_FILE": str(store / index)},
+            input=stdin,
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            detail = result.stderr.decode(errors="replace").strip()[:200]
+            raise ConfirmationFailed(f"could not snapshot the source {root}: {detail}")
+        return result.stdout
+
+    with _snapshot_lock:
+        if store.is_symlink():
+            raise ConfirmationFailed(f"unsafe source snapshot repository: {store}")
+        if not (store / "HEAD").is_file():
+            store.parent.mkdir(parents=True, exist_ok=True)
+            init = subprocess.run(
+                ["git", "init", "--quiet", "--bare", "--template=", str(store)],
+                env=clean_git_environment(),
+                capture_output=True,
+            )
+            if init.returncode != 0:
+                detail = init.stderr.decode(errors="replace").strip()[:200]
+                raise ConfirmationFailed(f"could not create the source snapshot repository {store}: {detail}")
+        (store / "info").mkdir(exist_ok=True)
+        (store / "info" / "attributes").write_text(_SNAPSHOT_ATTRIBUTES)
+        # Only this run's dispatcher writes the snapshot index, always under
+        # _snapshot_lock, so a leftover lock file is from an interrupted snapshot.
+        (store / "index.lock").unlink(missing_ok=True)
+        # List against an empty index (the file is never written) so every
+        # visible file counts; the kept index only spares rehashing unchanged files.
+        pathspec = _source_pathspec(cfg, root)
+        listed = git("ls-files", "--others", "--exclude-standard", "-z", *pathspec, index="empty-index")
+        visible = _untracked_snapshot_paths(root, listed, contained_symlinks=False)
+        wanted = {os.fsencode(path.as_posix()) for path in visible if not stat.S_ISDIR((root / path).lstat().st_mode)}
+        stale = [name for name in git("ls-files", "--cached", "-z").split(b"\0") if name and name not in wanted]
+        if stale:
+            git("update-index", "--force-remove", "-z", "--stdin", stdin=b"\0".join(stale) + b"\0")
+        if wanted:
+            git("update-index", "--add", "-z", "--stdin", stdin=b"\0".join(sorted(wanted)) + b"\0")
+        tree = git("write-tree").decode().strip()
+        commit = git("commit-tree", tree, "-m", _SNAPSHOT_MESSAGE).decode().strip()
+    return commit
+
+
+def _add_worktree(
+    cfg: ConfirmConfig, f: Finding, root: Path, git_env: dict[str, str] | None, revision: str = "HEAD"
+) -> Path:
+    base_wt = f.fdir.absolute() / "worktree"
+    try:
+        base_wt.parent.resolve().relative_to(cfg.ws.work_dir(cfg.name).resolve())
+    except ValueError as exc:
+        raise ConfirmationFailed(f"{f.id}: worktree destination escapes the confirmation output") from exc
+    wt = _prepare_worktree_destination(root, git_env, base_wt, f)
+
+    try:
+        subprocess.run(
+            ["git", "-C", str(root), "worktree", "add", "--detach", "--force", str(wt), revision],
+            env=git_env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as e:
+        raise ConfirmationFailed(f"{f.id}: worktree isolation failed: {e.stderr.strip()[:200]}") from e
+    return wt
+
+
 def _setup_worktree(cfg: ConfirmConfig, f: Finding, repo: str) -> tuple[str, Callable[[], None]]:
     """Per-finding detached git worktree with the launch dir's local changes copied
     in. Raises on any failure; the finding then remains uncached and retryable."""
+    if not _in_source_commit(repo):
+        store_env = clean_git_environment()
+        commit = _snapshot_source(cfg, repo)
+        wt = _add_worktree(cfg, f, _snapshot_repo(cfg), store_env, commit)
+        _log(f"  [{f.id}] source is not part of a Git commit; isolated worktree made from a snapshot of it")
+        return str(wt), _retained_worktree_cleanup(_snapshot_repo(cfg), wt, f.id, store_env)
+
     git_env = _dispatcher_git_env(repo)
     probe = subprocess.run(
         ["git", "-C", repo, "rev-parse", "--is-inside-work-tree"],
@@ -1388,19 +1552,15 @@ def _setup_worktree(cfg: ConfirmConfig, f: Finding, repo: str) -> tuple[str, Cal
     if root_result.returncode != 0:
         raise ConfirmationFailed(f"{f.id}: could not resolve repository root: {root_result.stderr.strip()}")
     root = Path(root_result.stdout.strip()).resolve()
-    status_cmd = ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"]
-    pathspec = ["--", "."]
-    try:
-        output_rel = cfg.ws.work_dir(cfg.name).resolve().relative_to(root)
-    except ValueError:
-        output_rel = None
-    if output_rel is not None and output_rel.parts:
-        # Ignore only this dispatcher's own output. Every other tracked or
-        # untracked change is copied into the isolated worktree below.
-        rel = output_rel.as_posix()
-        pathspec += [f":(exclude){rel}", f":(exclude){rel}/**"]
-    status_cmd += pathspec
-    dirty = subprocess.run(status_cmd, env=git_env, capture_output=True, text=True)
+    # Ignore only this dispatcher's own output. Every other tracked or
+    # untracked change is copied into the isolated worktree below.
+    pathspec = _source_pathspec(cfg, root)
+    dirty = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all", *pathspec],
+        env=git_env,
+        capture_output=True,
+        text=True,
+    )
     if dirty.returncode != 0:
         raise ConfirmationFailed(f"{f.id}: could not inspect repository state: {dirty.stderr.strip()}")
     patch = subprocess.run(
@@ -1414,23 +1574,7 @@ def _setup_worktree(cfg: ConfirmConfig, f: Finding, repo: str) -> tuple[str, Cal
     if patch.returncode != 0 or untracked.returncode != 0:
         raise ConfirmationFailed(f"{f.id}: could not snapshot local repository changes")
     untracked_paths = _untracked_snapshot_paths(root, untracked.stdout)
-    base_wt = f.fdir.absolute() / "worktree"
-    try:
-        base_wt.parent.resolve().relative_to(cfg.ws.work_dir(cfg.name).resolve())
-    except ValueError as exc:
-        raise ConfirmationFailed(f"{f.id}: worktree destination escapes the confirmation output") from exc
-    wt = _prepare_worktree_destination(root, git_env, base_wt, f)
-
-    try:
-        subprocess.run(
-            ["git", "-C", str(root), "worktree", "add", "--detach", "--force", str(wt)],
-            env=git_env,
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except subprocess.CalledProcessError as e:
-        raise ConfirmationFailed(f"{f.id}: worktree isolation failed: {e.stderr.strip()[:200]}") from e
+    wt = _add_worktree(cfg, f, root, git_env)
 
     try:
         if patch.stdout:
@@ -1457,7 +1601,7 @@ def _setup_worktree(cfg: ConfirmConfig, f: Finding, repo: str) -> tuple[str, Cal
     if dirty.stdout.strip():
         _log(f"  [{f.id}] copied tracked/untracked local changes into isolated worktree")
 
-    return str(wt), _retained_worktree_cleanup(root, wt, f.id)
+    return str(wt), _retained_worktree_cleanup(root, wt, f.id, _dispatcher_git_env(root))
 
 
 def _worktree_candidates(base: Path) -> list[Path]:
@@ -2262,6 +2406,11 @@ def _repo_cache_identities(cfg: ConfirmConfig) -> Iterator[dict[str, str]]:
     if not repo:
         yield {"path": "", "head": "", "isolation": str(cfg.worktree)}
         return
+    if cfg.worktree and not _in_source_commit(repo):
+        # Worktrees come from the source snapshot, whose commit names their content.
+        commit = "dry run" if cfg.dry_run else _snapshot_source(cfg, repo)
+        yield {"path": str(Path(repo).resolve()), "head": commit, "isolation": "True", "source": "snapshot"}
+        return
     git_env = _dispatcher_git_env(repo)
     head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], env=git_env, capture_output=True)
     if head.returncode != 0:
@@ -2280,14 +2429,7 @@ def _repo_cache_identities(cfg: ConfirmConfig) -> Iterator[dict[str, str]]:
     }
     # Bind all local state in every mode. In worktree mode this ensures the
     # cached verdict matches the dirty snapshot copied into each isolation.
-    pathspec = ["--", "."]
-    try:
-        output_rel = cfg.ws.work_dir(cfg.name).resolve().relative_to(root)
-    except ValueError:
-        output_rel = None
-    if output_rel is not None and output_rel.parts:
-        rel = output_rel.as_posix()
-        pathspec += [f":(exclude){rel}", f":(exclude){rel}/**"]
+    pathspec = _source_pathspec(cfg, root)
 
     def git_diff(*options: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(["git", "-C", str(root), *options, "HEAD", *pathspec], env=git_env, capture_output=True)
