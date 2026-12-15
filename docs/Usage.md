@@ -5,7 +5,7 @@
 ### Supported platforms
 
 - **Linux:** supported directly.
-- **macOS:** supported. Specular's long-running-job helpers use GNU `timeout` and `tail --pid`; install GNU coreutils and put its `gnubin` directory on `PATH` (for Homebrew: `brew install coreutils`, then add `$(brew --prefix coreutils)/libexec/gnubin` to `PATH`).
+- **macOS:** supported. Specular's skills have agents wrap long commands in GNU `timeout`; install GNU coreutils and put its `gnubin` directory on `PATH` (for Homebrew: `brew install coreutils`, then add `$(brew --prefix coreutils)/libexec/gnubin` to `PATH`).
 - **Windows:** use [WSL2](https://learn.microsoft.com/windows/wsl/install) and run Specular inside its Linux environment. Native Windows terminals are not supported because the launchers and setup use Bash and other POSIX tools.
 
 When using WSL2, install the prerequisites and agent CLI inside WSL2, then clone and run Specular there. The target repository must also be accessible from that environment.
