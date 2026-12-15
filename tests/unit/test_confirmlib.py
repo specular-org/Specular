@@ -5801,11 +5801,11 @@ class TestRepoIsolation(ConfirmCase):
         """Return a source that no Git commit contains, and the repository around it if any."""
         base = Path(self.tmp) / layout
         repo: Path | None = None
-        if layout == "ignored":
+        if layout in ("ignored", "ignored-parent"):
             repo = _git_repo(base)
-            (repo / ".gitignore").write_text("component/\n")
-            source = repo / "component"
-            source.mkdir()
+            (repo / ".gitignore").write_text("component/\nthird_party/\n")
+            source = repo / ("component" if layout == "ignored" else "third_party/component")
+            source.mkdir(parents=True)
         else:
             source = base
             source.mkdir()
@@ -5862,7 +5862,7 @@ class TestRepoIsolation(ConfirmCase):
         self.assertFalse((repo / ".git").exists())
 
     def test_source_outside_a_commit_gets_isolated_snapshot_worktrees(self) -> None:
-        for layout in ("plain", "uncommitted", "ignored"):
+        for layout in ("plain", "uncommitted", "ignored", "ignored-parent"):
             with self.subTest(layout=layout):
                 source, repo = self._outside_commit_source(layout)
                 cfg, ws = self._repo_cfg(source, worktree=True)
@@ -5943,6 +5943,21 @@ class TestRepoIsolation(ConfirmCase):
         self.assertEqual(C._repo_cache_identity(cfg), first)
         (store / "index").write_bytes((store / "index").read_bytes()[:20])
         self.assertEqual(C._repo_cache_identity(cfg), first)
+        # A config write interrupted in a valid repository.
+        (store / "config.lock").write_text("")
+        self.assertEqual(C._repo_cache_identity(cfg), first)
+
+    def test_unreadable_repository_state_is_reported_instead_of_snapshotted(self) -> None:
+        repo = _git_repo(Path(self.tmp) / "monorepo")
+        source = repo / "component"
+        source.mkdir()
+        (source / "Makefile").write_text("all:\n")
+        (repo / ".git" / "index").write_bytes(b"not an index")
+        cfg, ws = self._repo_cfg(source, worktree=True)
+        f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
+        with self.assertRaisesRegex(C.ConfirmationFailed, "repository state"):
+            C.setup_repo(cfg, f)
+        self.assertFalse(C._snapshot_repo(cfg).exists())
 
     def test_untracked_directory_in_a_repository_keeps_the_repository_worktree(self) -> None:
         repo = _git_repo(Path(self.tmp) / "monorepo")

@@ -1415,8 +1415,9 @@ def _isolates_from_repository(repo: str) -> bool:
 
     if git("rev-parse", "--verify", "--quiet", "HEAD:./") == 0:
         return True
-    # check-ignore exits 1 when the directory is not ignored.
-    return git("rev-parse", "--verify", "--quiet", "HEAD") == 0 and git("check-ignore", "-q", ".") == 1
+    # check-ignore exits 0 only for an ignored directory. On an error the
+    # repository path runs, and reports the problem, as before.
+    return git("rev-parse", "--verify", "--quiet", "HEAD") == 0 and git("check-ignore", "-q", ".") != 0
 
 
 # Any other source (a plain directory, a repository without commits, or a
@@ -1481,16 +1482,21 @@ def _snapshot_source(cfg: ConfirmConfig, repo: str) -> str:
     with _snapshot_lock:
         if store.is_symlink():
             raise ConfirmationFailed(f"unsafe source snapshot repository: {store}")
-        # Initializing again is safe and repairs an initialization that was interrupted.
-        store.parent.mkdir(parents=True, exist_ok=True)
-        init = subprocess.run(
-            ["git", "init", "--quiet", "--bare", "--template=", str(store)],
-            env=clean_git_environment(),
-            capture_output=True,
+        valid = subprocess.run(
+            ["git", "--git-dir", str(store), "rev-parse", "--git-dir"], env=clean_git_environment(), capture_output=True
         )
-        if init.returncode != 0:
-            detail = init.stderr.decode(errors="replace").strip()[:200]
-            raise ConfirmationFailed(f"could not create the source snapshot repository {store}: {detail}")
+        if valid.returncode != 0:
+            # Also repairs an initialization that was interrupted. Initializing
+            # only then avoids rewriting the config that worktree agents share.
+            store.parent.mkdir(parents=True, exist_ok=True)
+            init = subprocess.run(
+                ["git", "init", "--quiet", "--bare", "--template=", str(store)],
+                env=clean_git_environment(),
+                capture_output=True,
+            )
+            if init.returncode != 0:
+                detail = init.stderr.decode(errors="replace").strip()[:200]
+                raise ConfirmationFailed(f"could not create the source snapshot repository {store}: {detail}")
         (store / "info").mkdir(exist_ok=True)
         (store / "info" / "attributes").write_text(_SNAPSHOT_ATTRIBUTES)
         # Only this run's dispatcher writes the snapshot index, always under
