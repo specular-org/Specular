@@ -5801,8 +5801,9 @@ class TestRepoIsolation(ConfirmCase):
         """Return a source that no Git commit contains, and the repository around it if any."""
         base = Path(self.tmp) / layout
         repo: Path | None = None
-        if layout == "enclosing":
+        if layout == "ignored":
             repo = _git_repo(base)
+            (repo / ".gitignore").write_text("component/\n")
             source = repo / "component"
             source.mkdir()
         else:
@@ -5861,7 +5862,7 @@ class TestRepoIsolation(ConfirmCase):
         self.assertFalse((repo / ".git").exists())
 
     def test_source_outside_a_commit_gets_isolated_snapshot_worktrees(self) -> None:
-        for layout in ("plain", "uncommitted", "enclosing"):
+        for layout in ("plain", "uncommitted", "ignored"):
             with self.subTest(layout=layout):
                 source, repo = self._outside_commit_source(layout)
                 cfg, ws = self._repo_cfg(source, worktree=True)
@@ -5906,8 +5907,6 @@ class TestRepoIsolation(ConfirmCase):
         f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
         first = C._repo_cache_identity(cfg)
         C._save_verdict(C.Outcome(f, "NEEDS MORE INFO", True, 0, EVIDENCE), cfg)
-        # A snapshot interrupted while writing its index leaves this lock behind.
-        (C._snapshot_repo(cfg) / "index.lock").write_text("")
         (ws.work_dir("T") / "own-output.log").write_text("dispatcher output\n")
         (source / "build" / "main.o").write_text("rebuilt but ignored\n")
         self.assertEqual(C._repo_cache_identity(cfg), first)
@@ -5930,6 +5929,36 @@ class TestRepoIsolation(ConfirmCase):
             head = C._repo_cache_identity(cfg)["head"]
             self.assertNotIn(head, seen)
             seen.add(head)
+
+    def test_snapshot_repository_recovers_from_interrupted_writes(self) -> None:
+        source, _repo = self._outside_commit_source("plain")
+        cfg, _ws = self._repo_cfg(source, worktree=True)
+        store = C._snapshot_repo(cfg)
+        # Initialization interrupted after writing HEAD.
+        store.mkdir(parents=True)
+        (store / "HEAD").write_text("ref: refs/heads/master\n")
+        first = C._repo_cache_identity(cfg)
+        # An index write interrupted before its rename, and an unreadable index.
+        (store / "index.lock").write_text("")
+        self.assertEqual(C._repo_cache_identity(cfg), first)
+        (store / "index").write_bytes((store / "index").read_bytes()[:20])
+        self.assertEqual(C._repo_cache_identity(cfg), first)
+
+    def test_untracked_directory_in_a_repository_keeps_the_repository_worktree(self) -> None:
+        repo = _git_repo(Path(self.tmp) / "monorepo")
+        source = repo / "component"
+        source.mkdir()
+        (source / "Makefile").write_text("include ../tracked.txt\n")
+        cfg, _ws = self._repo_cfg(source, worktree=True)
+        f = C.Finding({"id": "MC-1", "source": "model-checking"}, _ws.work_dir("T") / "confirmation" / "MC-1")
+        path, cleanup = C.setup_repo(cfg, f)
+        try:
+            tree = Path(path)
+            self.assertFalse(C._is_snapshot_worktree(cfg, tree))
+            self.assertEqual((tree / "tracked.txt").read_text(), "base\n")
+            self.assertEqual((tree / "component" / "Makefile").read_text(), "include ../tracked.txt\n")
+        finally:
+            cleanup()
 
     def test_snapshot_worktree_resumes_and_is_removed_through_the_snapshot_repository(self) -> None:
         source, _repo = self._outside_commit_source("plain")

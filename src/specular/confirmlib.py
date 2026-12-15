@@ -1401,19 +1401,27 @@ def _source_pathspec(cfg: ConfirmConfig, root: Path) -> list[str]:
     return pathspec
 
 
-def _in_source_commit(repo: str) -> bool:
-    """Whether the source directory is part of its repository's HEAD commit."""
-    result = subprocess.run(
-        ["git", "-C", repo, "rev-parse", "--verify", "--quiet", "HEAD:./"],
-        env=_dispatcher_git_env(repo),
-        capture_output=True,
-    )
-    return result.returncode == 0
+def _isolates_from_repository(repo: str) -> bool:
+    """Whether the source's own repository can provide the isolated worktrees.
+
+    It can when its HEAD commit contains the source directory, or when the
+    directory is untracked but not ignored, so its files are copied in as
+    local changes.
+    """
+    git_env = _dispatcher_git_env(repo)
+
+    def git(*args: str) -> int:
+        return subprocess.run(["git", "-C", repo, *args], env=git_env, capture_output=True).returncode
+
+    if git("rev-parse", "--verify", "--quiet", "HEAD:./") == 0:
+        return True
+    # check-ignore exits 1 when the directory is not ignored.
+    return git("rev-parse", "--verify", "--quiet", "HEAD") == 0 and git("check-ignore", "-q", ".") == 1
 
 
-# A source outside any Git commit (a plain directory, a directory its enclosing
-# repository does not track, or a repository without commits) gets isolated
-# worktrees from this Specular-owned snapshot repository instead.
+# Any other source (a plain directory, a repository without commits, or a
+# directory its repository ignores) gets isolated worktrees from this
+# Specular-owned snapshot repository instead.
 _SNAPSHOT_REPO = ".source.git"
 _SNAPSHOT_MESSAGE = "Specular source snapshot"
 # Keep source bytes exactly: no line-ending conversion, filters, or ident expansion.
@@ -1473,16 +1481,16 @@ def _snapshot_source(cfg: ConfirmConfig, repo: str) -> str:
     with _snapshot_lock:
         if store.is_symlink():
             raise ConfirmationFailed(f"unsafe source snapshot repository: {store}")
-        if not (store / "HEAD").is_file():
-            store.parent.mkdir(parents=True, exist_ok=True)
-            init = subprocess.run(
-                ["git", "init", "--quiet", "--bare", "--template=", str(store)],
-                env=clean_git_environment(),
-                capture_output=True,
-            )
-            if init.returncode != 0:
-                detail = init.stderr.decode(errors="replace").strip()[:200]
-                raise ConfirmationFailed(f"could not create the source snapshot repository {store}: {detail}")
+        # Initializing again is safe and repairs an initialization that was interrupted.
+        store.parent.mkdir(parents=True, exist_ok=True)
+        init = subprocess.run(
+            ["git", "init", "--quiet", "--bare", "--template=", str(store)],
+            env=clean_git_environment(),
+            capture_output=True,
+        )
+        if init.returncode != 0:
+            detail = init.stderr.decode(errors="replace").strip()[:200]
+            raise ConfirmationFailed(f"could not create the source snapshot repository {store}: {detail}")
         (store / "info").mkdir(exist_ok=True)
         (store / "info" / "attributes").write_text(_SNAPSHOT_ATTRIBUTES)
         # Only this run's dispatcher writes the snapshot index, always under
@@ -1494,7 +1502,13 @@ def _snapshot_source(cfg: ConfirmConfig, repo: str) -> str:
         listed = git("ls-files", "--others", "--exclude-standard", "-z", *pathspec, index="empty-index")
         visible = _untracked_snapshot_paths(root, listed, contained_symlinks=False)
         wanted = {os.fsencode(path.as_posix()) for path in visible if not stat.S_ISDIR((root / path).lstat().st_mode)}
-        stale = [name for name in git("ls-files", "--cached", "-z").split(b"\0") if name and name not in wanted]
+        try:
+            cached = git("ls-files", "--cached", "-z")
+        except ConfirmationFailed:
+            # The index only saves rehashing; rebuild it when it cannot be read.
+            (store / "index").unlink(missing_ok=True)
+            cached = b""
+        stale = [name for name in cached.split(b"\0") if name and name not in wanted]
         if stale:
             git("update-index", "--force-remove", "-z", "--stdin", stdin=b"\0".join(stale) + b"\0")
         if wanted:
@@ -1530,7 +1544,7 @@ def _add_worktree(
 def _setup_worktree(cfg: ConfirmConfig, f: Finding, repo: str) -> tuple[str, Callable[[], None]]:
     """Per-finding detached git worktree with the launch dir's local changes copied
     in. Raises on any failure; the finding then remains uncached and retryable."""
-    if not _in_source_commit(repo):
+    if not _isolates_from_repository(repo):
         store_env = clean_git_environment()
         commit = _snapshot_source(cfg, repo)
         wt = _add_worktree(cfg, f, _snapshot_repo(cfg), store_env, commit)
@@ -2406,7 +2420,7 @@ def _repo_cache_identities(cfg: ConfirmConfig) -> Iterator[dict[str, str]]:
     if not repo:
         yield {"path": "", "head": "", "isolation": str(cfg.worktree)}
         return
-    if cfg.worktree and not _in_source_commit(repo):
+    if cfg.worktree and not _isolates_from_repository(repo):
         # Worktrees come from the source snapshot, whose commit names their content.
         commit = "dry run" if cfg.dry_run else _snapshot_source(cfg, repo)
         yield {"path": str(Path(repo).resolve()), "head": commit, "isolation": "True", "source": "snapshot"}
