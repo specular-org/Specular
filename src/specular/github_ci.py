@@ -21,13 +21,13 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from specular import ci_init, ci_verdict, rename_check
+from specular import ci_init, ci_verdict, rename_check, resumelib
 from specular.adapters.utils.run_lock import CI_EVENT_LOCK_FD_ENV
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.ci_identity import check_key
 from specular.ci_inheritance import candidate_for, inherit, matches_source, result_key
 from specular.ci_store import CIError, CIStore, git, read_json, write_json
-from specular.ci_workflow import INTERRUPTED_EXIT_CODES, CIPipeline
+from specular.ci_workflow import INTERRUPTED_EXIT_CODES, CIPipeline, failure_result, resume_command
 from specular.pipelinelib import Pipeline, _valid_run_id
 from specular.resource_summary import format_brief_usage
 
@@ -130,15 +130,20 @@ class GitHubCI:
             os.environ.pop(CI_EVENT_LOCK_FD_ENV, None)
             os.close(fd)
 
-    def prepare(self, event: Event) -> None:
-        git(self.artifact, "check-ref-format", f"refs/heads/{event.branch}")
-        state_path = self.directory / "branch.json"
+    def _bind_branch(self, event: Event, *, create: bool) -> None:
+        state_path = self.store.path(".github-ci/branch.json")
         identity = {"repository": event.repository, "branch": event.branch}
         if state_path.exists():
             if read_json(state_path) != identity:
                 raise CIError("this CI directory tracks another repository/branch; configure a separate directory")
-        else:
+        elif create:
             write_json(state_path, identity)
+        else:
+            raise CIError("this CI directory has no GitHub check history to resume")
+
+    def prepare(self, event: Event) -> None:
+        git(self.artifact, "check-ref-format", f"refs/heads/{event.branch}")
+        self._bind_branch(event, create=True)
         if not self.source.exists():
             git(
                 self.directory,
@@ -208,7 +213,14 @@ class GitHubCI:
         )
         return self.directory / "attempts" / f"{result_key(identity, '', '')}.json"
 
-    def _invoke(self, *, candidate: bool) -> tuple[int, dict[str, Any]]:
+    def _invoke(self, *, candidate: bool, resume_run_id: str | None = None) -> tuple[int, dict[str, Any]]:
+        arguments = ["--incremental", f"--ci-dir={self.store.root}"]
+        if candidate:
+            arguments.append("--ci-candidate")
+        if resume_run_id is not None:
+            arguments.append(f"--run-id={resume_run_id}")
+        else:
+            arguments.extend([f"--artifact={self.source}", *self.options])
         request = secrets.token_hex(16)
         previous = os.environ.get("SPECULAR_CI_RECEIPT")
         prior_borrow = os.environ.get("SPECULAR_CI_BORROW_LEASE")
@@ -216,16 +228,7 @@ class GitHubCI:
         os.environ["SPECULAR_CI_BORROW_LEASE"] = "1"
         code = 0
         try:
-            Pipeline()._run_launcher(
-                "launch_pipeline.sh",
-                [
-                    "--incremental",
-                    f"--ci-dir={self.store.root}",
-                    f"--artifact={self.source}",
-                    *(["--ci-candidate"] if candidate else []),
-                    *self.options,
-                ],
-            )
+            Pipeline()._run_launcher("launch_pipeline.sh", arguments)
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1
         finally:
@@ -302,25 +305,113 @@ class GitHubCI:
                 self.rows.append({**previous, "status": f"already attempted ({previous['status']})"})
                 return ci_verdict.exit_code(previous["verdict"])
             # Legacy completion receipts have no bug verdict; run a fresh check.
+        return self._run_check(commit, candidate=candidate, configuration=configuration, attempt_path=attempt_path)
+
+    def resume(self, event: Event, run_id: str) -> int:
+        if not _valid_run_id(run_id):
+            raise CIError("--resume-run-id must be a valid Specular run ID")
+        with self.serialized():
+            self._bind_branch(event, create=False)
+            run = self.store.path(f"runs/{run_id}")
+            try:
+                inputs = read_json(run / "ci-input.json")
+            except FileNotFoundError as exc:
+                raise CIError(f"CI run '{run_id}' has no saved inputs in this CI directory") from exc
+            if inputs.get("artifact") != str(self.source):
+                raise CIError(f"CI run '{run_id}' is not a GitHub check in this CI directory")
+            candidate = self._resume_candidate(run)
+            if inputs.get("previous") != self.store.current_token():
+                raise CIError("current model advanced since this run started; start a new incremental run")
+            # The saved run already has its own source snapshot. Do not fetch or
+            # check out the dispatch revision, or apply new model options.
+            return self._run_check(sha(inputs.get("source_commit")), candidate=candidate, resume_run_id=run_id)
+
+    def _resume_candidate(self, run: Path) -> bool:
+        try:
+            result = read_json(run / "ci-result.json")
+        except FileNotFoundError:
+            # A hard stop can leave a durable checkpoint without a result file.
+            saved = resumelib.load_configuration(run)
+            candidate = saved.get("candidate")
+            if (
+                saved.get("ci_directory") == str(self.store.root)
+                and saved.get("incremental") is True
+                and isinstance(candidate, bool)
+                and resumelib.active_entries(run)
+            ):
+                return candidate
+            raise CIError(f"CI run '{run.name}' has no saved resume checkpoint") from None
+        if result.get("run_id") != run.name:
+            raise CIError(f"saved result does not match the requested run ID '{run.name}'")
+        if result.get("complete") is True:
+            raise CIError(f"CI run '{run.name}' is already complete")
+        candidate = result.get("candidate")
+        command = result.get("resume")
+        if result.get("complete") is not False or not isinstance(command, str) or not command.strip():
+            raise CIError(f"CI run '{run.name}' has no saved resume command")
+        if not isinstance(candidate, bool):
+            raise CIError(f"CI run '{run.name}' has no saved publication mode")
+        return candidate
+
+    def _interrupted_result(self, run_id: str, candidate: bool, code: int) -> dict[str, Any]:
+        run = self.store.path(f"runs/{run_id}")
+        path = run / "ci-result.json"
+        # The event runner can stop the pipeline before it writes its result.
+        # Keep an already published result, or report the saved checkpoint.
+        with contextlib.suppress(FileNotFoundError):
+            saved = read_json(path)
+            if saved.get("complete") is True:
+                return saved
+        command = None
+        with contextlib.suppress(resumelib.ResumeError):
+            if resumelib.active_entries(run):
+                command = resume_command(self.store.root, run_id)
+        result = failure_result(run_id, code, candidate=candidate, resume=command)
+        write_json(path, result)
+        return result
+
+    def _run_check(
+        self,
+        commit: str,
+        *,
+        candidate: bool,
+        configuration: str | None = None,
+        attempt_path: Path | None = None,
+        resume_run_id: str | None = None,
+    ) -> int:
         result = {"commit": commit, "status": "incomplete", "complete": False}
-        write_json(attempt_path, result)
-        code, receipt = self._invoke(candidate=candidate)
-        result.update({"run_id": receipt.get("run_id"), "exit_code": code})
+        if attempt_path is not None:
+            write_json(attempt_path, result)
+        code, receipt = self._invoke(candidate=candidate, resume_run_id=resume_run_id)
+        run_id = receipt.get("run_id", resume_run_id)
+        if resume_run_id is not None and run_id != resume_run_id:
+            raise CIError("resume receipt does not match the requested run ID")
+        if (
+            code in INTERRUPTED_EXIT_CODES
+            and isinstance(run_id, str)
+            and _valid_run_id(run_id)
+            and receipt.get("exit_code") != code
+        ):
+            receipt = self._interrupted_result(run_id, candidate, code)
+        result.update({"run_id": run_id, "exit_code": code})
         usage = None
         if code in {0, ci_verdict.BUG_EXIT_CODE} and receipt.get("complete") is True:
             if receipt.get("candidate") is not candidate:
                 raise CIError("incremental command did not return a completed result receipt")
             snapshot = self.store.snapshot(receipt["snapshot"])
-            if snapshot["source_commit"] != commit or snapshot["check_key"] != configuration:
+            if snapshot["source_commit"] != commit or (
+                configuration is not None and snapshot["check_key"] != configuration
+            ):
                 raise CIError("completed result does not match this task's source/configuration")
             if (
                 snapshot.get("verdict") != receipt.get("verdict")
                 or ci_verdict.exit_code(snapshot.get("verdict")) != code
             ):
                 raise CIError("completed result does not match the CI verdict/exit status")
+            status = "candidate checked" if candidate else "checked"
             result.update(
                 {
-                    "status": "candidate checked" if candidate else "checked",
+                    "status": "resumed" if resume_run_id is not None else status,
                     "complete": True,
                     "verdict": snapshot["verdict"],
                 }
@@ -333,7 +424,8 @@ class GitHubCI:
             if receipt.get("complete") is False and receipt.get("exit_code") == code:
                 result.update({key: receipt[key] for key in ("failure", "reason", "resume") if key in receipt})
                 usage = receipt.get("usage")
-        write_json(attempt_path, result)
+        if attempt_path is not None:
+            write_json(attempt_path, result)
         # Only a row that launched the Agent in this workflow run shows usage.
         self.rows.append({**result, "usage": usage})
         if code in INTERRUPTED_EXIT_CODES:
@@ -450,7 +542,14 @@ class GitHubCI:
                 if ci_init._regular_file(run, filename):
                     shutil.copy2(run / filename, destination / filename)
         if resumes:
-            lines += ["", "Resume an unfinished check on the runner with:", "", *resumes]
+            lines += [
+                "",
+                "In Actions, use **Run workflow** and enter the Specular run ID in **Resume run ID**.",
+                "",
+                "Resume an unfinished check on the runner with:",
+                "",
+                *resumes,
+            ]
         if error:
             lines += ["", f"Error: {html.escape(error)}"]
         lines += [
@@ -482,6 +581,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="Explicitly rerun a manual task")
     parser.add_argument("--branch", help="Target branch for scheduled or manual checks")
     parser.add_argument("--revision", help="Specific revision on the branch for a manual dispatch")
+    parser.add_argument("--resume-run-id", help="Resume a saved GitHub check by its Specular run ID (manual dispatch)")
     args, options = parser.parse_known_args(argv)
     runner = GitHubCI(args.ci_dir, args.artifact, args.reports_dir, options)
     error: str | None = None
@@ -502,15 +602,22 @@ def main(argv: list[str] | None = None) -> int:
             raise CIError("--force is only available for an explicit manual dispatch")
         if args.revision and (args.event_name != "workflow_dispatch" or args.revision.startswith("-")):
             raise CIError("--revision requires a manual dispatch and a valid Git revision")
+        if args.resume_run_id is not None:
+            if args.event_name != "workflow_dispatch":
+                raise CIError("--resume-run-id is only available for a manual dispatch")
+            if args.force or args.revision is not None or options:
+                raise CIError("--resume-run-id cannot be combined with --force, --revision, or incremental run options")
         if event is None:
             print("Event skipped: no authorized source update to execute")
             runner.rows.append(
                 {"commit": "-", "status": "skipped (external fork or irrelevant event)", "complete": False}
             )
             code = 0
+        elif args.resume_run_id is not None:
+            code = runner.resume(event, args.resume_run_id)
         else:
             code = runner.process(event, force=args.force, revision=args.revision)
-    except (OSError, ValueError, CIError, ci_init.CIInitError) as exc:
+    except (OSError, ValueError, CIError, ci_init.CIInitError, resumelib.ResumeError) as exc:
         error = str(exc)
         print(f"ERROR: {error}", file=sys.stderr)
     finally:

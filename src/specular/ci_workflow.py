@@ -35,6 +35,10 @@ PROVIDER_FAILURES = {
 INTERRUPTED_EXIT_CODES = frozenset(128 + signum for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM))
 
 
+def resume_command(ci_dir: Path, run_id: str) -> str:
+    return f"specular run --ci-dir={shlex.quote(str(ci_dir))} --run-id={run_id}"
+
+
 def failure_result(
     run_id: str,
     exit_code: int,
@@ -514,7 +518,8 @@ class CIPipeline(Pipeline):
         return self.store.current_token() is not None
 
     def _resume_command(self) -> tuple[str, str] | None:
-        resume = f"specular run --ci-dir={shlex.quote(str(self.ci_dir))} --run-id={self.run_id}"
+        assert self.ci_dir is not None
+        resume = resume_command(self.ci_dir, self.run_id)
         if self.run_dir is not None and resumelib.active_entries(self.run_dir):
             return "the conversation", resume
         if self._can_resume_ci_post_confirmation():

@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import signal
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ import test_cli_pipeline as base_fixtures
 import test_incremental_ci as incremental_fixtures
 
 from specular.ci_store import CIStore
+from specular.phaselib import _MANUAL_SESSION_RESUME_PROMPT
 
 
 class GitHubEvents(unittest.TestCase):
@@ -32,7 +35,13 @@ class GitHubEvents(unittest.TestCase):
         return Path(str(self.fixture.adapter) + ".phases").read_text().splitlines().count("incremental")
 
     def event(
-        self, name: str, payload: dict[str, Any], *options: str, model: str = "fixture-model"
+        self,
+        name: str,
+        payload: dict[str, Any],
+        *options: str,
+        model: str | None = "fixture-model",
+        extra_env: dict[str, str] | None = None,
+        signal_on: Path | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], Path]:
         request = self.fixture.work / f"event-{secrets.token_hex(4)}.json"
         request.write_text(json.dumps({"repository": {"full_name": "example/project"}, **payload}))
@@ -57,27 +66,49 @@ class GitHubEvents(unittest.TestCase):
                 "GITHUB_REF": "refs/heads/trunk",
                 "GITHUB_SHA": self.fixture.git("rev-parse", "HEAD"),
                 "HOME": str(self.fixture.work),
+                **(extra_env or {}),
             }
         )
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(self.root / "src/specular/cli.py"),
-                "ci",
-                f"--ci-dir={self.ci}",
-                f"--artifact={self.source}",
-                f"--reports-dir={reports}",
-                "--agent=fake",
-                f"--model={model}",
-                "--effort=high",
-                *options,
-            ],
-            env=environment,
-            cwd=self.fixture.work,
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
+        tuning = ["--agent=fake", f"--model={model}", "--effort=high"] if model is not None else []
+        command = [
+            sys.executable,
+            str(self.root / "src/specular/cli.py"),
+            "ci",
+            f"--ci-dir={self.ci}",
+            f"--artifact={self.source}",
+            f"--reports-dir={reports}",
+            *tuning,
+            *options,
+        ]
+        if signal_on is None:
+            result = subprocess.run(
+                command, env=environment, cwd=self.fixture.work, capture_output=True, text=True, timeout=90
+            )
+        else:
+            with subprocess.Popen(
+                command,
+                env=environment,
+                cwd=self.fixture.work,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ) as process:
+                try:
+                    deadline = time.monotonic() + 30
+                    while not signal_on.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(signal_on.exists(), "the fixture Agent did not save a checkpoint")
+                    process.send_signal(signal.SIGTERM)
+                    stdout, stderr = process.communicate(timeout=30)
+                    result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.communicate(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.communicate()
         return result, reports
 
     def push(self, target: str | None = None, **kwargs: Any) -> tuple[subprocess.CompletedProcess[str], Path]:
@@ -309,6 +340,165 @@ class GitHubEvents(unittest.TestCase):
 
     def test_pr_manual_resume_reconciles_failed_attempt(self) -> None:
         self.check_manual_resume(candidate=True)
+
+    def fail_github_check(self, *, candidate: bool = False) -> Path:
+        if candidate:
+            self.prepare_pr()
+        else:
+            self.fixture.change_source("first update\n")
+        fail = Path(f"{self.fixture.adapter}.fail")
+        fail.touch()
+        try:
+            result, reports = self.open_pr() if candidate else self.push()
+        finally:
+            fail.unlink()
+        self.assertNotEqual(result.returncode, 0)
+        run = self.fixture.latest()
+        self.assertIn("**Resume run ID**", (reports / "summary.md").read_text())
+        self.assertTrue(json.loads((run / "ci-result.json").read_text())["resume"])
+        return run
+
+    def dispatch_resume(self, run_id: str, *options: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+        return self.event(
+            "workflow_dispatch",
+            {},
+            f"--resume-run-id={run_id}",
+            *options,
+            model=None,
+            extra_env={"SPECULAR_MODEL": "new-model", "SPECULAR_EFFORT": "low"},
+        )
+
+    def assert_resume_result(self, run: Path, reports: Path, commit: str, *, candidate: bool) -> None:
+        result = json.loads((reports / run.name / "ci-result.json").read_text())
+        self.assertEqual((result["run_id"], result["complete"], result["candidate"]), (run.name, True, candidate))
+        publication = CIStore(self.ci).snapshot(result["snapshot"])
+        self.assertEqual(publication["source_commit"], commit)
+        self.assertIn(f"| {commit} | resumed | PASS | {run.name} |", (reports / "summary.md").read_text())
+        self.assertTrue((reports / run.name / "ci-report.md").is_file())
+        args = Path(f"{self.fixture.adapter}.incremental.args").read_text().splitlines()
+        self.assertIn("--model=fixture-model", args)
+        self.assertIn("--effort=high", args)
+        prompt = next(arg.split("=", 1)[1] for arg in args if arg.startswith("--prompt-file="))
+        self.assertIn(_MANUAL_SESSION_RESUME_PROMPT, Path(prompt).read_text())
+        self.assertEqual(Path(f"{self.fixture.adapter}.resumed").read_text(), "fixture-native-session\n")
+
+    def test_dispatch_resumes_saved_branch_revision_and_configuration(self) -> None:
+        run = self.fail_github_check()
+        commit = self.fixture.git("rev-parse", "HEAD")
+        runs = sorted((self.ci / "runs").iterdir())
+        self.fixture.change_source("newer commit at dispatch time\n")
+        result, reports = self.dispatch_resume(run.name)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_resume_result(run, reports, commit, candidate=False)
+        self.assertEqual(CIStore(self.ci).current()["source_commit"], commit)
+        self.assertEqual(sorted((self.ci / "runs").iterdir()), runs)
+        self.assertEqual(self.calls(), 2)
+
+    def test_dispatch_resumes_pr_checkpoint_without_a_result_or_baseline_change(self) -> None:
+        baseline = (self.ci / "current").resolve()
+        run = self.fail_github_check(candidate=True)
+        commit = json.loads((run / "ci-input.json").read_text())["source_commit"]
+        (run / "ci-result.json").unlink()  # The runner can stop before the result is written.
+        result, reports = self.dispatch_resume(run.name)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_resume_result(run, reports, commit, candidate=True)
+        self.assertEqual((self.ci / "current").resolve(), baseline)
+        reused, replay_reports = self.open_pr()
+        self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
+        self.assertIn("reused candidate result", (replay_reports / "summary.md").read_text())
+        self.assertEqual(self.calls(), 2)
+
+    def test_dispatch_resumes_a_signaled_github_check(self) -> None:
+        baseline = (self.ci / "current").resolve()
+        self.fixture.change_source("update that will be interrupted\n")
+        commit = self.fixture.git("rev-parse", "HEAD")
+        ready = Path(f"{self.fixture.adapter}.ready")
+        self.fixture.adapter.write_text(
+            self.fixture.adapter.read_text().replace(
+                '    if [ -f "$0.fail" ]; then\n',
+                '    if [ -f "$0.fail" ]; then\n      touch "$0.ready"\n      sleep 60\n',
+                1,
+            )
+        )
+        fail = Path(f"{self.fixture.adapter}.fail")
+        fail.touch()
+        stopped, reports = self.push(signal_on=ready)
+        self.assertNotEqual(stopped.returncode, 0)
+        fail.unlink()
+        run = self.fixture.latest()
+        result = json.loads((reports / run.name / "ci-result.json").read_text())
+        self.assertEqual(result["failure"], "interrupted")
+        self.assertIn(f"--run-id={run.name}", result["resume"])
+        self.assertEqual((self.ci / "current").resolve(), baseline)
+        resumed, reports = self.dispatch_resume(run.name)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assert_resume_result(run, reports, commit, candidate=False)
+        self.assertEqual(self.calls(), 2)
+
+    def test_dispatch_resume_can_stop_again_without_advancing_baseline(self) -> None:
+        run = self.fail_github_check()
+        baseline = (self.ci / "current").resolve()
+        runs = sorted((self.ci / "runs").iterdir())
+        Path(f"{self.fixture.adapter}.fail").touch()
+        result, reports = self.dispatch_resume(run.name)
+        self.assertNotEqual(result.returncode, 0)
+        saved = json.loads((reports / run.name / "ci-result.json").read_text())
+        self.assertEqual(saved["run_id"], run.name)
+        self.assertFalse(saved["complete"])
+        self.assertIn(f"--run-id={run.name}", saved["resume"])
+        self.assertEqual((self.ci / "current").resolve(), baseline)
+        self.assertEqual(sorted((self.ci / "runs").iterdir()), runs)
+        self.assertEqual(self.calls(), 2)
+
+    def test_dispatch_rejects_incompatible_resume_requests(self) -> None:
+        run = self.fail_github_check()
+        baseline = (self.ci / "current").resolve()
+        runs = sorted((self.ci / "runs").iterdir())
+        for run_id, options, error in (
+            ("../outside", (), "valid Specular run ID"),
+            ("does-not-exist", (), "no saved inputs"),
+            (run.name, ("--branch=unrelated",), "tracks another repository/branch"),
+            (run.name, ("--force",), "cannot be combined"),
+            (run.name, ("--revision=HEAD",), "cannot be combined"),
+            (run.name, ("--model=other",), "cannot be combined"),
+        ):
+            with self.subTest(run_id=run_id, options=options):
+                result, reports = self.dispatch_resume(run_id, *options)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(error, (reports / "summary.md").read_text())
+        scheduled, _ = self.event("schedule", {}, f"--resume-run-id={run.name}", model=None)
+        self.assertEqual(scheduled.returncode, 1)
+        self.assertIn("only available for a manual dispatch", scheduled.stderr)
+        wrong_repository, _ = self.event(
+            "workflow_dispatch",
+            {"repository": {"full_name": "another/project"}},
+            f"--resume-run-id={run.name}",
+            model=None,
+            extra_env={"GITHUB_REPOSITORY": "another/project"},
+        )
+        self.assertEqual(wrong_repository.returncode, 1)
+        self.assertIn("tracks another repository/branch", wrong_repository.stderr)
+        no_command = run / "ci-result.json"
+        no_command.write_text(json.dumps({**json.loads(no_command.read_text()), "resume": None}))
+        unresumable, _ = self.dispatch_resume(run.name)
+        self.assertEqual(unresumable.returncode, 1)
+        self.assertIn("has no saved resume command", unresumable.stderr)
+        self.assertEqual(self.calls(), 1)
+        self.assertEqual((self.ci / "current").resolve(), baseline)
+        self.assertEqual(sorted((self.ci / "runs").iterdir()), runs)
+
+    def test_dispatch_resume_rejects_completed_runs_and_stale_baselines(self) -> None:
+        failed_run = self.fail_github_check()
+        self.fixture.change_source("new update\n")
+        advance, _ = self.push()
+        self.assertEqual(advance.returncode, 0, advance.stdout + advance.stderr)
+        completed_run = self.fixture.latest()
+        for run, error in ((failed_run, "current model advanced"), (completed_run, "already complete")):
+            with self.subTest(run=run.name):
+                result, _ = self.dispatch_resume(run.name)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(error, result.stderr)
+        self.assertEqual(self.calls(), 2)
 
     def test_failed_update_is_included_in_the_next_successful_cumulative_diff(self) -> None:
         self.fixture.change_source("B change\n")
