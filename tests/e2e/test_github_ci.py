@@ -478,6 +478,42 @@ class GitHubEvents(unittest.TestCase):
         self.assertIn("| checked | PASS |", (reports / "summary.md").read_text())
         self.assertEqual(self.calls(), 2)
 
+    def test_agent_failure_before_session_is_saved_does_not_offer_resume(self) -> None:
+        self.fixture.change_source("update whose Agent fails before saving the session\n")
+        crash = Path(f"{self.fixture.adapter}.crash-before-session")
+        self.fixture.adapter.write_text(
+            self.fixture.adapter.read_text().replace(
+                '    if [ ! -f "$resume" ]; then printf "fixture-native-session\\n" > "$resume"; fi\n',
+                '    if [ -f "$0.crash-before-session" ]; then printf "failed\\n" > "$log"; exit 9; fi\n'
+                '    if [ ! -f "$resume" ]; then printf "fixture-native-session\\n" > "$resume"; fi\n',
+                1,
+            )
+        )
+        crash.touch()
+        try:
+            failed, reports = self.push()
+        finally:
+            crash.unlink()
+        self.assertNotEqual(failed.returncode, 0)
+        run = self.fixture.latest()
+        (entry,) = resumelib.active_entries(run)
+        self.assertFalse(Path(entry["resume_state"]).exists())
+        result = json.loads((reports / run.name / "ci-result.json").read_text())
+        self.assertEqual((result["failure"], result["resume"]), ("error", None))
+        self.assertIn("No unfinished conversation is available", failed.stdout)
+        self.assertNotIn("**Resume run ID**", (reports / "summary.md").read_text())
+
+        resumed, _ = self.dispatch_resume(run.name)
+        self.assertEqual(resumed.returncode, 1)
+        self.assertIn("has no saved resume command", resumed.stderr)
+
+        (run / "ci-result.json").unlink()  # The runner can stop before the result is written.
+        resumed, _ = self.dispatch_resume(run.name)
+        self.assertEqual(resumed.returncode, 1)
+        self.assertIn("has no saved resume checkpoint", resumed.stderr)
+        self.assertFalse((run / "ci-result.json").exists())
+        self.assertEqual(self.calls(), 1)
+
     def test_dispatch_resume_can_stop_again_without_advancing_baseline(self) -> None:
         run = self.fail_github_check()
         baseline = (self.ci / "current").resolve()

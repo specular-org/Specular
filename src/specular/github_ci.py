@@ -337,7 +337,7 @@ class GitHubCI:
                 saved.get("ci_directory") == str(self.store.root)
                 and saved.get("incremental") is True
                 and isinstance(candidate, bool)
-                and resumelib.active_entries(run)
+                and resumelib.can_resume_conversations(run)
             ):
                 return candidate
             raise CIError(f"CI run '{run.name}' has no saved resume checkpoint") from None

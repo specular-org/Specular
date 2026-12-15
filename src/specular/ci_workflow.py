@@ -521,7 +521,8 @@ class CIPipeline(Pipeline):
         assert self.ci_dir is not None
         resume = resume_command(self.ci_dir, self.run_id)
         if self.run_dir is not None and resumelib.active_entries(self.run_dir):
-            return "the conversation", resume
+            # A conversation that stopped before saving its session cannot be resumed.
+            return ("the conversation", resume) if resumelib.can_resume_conversations(self.run_dir) else None
         if self._can_resume_ci_post_confirmation():
             return "post-confirmation processing", resume
         return None
