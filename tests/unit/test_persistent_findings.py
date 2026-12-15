@@ -815,3 +815,13 @@ def test_set_aside_reconfirmation_replaces_the_stale_current_record(baseline: tu
     persistent_findings.reconcile(work, source, "v1", findings, confirmed_ids=["MC-1"])
     record = persistent_findings.load(work, "MC-1")
     assert (record["status"], record["reusable"]) == ("MASKED", False)
+
+
+def test_source_revision_names_only_a_commit_that_contains_the_source(baseline: tuple[Path, Path]) -> None:
+    source, _old = baseline
+    head = subprocess.run(
+        ["git", "-C", str(source), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    write(source / "scratch/notes.txt", "not committed\n")
+    assert persistent_findings._source_revision(source) == head
+    assert persistent_findings._source_revision(source / "scratch").startswith("unversioned source")

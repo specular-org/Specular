@@ -84,15 +84,17 @@ def write_json(path: Path, value: object) -> None:
 
 
 def _source_revision(source: Path) -> str:
+    # ``HEAD:./`` fails unless the commit contains the source directory, so a
+    # directory that merely sits inside another checkout records no revision.
     try:
         result = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-C", str(source), "rev-parse", "HEAD"],
+            ["git", "-c", "core.fsmonitor=false", "-C", str(source), "rev-parse", "HEAD", "HEAD:./"],
             env=clean_git_environment(),
             capture_output=True,
             text=True,
             check=True,
         )
-        return result.stdout.strip()
+        return result.stdout.split()[0]
     except (OSError, subprocess.CalledProcessError):
         return "unversioned source; see dependency fingerprints"
 
