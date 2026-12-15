@@ -16,6 +16,7 @@ from typing import Any
 import test_cli_pipeline as base_fixtures
 import test_incremental_ci as incremental_fixtures
 
+from specular import resumelib
 from specular.ci_store import CIStore
 from specular.phaselib import _MANUAL_SESSION_RESUME_PROMPT
 
@@ -97,7 +98,7 @@ class GitHubEvents(unittest.TestCase):
                     deadline = time.monotonic() + 30
                     while not signal_on.exists() and process.poll() is None and time.monotonic() < deadline:
                         time.sleep(0.05)
-                    self.assertTrue(signal_on.exists(), "the fixture Agent did not save a checkpoint")
+                    self.assertTrue(signal_on.exists(), "the fixture Agent did not reach the interruption point")
                     process.send_signal(signal.SIGTERM)
                     stdout, stderr = process.communicate(timeout=30)
                     result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
@@ -429,10 +430,52 @@ class GitHubEvents(unittest.TestCase):
         result = json.loads((reports / run.name / "ci-result.json").read_text())
         self.assertEqual(result["failure"], "interrupted")
         self.assertIn(f"--run-id={run.name}", result["resume"])
+        self.assertIn("**Resume run ID**", (reports / "summary.md").read_text())
         self.assertEqual((self.ci / "current").resolve(), baseline)
         resumed, reports = self.dispatch_resume(run.name)
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
         self.assert_resume_result(run, reports, commit, candidate=False)
+        self.assertEqual(self.calls(), 2)
+
+    def test_signal_before_session_is_saved_does_not_offer_resume(self) -> None:
+        baseline = (self.ci / "current").resolve()
+        self.fixture.change_source("update interrupted before saving the session\n")
+        ready = Path(f"{self.fixture.adapter}.ready")
+        pause = Path(f"{self.fixture.adapter}.pause-before-session")
+        self.fixture.adapter.write_text(
+            self.fixture.adapter.read_text().replace(
+                '    if [ ! -f "$resume" ]; then printf "fixture-native-session\\n" > "$resume"; fi\n',
+                '    if [ -f "$0.pause-before-session" ]; then touch "$0.ready"; sleep 60; fi\n'
+                '    if [ ! -f "$resume" ]; then printf "fixture-native-session\\n" > "$resume"; fi\n',
+                1,
+            )
+        )
+        pause.touch()
+        try:
+            stopped, reports = self.push(signal_on=ready)
+        finally:
+            pause.unlink()
+        self.assertNotEqual(stopped.returncode, 0)
+        run = self.fixture.latest()
+        (entry,) = resumelib.active_entries(run)
+        self.assertFalse(Path(entry["resume_state"]).exists())
+        result = json.loads((reports / run.name / "ci-result.json").read_text())
+        self.assertEqual(result["failure"], "interrupted")
+        self.assertIsNone(result["resume"])
+        summary = (reports / "summary.md").read_text()
+        self.assertNotIn("**Resume run ID**", summary)
+        self.assertIn("Start a new check", summary)
+        self.assertEqual((self.ci / "current").resolve(), baseline)
+
+        resumed, _ = self.dispatch_resume(run.name)
+        self.assertEqual(resumed.returncode, 1)
+        self.assertIn("has no saved resume command", resumed.stderr)
+        self.assertEqual(self.calls(), 1)
+
+        fresh, reports = self.event("workflow_dispatch", {}, "--force")
+        self.assertEqual(fresh.returncode, 0, fresh.stdout + fresh.stderr)
+        self.assertNotEqual(self.fixture.latest(), run)
+        self.assertIn("| checked | PASS |", (reports / "summary.md").read_text())
         self.assertEqual(self.calls(), 2)
 
     def test_dispatch_resume_can_stop_again_without_advancing_baseline(self) -> None:

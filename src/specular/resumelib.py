@@ -427,6 +427,33 @@ def active_entries(run_dir: Path | None = None) -> list[dict[str, Any]]:
         return _entries(active_dir(root), "active conversation")
 
 
+def _require_native_resume_state(entry: dict[str, Any], resume_state: Path) -> None:
+    # Policy recovery can stop before its fresh conversation records a session.
+    if entry.get("policy_fresh_pending") is True and not resume_state.exists() and not resume_state.is_symlink():
+        return
+    target, phase = entry["target"], entry["phase"]
+    try:
+        state_info = resume_state.lstat()
+    except OSError as exc:
+        raise ResumeError(
+            f"cannot resume {target} {phase}: native session state is unavailable at {resume_state}; "
+            "pass --fresh-context to start over"
+        ) from exc
+    if not stat.S_ISREG(state_info.st_mode):
+        raise ResumeError(f"unsafe native session state for {target} {phase}: {resume_state}")
+
+
+def can_resume_conversations(run_dir: Path) -> bool:
+    """Check for unfinished conversations with the state required for manual resume."""
+    try:
+        entries = active_entries(run_dir)
+        for entry in entries:
+            _require_native_resume_state(entry, Path(entry["resume_state"]))
+    except ResumeError:
+        return False
+    return bool(entries)
+
+
 def completed_entries(run_dir: Path | None = None) -> list[dict[str, Any]]:
     root = run_dir or _run_dir()
     if root is None:
@@ -530,23 +557,8 @@ def prepare_turn(
             manual = previous_owner != invocation
             if manual and not manual_mode():
                 raise ResumeError(f"unfinished conversation {logical!r} requires specular run --run-id")
-            # Policy recovery removes the old session to start a fresh
-            # conversation, which may stop before recording its own session.
-            fresh_without_session = (
-                entry.get("policy_fresh_pending") is True
-                and not resume_state.exists()
-                and not resume_state.is_symlink()
-            )
-            if manual and not fresh_without_session:
-                try:
-                    state_info = resume_state.lstat()
-                except OSError as exc:
-                    raise ResumeError(
-                        f"cannot resume {target} {phase}: native session state is unavailable at {resume_state}; "
-                        "pass --fresh-context to start over"
-                    ) from exc
-                if not stat.S_ISREG(state_info.st_mode):
-                    raise ResumeError(f"unsafe native session state for {target} {phase}: {resume_state}")
+            if manual:
+                _require_native_resume_state(entry, resume_state)
             _validate_entry(entry, path, "active conversation")
             attempt = entry["attempt"] + 1
             entry.update(expected)

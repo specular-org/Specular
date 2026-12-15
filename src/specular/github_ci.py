@@ -353,21 +353,23 @@ class GitHubCI:
             raise CIError(f"CI run '{run.name}' has no saved publication mode")
         return candidate
 
-    def _interrupted_result(self, run_id: str, candidate: bool, code: int) -> dict[str, Any]:
+    def _interrupted_result(self, run_id: str, candidate: bool, code: int, receipt: dict[str, Any]) -> dict[str, Any]:
         run = self.store.path(f"runs/{run_id}")
         path = run / "ci-result.json"
-        # The event runner can stop the pipeline before it writes its result.
-        # Keep an already published result, or report the saved checkpoint.
-        with contextlib.suppress(FileNotFoundError):
-            saved = read_json(path)
-            if saved.get("complete") is True:
-                return saved
-        command = None
-        with contextlib.suppress(resumelib.ResumeError):
-            if resumelib.active_entries(run):
-                command = resume_command(self.store.root, run_id)
-        result = failure_result(run_id, code, candidate=candidate, resume=command)
-        write_json(path, result)
+        if receipt.get("exit_code") == code:
+            result = receipt
+        else:
+            # A signal can stop the pipeline before it writes its result.
+            with contextlib.suppress(FileNotFoundError):
+                saved = read_json(path)
+                if saved.get("complete") is True:
+                    return saved
+            result = failure_result(run_id, code, candidate=candidate, resume=None)
+        # The active record is written before the agent saves its session.
+        command = resume_command(self.store.root, run_id) if resumelib.can_resume_conversations(run) else None
+        result = {**result, "resume": command}
+        if result != receipt:
+            write_json(path, result)
         return result
 
     def _run_check(
@@ -386,13 +388,8 @@ class GitHubCI:
         run_id = receipt.get("run_id", resume_run_id)
         if resume_run_id is not None and run_id != resume_run_id:
             raise CIError("resume receipt does not match the requested run ID")
-        if (
-            code in INTERRUPTED_EXIT_CODES
-            and isinstance(run_id, str)
-            and _valid_run_id(run_id)
-            and receipt.get("exit_code") != code
-        ):
-            receipt = self._interrupted_result(run_id, candidate, code)
+        if code in INTERRUPTED_EXIT_CODES and isinstance(run_id, str) and _valid_run_id(run_id):
+            receipt = self._interrupted_result(run_id, candidate, code, receipt)
         result.update({"run_id": run_id, "exit_code": code})
         usage = None
         if code in {0, ci_verdict.BUG_EXIT_CODE} and receipt.get("complete") is True:
@@ -504,6 +501,7 @@ class GitHubCI:
             "|---|---|---|---|---|",
         ]
         resumes: list[str] = []
+        needs_fresh_check = False
         for row in self.rows:
             status = str(row["status"])
             if row.get("failure"):
@@ -513,6 +511,8 @@ class GitHubCI:
             )
             if row.get("resume"):
                 resumes.append(f"- {html.escape(str(row['commit']))}: <code>{html.escape(str(row['resume']))}</code>")
+            elif row.get("failure") == "interrupted":
+                needs_fresh_check = True
             if row.get("verdict") == "WARNING" and os.environ.get("GITHUB_ACTIONS") == "true":
                 print("::warning::Specular found masked defects; see the CI report for their safeguards and evidence.")
             run_id = row.get("run_id")
@@ -550,6 +550,8 @@ class GitHubCI:
                 "",
                 *resumes,
             ]
+        if needs_fresh_check:
+            lines += ["", "An interrupted check has no usable resume checkpoint. Start a new check for that revision."]
         if error:
             lines += ["", f"Error: {html.escape(error)}"]
         lines += [

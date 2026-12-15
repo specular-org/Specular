@@ -77,6 +77,7 @@ def _start_manual_resume(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_fresh_turn_registration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _enable_resume(tmp_path, monkeypatch)
     files = _turn_files(tmp_path)
+    assert not resumelib.can_resume_conversations(tmp_path)
 
     claim = _prepare(files)
 
@@ -109,6 +110,7 @@ def test_new_invocation_manually_claims_exact_native_session(
     files = _turn_files(tmp_path)
     _prepare(files)
     files.resume_state.write_text('{"session_id": "session-1"}\n')
+    assert resumelib.can_resume_conversations(tmp_path)
     _start_manual_resume(monkeypatch)
 
     claim = _prepare(files)
@@ -204,6 +206,7 @@ def test_manual_resume_accepts_a_fresh_recovery_conversation_without_a_session(
     # conversation recorded its own.
     resumelib.update_turn(logical, policy_attempt=8, policy_conversation=1, policy_fresh_pending=True)
     assert not files.resume_state.exists()
+    assert resumelib.can_resume_conversations(tmp_path)
     _start_manual_resume(monkeypatch)
 
     claim = _prepare(files, logical=logical)
@@ -314,7 +317,7 @@ def test_crash_after_native_state_cleanup_leaves_no_misbound_checkpoint(
     assert resumelib.active_entries() == []
 
 
-@pytest.mark.parametrize("state_kind", ["missing", "directory"])
+@pytest.mark.parametrize("state_kind", ["missing", "directory", "symlink"])
 def test_manual_resume_fails_closed_for_unusable_native_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -327,8 +330,13 @@ def test_manual_resume_fails_closed_for_unusable_native_state(
     _prepare(files)
     if state_kind == "directory":
         files.resume_state.mkdir()
+    elif state_kind == "symlink":
+        other = files.resume_state.with_suffix(".other")
+        other.write_text("not this turn's session")
+        files.resume_state.symlink_to(other)
     else:
         assert not files.resume_state.exists()
+    assert not resumelib.can_resume_conversations(tmp_path)
     _start_manual_resume(monkeypatch)
 
     with pytest.raises(resumelib.ResumeError, match="native session state|unsafe native session state"):
