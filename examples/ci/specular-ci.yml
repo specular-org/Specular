@@ -10,6 +10,10 @@ on:
     types: [checks_requested]
   workflow_dispatch:
     inputs:
+      resume_run_id:
+        description: Resume run ID (leave empty to check a revision)
+        required: false
+        type: string
       branch:
         description: Target branch (empty uses the configured/default branch)
         required: false
@@ -50,6 +54,7 @@ jobs:
       TARGET_BRANCH: ${{ inputs.branch || vars.SPECULAR_CI_BRANCH }}
       TARGET_REVISION: ${{ inputs.revision }}
       FORCE_CHECK: ${{ inputs.force }}
+      RESUME_RUN_ID: ${{ inputs.resume_run_id }}
     steps:
       - name: Reject repository variables from before the Specular rename
         if: >-
@@ -70,16 +75,21 @@ jobs:
         run: |
           set -euo pipefail
           : "${CI_DIR:?Set the SPECULAR_CI_DIR repository variable}"
-          : "${SPECULAR_MODEL:?Set an explicit SPECULAR_MODEL repository variable}"
-          args=(--ci-dir="$CI_DIR" --artifact="$GITHUB_WORKSPACE" --reports-dir="$REPORTS"
-                --agent="$SPECULAR_AGENT" --model="$SPECULAR_MODEL" --effort="$SPECULAR_EFFORT")
+          args=(--ci-dir="$CI_DIR" --artifact="$GITHUB_WORKSPACE" --reports-dir="$REPORTS")
+          if [[ -n "$RESUME_RUN_ID" ]]; then
+            args+=(--resume-run-id="$RESUME_RUN_ID")
+          else
+            : "${SPECULAR_MODEL:?Set an explicit SPECULAR_MODEL repository variable}"
+            args+=(--agent="$SPECULAR_AGENT" --model="$SPECULAR_MODEL" --effort="$SPECULAR_EFFORT")
+          fi
           if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ -z "$TARGET_BRANCH" ]] || args+=(--branch="$TARGET_BRANCH")
           fi
           [[ -z "$TARGET_REVISION" ]] || args+=(--revision="$TARGET_REVISION")
           [[ "$FORCE_CHECK" != true ]] || args+=(--force)
           # Use the trusted Specular installation on the runner, not PR-provided scripts.
-          specular ci "${args[@]}"
+          # Exec so cancellation signals reach Specular directly.
+          exec specular ci "${args[@]}"
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
