@@ -6,13 +6,11 @@
 
 - **Linux:** supported directly.
 - **macOS:** supported. Agents need GNU `timeout`; install it with `brew install coreutils`.
-- **Windows:** use [WSL2](https://learn.microsoft.com/windows/wsl/install) and run Specular inside its Linux environment. Native Windows terminals are not supported because the launchers and setup use Bash and other POSIX tools.
-
-When using WSL2, install the prerequisites and agent CLI inside WSL2, then clone and run Specular there. The target repository must also be accessible from that environment.
+- **Windows:** use [WSL2](https://learn.microsoft.com/windows/wsl/install), and install the prerequisites, the agent CLI and Specular inside it. The target repository must be accessible from WSL2. Native Windows terminals are not supported.
 
 ### Requirements
 
-The dependencies below are not installed by `specular setup`; install them separately as needed.
+`specular setup` does not install these; install them separately as needed.
 
 | Dependency | Used for |
 |---|---|
@@ -26,46 +24,15 @@ The dependencies below are not installed by `specular setup`; install them separ
 | Claude Code, Codex, GitHub Copilot CLI, Cursor CLI, Kiro CLI, OpenCode, Pi, or Antigravity CLI | Agent execution |
 | Target language toolchain and test dependencies | Harness generation and bug reproduction |
 
-The first setup needs network access to GitHub, PyPI, and Maven Central. Agent runs also need access to the selected model provider and any remote repositories the analysis uses. Claude subscription quota monitoring specifically uses `curl`; if it is unavailable, the quota check warns and fails open rather than stopping the pipeline.
+The first setup needs network access to GitHub, PyPI, and Maven Central; agent runs need access to the agent's provider.
 
-Specular relies on the selected agent to analyze code and reason about counterexamples, so use a strong reasoning model at high effort. Harness generation builds and instruments the target project; verify that the target builds normally before starting a full pipeline.
+Use a strong reasoning LLM at high effort: the agent does the code analysis and the reasoning about counterexamples. Harness generation builds and instruments the target, so check that the target builds normally before a full run.
 
-Some frontier models apply stricter cyber-safety access checks during the `confirm` step, because Phase 4 asks the agent to validate and reproduce real bugs in source code. If those checks block your run, use a model/provider with the required cyber access, or a model that does not block this defensive reproduction workflow, for Phase 4; earlier phases can still use frontier reasoning models.
+Some providers block bug reproduction in the `confirm` step as a cybersecurity risk. If yours does, run `confirm` on an LLM that allows it through a [hybrid agent configuration](#hybrid-agent-configuration).
 
-Model checking can be long-running and memory-intensive. On machines with limited memory, you can run more TLC simulations or configure TLC to offload state data to disk. Limited memory may constrain model checking, but it does not prevent you from using Specular, and we plan to improve resource handling and provide more support for resource-constrained machines in future releases.
+Model checking can take a lot of memory and disk; see [TLC Resources](#tlc-resources).
 
-### Optional sandbox dependencies
-
-The agent sandbox is **disabled by default** and its dependencies are **not installed** by `specular setup`. Normal runs do not need SRT or Bubblewrap.
-
-To enable the sandbox for Claude Code, Codex, Cursor CLI, Antigravity CLI, or GitHub Copilot CLI, install Node.js 20.11+ and SRT:
-
-```bash
-npm install -g @anthropic-ai/sandbox-runtime
-```
-
-Linux and WSL2 also require:
-
-- `bubblewrap` (the executable is named `bwrap`)
-- `socat`
-- `ripgrep`
-- unprivileged user namespaces enabled
-
-macOS uses the built-in Seatbelt sandbox instead of Bubblewrap. The sandbox is a guardrail rather than a security boundary; its default policy restricts writes but leaves reads and network access open.
-
-With the network open, the sandbox also lets `gh`, Antigravity CLI and GitHub Copilot CLI verify TLS certificates on macOS, which they do through the system's `trustd` service.
-
-Enable it per run with `SPECULAR_SANDBOX=on`. Agents that have to record their own sessions are also allowed to write those records, and nothing else in their configuration; the [sandbox guide](../scripts/launch/sandbox/README.md) lists them for each agent. Kiro CLI, OpenCode and Pi do not run in the sandbox: with `SPECULAR_SANDBOX=on` they print a warning and run without it. Specular does not compact the conversation of an agent that runs in the sandbox, because compaction would start the agent's CLI outside it; OpenCode and Pi are still compacted. A full pipeline also needs write access to the target checkout and its build caches, for example:
-
-```bash
-export SPECULAR_SANDBOX=on
-export SPECULAR_SANDBOX_EXTRA_WRITE="/path/to/source:$HOME/.cache"
-specular run --artifact=/path/to/source "name|owner/repository|language|reference"
-```
-
-If neither `.specular/sandbox.json` in the launch directory nor `~/.specular/sandbox.json` exists, the first sandboxed run copies the default policy to `~/.specular/sandbox.json`. Review the [sandbox guide](../scripts/launch/sandbox/README.md) before enabling it or tightening read/network access.
-
-Clone Specular, install the CLI, and run its interactive setup:
+### Install
 
 ```bash
 git clone https://github.com/specular-org/Specular.git
@@ -74,47 +41,31 @@ uv tool install -e .
 specular setup
 ```
 
-Install with `-e` (editable): the `specular` command dispatches to scripts inside the checkout, so it must stay linked to it.
+Keep `-e` (editable): the `specular` command runs scripts inside the checkout.
 
-Setup downloads the TLA+ JARs, builds the CFA tool, prepares the MCP tool environments, and offers integration for each supported agent CLI found on `PATH`. It reports and skips any missing agent CLI instead of prompting for it. Setup prompts for global or project-local skill installation when that choice applies.
+Setup downloads the TLA+ JARs, builds the CFA tool, creates the MCP tool environments, installs Specular's skills into each supported agent CLI it finds on `PATH` and, for most agents, registers its MCP servers; each [agent's page](agents/README.md) says where and how. It skips agent CLIs that are not installed, and asks whether to install skills globally or per project when that choice applies. It is safe to rerun after updating the checkout. Check the install with `specular --help`.
 
-More precisely, setup manages:
+### Optional sandbox dependencies
 
-| Component | Setup behavior |
-|---|---|
-| `tla2tools.jar` and Community Modules | Downloads them into `lib/` if missing |
-| CFA transformer | Builds it with Maven |
-| MCP Python packages | Creates tool-specific virtual environments and installs `mcp` and `jsonschema` where required |
-| Agent CLIs found on `PATH` | Installs Specular's skills and, for most agents, registers its three MCP servers; each [agent's page](agents/README.md) says where and how |
+The agent sandbox is off by default, and normal runs do not need it. `specular setup` does not install its dependencies.
 
-For Codex, Copilot CLI and Antigravity CLI, the global/local choice controls only where the skills are installed; see their [agent pages](agents/README.md). For Claude Code, Copilot CLI, Cursor CLI and Kiro CLI, setup leaves an existing same-named MCP server unchanged and reports the conflict instead of overwriting it; for Codex and Antigravity CLI, `codex mcp add` and `agy mcp add` replace it.
-
-Setup does **not** install `uv`, Python, a JDK, Maven, Git, `gh`, an agent CLI, target-language dependencies, GNU coreutils, or the optional sandbox dependencies. It does not install the `specular` command either; that is the `uv tool install -e .` step above.
-
-The setup is safe to rerun when updating the checkout. Confirm the CLI afterward:
+To use it with Claude Code, Codex, Cursor CLI, Antigravity CLI, or GitHub Copilot CLI, install Node.js 20.11+ and SRT:
 
 ```bash
-specular --help
+npm install -g @anthropic-ai/sandbox-runtime
 ```
 
-### Switching from Specula
+On Linux and WSL2, also install `bubblewrap` (the `bwrap` executable), `socat` and `ripgrep`, and enable unprivileged user namespaces. macOS uses its built-in Seatbelt sandbox instead.
 
-Specular was formerly Specula. If you installed it under the old name, switch once:
+Enable it per run with `SPECULAR_SANDBOX=on`, and allow writes to the target checkout and its build caches:
 
-1. Let runs in progress finish first. Runs started before the switch cannot be resumed afterwards.
-2. Rename environment variables from `SPECULA_*` to `SPECULAR_*`, including GitHub Actions repository variables, and replace `specula ci` with `specular ci` in CI workflows. The updated [workflow template](../examples/ci/specular-ci.yml) runs on runners labeled `specular`. Specular stops and lists any old variable names it finds.
-3. If you used the sandbox, move its policy file with `mkdir -p ~/.specular && mv ~/.specula/sandbox.json ~/.specular/` (likewise for a project-level `.specula/sandbox.json`). Sandboxed runs refuse to start until you do.
-4. Update the checkout, replace the command, and refresh the agent integration:
+```bash
+export SPECULAR_SANDBOX=on
+export SPECULAR_SANDBOX_EXTRA_WRITE="/path/to/source:$HOME/.cache"
+specular run --artifact=/path/to/source "name|owner/repository|language|reference"
+```
 
-   ```bash
-   git pull
-   uv tool uninstall specula && uv tool install -e .
-   specular setup
-   ```
-
-   Setup also replaces the old Codex plugin. You can delete any leftover broken `specula-lite` skill link.
-
-Existing CI directories keep working. Helper scripts that agents wrote into a CI model may still refer to `.specula-output` or `SPECULA_*`; the first incremental run after the switch updates them.
+The sandbox is a guardrail, not a security boundary: its default policy restricts writes but leaves reads and network access open. Kiro CLI, OpenCode and Pi do not run in it; they print a warning and run without it. The first sandboxed run copies the default policy to `~/.specular/sandbox.json` unless a policy already exists there or in `.specular/sandbox.json` in the launch directory. Read the [sandbox guide](../scripts/launch/sandbox/README.md) before enabling it or tightening the policy.
 
 ### First run
 
@@ -134,9 +85,11 @@ specular run \
   "cometbft|cometbft/cometbft|Go|Tendermint BFT"
 ```
 
-Quote the target descriptor because `|` has special meaning in the shell. Its fields identify the output name, GitHub repository, primary language, and reference algorithm or design document.
+Quote the target descriptor, because `|` is special in the shell. Its fields are the output name, the GitHub repository, the primary language, and the reference algorithm or design document.
 
-For more consistent scope across repeated runs and to focus resources on your highest-priority modules and scenarios, we recommend starting from the [modeling guidance template](./modeling-guidance-template.md) and passing your edited file to a single-target run. See the [completed SONiC linkmgrd example](./modeling-guidance-example.md) for a concrete configuration:
+By default Specular works in the `--artifact` checkout itself, and harness generation and bug reproduction may modify it. Add `--keep-original` to work on a private copy instead; see [Output Structure](#output-structure).
+
+Guidance is optional; without it, Specular chooses the modeling scope itself. For a more consistent scope across runs, focused on your most important modules and scenarios, start from the [modeling guidance template](./modeling-guidance-template.md) (see the [completed SONiC linkmgrd example](./modeling-guidance-example.md)) and pass your file to a single-target run:
 
 ```bash
 specular run \
@@ -145,11 +98,7 @@ specular run \
   "cometbft|cometbft/cometbft|Go|Tendermint BFT"
 ```
 
-Guidance is optional. Without it, Specular determines the modeling scope automatically.
-
-With the default isolated workspace, an external source checkout must be supplied with `--artifact`. Alternatively, Specular finds canonical checkouts under `case-studies/<name>/artifact/`.
-
-Select an agent, model, and reasoning effort when needed:
+Select an agent, LLM, and reasoning effort when needed:
 
 ```bash
 specular run \
@@ -160,15 +109,15 @@ specular run \
   "name|owner/repository|language|reference"
 ```
 
-[Agents](agents/README.md) lists the `--agent` value of each supported agent. Model names and effort values are interpreted by the selected agent; each agent's page says how to list them and what is unusual.
+[Agents](agents/README.md) lists the `--agent` value of each supported agent; each agent's page says how to list its `--model` and `--effort` values.
 
 ## Add Specular to CI
 
-Specular maintains a reference model and harness that evolve with your project's code. Choose a persistent CI directory outside the source checkout, and use the same directory for initialization and subsequent checks.
+Specular keeps a TLA+ model and harness that evolve with your code in a persistent CI directory. Choose a directory outside the source checkout, and use it for initialization and every later check.
 
 ### Initialize once
 
-Initialization runs the full Specular workflow, focusing on the depth of the core logic and its interactions. Optional `--guidance` supplies your modeling scope and priorities.
+Initialization runs the full Specular workflow on the current source. `--guidance` is optional:
 
 ```bash
 specular run --ci-init --ci-dir=/work/project-ci \
@@ -176,9 +125,7 @@ specular run --ci-init --ci-dir=/work/project-ci \
   "name|owner/repository|language|reference"
 ```
 
-For a long-lived CI baseline, we recommend initializing from source as above.
-
-To reuse an existing model or verification assets, add [BYOM](#bring-your-own-model-byom):
+For a long-lived baseline, we recommend initializing from source as above. To start from an existing model or verification assets instead, add [BYOM](#bring-your-own-model-byom):
 
 ```bash
 specular run --ci-init --ci-dir=/work/project-ci \
@@ -187,9 +134,7 @@ specular run --ci-init --ci-dir=/work/project-ci \
   "name|owner/repository|language|reference"
 ```
 
-The Agent organizes supplied assets and completes missing or incompatible parts, preserving the model's scope unless you request an expansion in your guidance. It may adapt workspace copies of an older model and harness to the supplied source. Usable traces are reused by default, followed by the standard BYOM validation, confirmation, and repair workflow. Review `byom-modification-report.md` in the target's output for adaptations and remaining gaps. Successful completion publishes the baseline for subsequent checks.
-
-Keep the original BYOM files available and unchanged until initialization and any resume finish. BYOM stores their path, not an input snapshot. To change the input, start a new initialization run; use a new CI directory if one is already initialized. `--byom` cannot be combined with `--incremental` or `--skip-*` options. CI initialization supports one target and requires isolated output.
+The agent adapts and completes the supplied assets, keeping the model's scope unless your guidance asks to expand it, and reports what it changed in `byom-modification-report.md`. Keep the BYOM files unchanged until initialization and any resume finish. CI initialization supports one target.
 
 ### Check updates
 
@@ -199,56 +144,44 @@ For each update, check out the target commit in the source repository and run:
 specular run --incremental --ci-dir=/work/project-ci
 ```
 
-Specular computes the changes since the current model's source version, then runs a main Agent through the incremental-modeling workflow using the existing model and harness. New MC and code-review candidates use the one-shot confirmation workflow; the main Agent waits for confirmation and resumes with its results. The repository path and user guidance are reused. Use `--agent`, `--model`, and `--effort` for the default Agent, or [hybrid agent configuration](#hybrid-agent-configuration) to select a separate confirmation Agent. See `specular run --incremental --help` for supported options.
+Specular takes the source changes since the current model's version and runs an agent that updates the existing model and harness for them; new findings from model checking and code review are confirmed as in a normal run. The repository path and guidance are reused. Use `--agent`, `--model`, and `--effort` to select the agent, or a [hybrid agent configuration](#hybrid-agent-configuration) to use a separate agent for confirmation. See `specular run --incremental --help` for the options.
 
-New incremental runs use the same retry defaults as one-shot runs: `--policy-retries=40` for provider-policy interruptions and `--transient-resumes=20` for temporary provider or transport failures. Each budget applies separately to the main Agent conversation and each confirmation turn. Set either option to a non-negative integer to override its budget; `0` disables that recovery path. Resuming an existing run preserves its saved budgets.
+A completed run updates `current/model/` in the CI directory. Reports, diffs, and logs are saved under `runs/<run-id>/`.
 
-Completed runs update `current/model/` in the CI directory. Reports, diffs, logs, and resource usage are saved under `runs/<run-id>/` in the same directory.
+The check exits with `2` when the confirmation results contain `REPRODUCED` or `ENV_LIMITED` bugs, whether or not the update introduced them. A remaining `PENDING REPAIR` also fails the check; `NEEDS MORE INFO` and `DEFERRED` do not. `MASKED` findings print a warning and exit `0`, as do checks without findings. An unfinished check exits nonzero. `ci-report.md` and `ci-verdict.json` hold the result and its evidence; initialization derives the same verdict from `confirmed-bugs.md`.
 
-CI returns exit code `2` when the current confirmation results contain `REPRODUCED` or `ENV_LIMITED` bugs, regardless of whether the update introduced them. `MASKED` findings produce a warning and exit code `0`; completed checks without these findings also return `0`. Unfinished checks return a nonzero exit code. Inspect `ci-report.md` and `ci-verdict.json` for the incremental result and evidence. Initialization derives the same verdict from `confirmed-bugs.md`.
-
-Once a run starts, it records its outcome in `runs/<run-id>/ci-result.json`. A completed run has `"complete": true` and its verdict. An unfinished run has `"complete": false`, its exit code, a `failure` category, and `resume`, the resume command, or `null` when the run cannot be resumed:
+For automation, each run records its outcome in `runs/<run-id>/ci-result.json`: `"complete": true` with the verdict, or `"complete": false` with the exit code, a `failure` category, and `resume`, the command that resumes the run (`null` when it cannot be resumed):
 
 | `failure` | Meaning |
 |---|---|
-| `provider` | The Agent provider stopped the run after its retry budget; `reason` is `rate_limit`, `temporary`, `credentials`, or `policy`. |
+| `provider` | The agent's provider stopped the run after its retry budget; `reason` is `rate_limit`, `temporary`, `credentials`, or `policy`. |
 | `interrupted` | The run received SIGINT, SIGTERM, or SIGHUP. |
 | `incomplete` | The workflow did not produce an accepted result, but its conversation or post-confirmation work can be resumed. |
 | `error` | Specular stopped on an error and the run cannot be resumed; fix it and start a new run. |
 
-None of these categories is a finding about the checked source.
-
-Both completed and unfinished results include `usage`: the run's measured `runtime_seconds`, `total_tokens`, `cached_input_tokens`, and estimated `cost_usd`, with a per-phase breakdown under `phases`. Incremental runs report the main workflow as `incremental` and bug confirmation as `phase4a`. A resumed run reports the total of all its attempts. A value that was not measured is `null`, never `0`, and `complete` is `false` when any part of the run's usage is missing. `usage` is `null` when the run recorded no usage.
-
-`NEEDS MORE INFO` and `DEFERRED` are nonblocking for new findings. A remaining `PENDING REPAIR` fails CI.
+None of these categories is a finding about the checked source. Both completed and unfinished results include `usage`: the run's runtime, tokens, and estimated cost, with `null` for values that were not measured.
 
 ### Resume an interrupted run
 
-Incomplete runs leave the current model unchanged. Resume the original Agent conversation and working directory with:
+An unfinished run leaves the current model unchanged. Resume its agent conversation with:
 
 ```bash
 specular run --ci-dir=/work/project-ci --run-id=<run-id>
 ```
 
-For BYOM initialization, the same resume command restores the original BYOM path; you do not need to repeat `--ci-init` or `--byom`. Persistent CI does not support `--fresh-context`. To start over, rerun the initialization or incremental command without `--run-id`. Run checks sharing a CI directory one at a time.
+This also resumes BYOM initialization, without repeating `--ci-init` or `--byom`. Persistent CI does not support `--fresh-context`; to start over, rerun the initialization or incremental command without `--run-id`. Run one check at a time per CI directory.
 
 ### Run automatically with GitHub Actions
 
-Install Specular, the selected agent, and the project's build dependencies under the account running a dedicated Linux runner labeled `specular`. Initialize the CI directory under that same account so later runs can reuse its files and Agent sessions.
+Install Specular, the agent, and the project's build dependencies on a dedicated Linux runner labeled `specular`, under the account that will run the checks, and initialize the CI directory under that same account.
 
-Copy the [workflow template](../examples/ci/specular-ci.yml) into your project's `.github/workflows/specular-ci.yml`. Set the repository variables `SPECULAR_CI_DIR` and `SPECULAR_MODEL`; optionally set `SPECULAR_AGENT` and `SPECULAR_EFFORT`. Edit the branch filters to suit your repository. Each independently evolving branch needs its own initialized CI directory.
+Copy the [workflow template](../examples/ci/specular-ci.yml) to `.github/workflows/specular-ci.yml` in your project. Set the repository variables `SPECULAR_CI_DIR` and `SPECULAR_MODEL`, and optionally `SPECULAR_AGENT` and `SPECULAR_EFFORT`. Edit the branch filters to suit your repository; each independently evolving branch needs its own CI directory.
 
-Each push checks the cumulative diff from the last completed model baseline to the pushed version. One check may include several commits; intermediate versions are not checked separately. Scheduled checks use the latest branch version. Once the model reaches that version, delayed events for earlier commits do not repeat the work or move the model backward.
+- A push checks all changes since the last completed model version in one check; intermediate commits are not checked separately.
+- A same-repository PR checks the merged code without changing the branch's model. After the merge, including squash and rebase merges, a matching result is reused without running the agent again. PRs from forks do not run automatically on the runner.
+- Manual runs are available in the Actions tab. To run on a schedule, uncomment `schedule`; `SPECULAR_CI_BRANCH` selects a non-default branch. Change `SPECULAR_CI_ENVIRONMENT` when you change the runner's toolchain or configuration, so earlier results are not reused.
 
-Same-repository PRs check the proposed merged code without changing the branch's current model. When the code is merged, matching completed results are inherited without another Agent run, including squash and rebase merges. Reused results preserve their verdict, including failures and warnings. Changes to the code, model baseline, or check configuration require a new check. External-fork PRs do not run automatically on the runner.
-
-Manual runs are available in the Actions tab. Uncomment `schedule` to enable cron; use `SPECULAR_CI_BRANCH` to select a non-default branch for scheduled runs. Change `SPECULAR_CI_ENVIRONMENT` when updating the runner's toolchain or external configuration so older check results are not reused under a different setup.
-
-The Actions summary lists each revision's outcome, including the failure category and resume command of an unfinished check, and the runtime and estimated cost of each Agent run it started (`-` for reused, inherited, and already attempted results), with downloadable reports, `ci-result.json`, and usage summaries. Full working files and conversation state stay in the CI directory. Agent calls may recover within their configured retry budgets. Once a check exits with a failure, Actions reports it without automatically rerunning the check.
-
-If the summary shows a resume command, copy the **Specular run** ID from the summary. Select **Run workflow** in Actions and enter the ID in **Resume run ID**. Use the same repository, branch, CI directory, and runner account. Leave **revision** empty and **force** off.
-
-Specular uses the saved source and run settings. The new Actions job uploads the result without changing the earlier job's status. If the branch baseline has advanced or the run cannot resume, the job stops without starting a fresh check. The terminal resume command still works on the runner.
+The Actions summary lists each revision's outcome, runtime, and estimated cost, with the reports to download; working files stay in the CI directory. A failed check is not rerun automatically. If the summary shows a resume command, select **Run workflow**, enter the **Specular run** ID from the summary in **Resume run ID**, leave **revision** empty and **force** off, and use the same branch, CI directory, and runner account. If the branch baseline has moved on or the run cannot resume, the job stops without starting a fresh check.
 
 ## Bring Your Own Model (BYOM)
 
@@ -261,15 +194,11 @@ specular run \
   "name|owner/repository|language|reference"
 ```
 
-The path may name one model file or a directory containing any combination of models, configs, TraceSpec files, instrumentation, harnesses, traces, and replay instructions. For a multi-target run, every target receives the same BYOM root and selects its own assets from the target name and your instructions.
+The path may be one model file or a directory with any combination of models, configs, TraceSpec files, instrumentation, harnesses, traces, and replay instructions. Clearly describe in your prompt what the BYOM path provides and how those artifacts should be used. In a multi-target run, every target gets the same path and selects its own assets.
 
-Clearly describe in your prompt what the BYOM path provides and how those artifacts should be used. The existing `--guidance` option remains available for single-target runs only.
+BYOM skips code analysis. The agents reuse what the assets cover and fill in what is missing or incompatible; the usual validation, confirmation, and classification follow. Specular does not modify the original path. At the end, `byom-modification-report.md` lists what was reused, modified, or added, and why.
 
-BYOM skips the full code-analysis phase. Its Phase 2 and Phase 2.5 agents inspect the supplied assets, perform a focused Scenario supplement, reuse usable work, and fill only missing or incompatible specification, instrumentation, harness, and trace responsibilities. Existing traces are used without rerunning the harness by default; the agent may run or adjust the harness when validation requires it. The standard validation, confirmation, repair, and classification workflow then continues unchanged.
-
-Specular does not modify the original BYOM path. Later phases may modify the adopted workspace copies under their normal validation and repair rules. At the end of each target run, `byom-modification-report.md` summarizes which supplied assets were reused or modified, what Specular added, and why. The report is an agent-produced comparison, not a mechanically complete patch.
-
-BYOM requires the default isolated layout and conflicts with `--no-isolate` and every `--skip-*` option. A resumed run reuses its stored absolute BYOM path; keep the original files available and unchanged until the run and any resume finish. Ordinary runs can use `--fresh-context` to select a different path. For persistent CI, use [BYOM initialization](#initialize-once); `--incremental` does not accept `--byom`, and changing the initialization input requires a new run.
+BYOM cannot be combined with `--no-isolate` or any `--skip-*` option. Keep the original files unchanged until the run and any resume finish. For persistent CI, use [BYOM initialization](#initialize-once).
 
 ## Reuse unresolved findings
 
@@ -280,7 +209,7 @@ specular run mysys --artifact=/path/to/source \
   --findings-from=/path/to/previous-run/mysys/.specular-output
 ```
 
-The workflow checks whether a prior finding still describes the same issue and whether its dependencies and assumptions still apply before reusing its evidence. Persistent CI carries this history forward automatically. Active records retain `REPRODUCED`, `ENV_LIMITED`, and `MASKED` findings; fixed findings and false positives are removed. Use `specular findings --help` to inspect the available lookup commands.
+A prior finding's evidence is reused only after checking that it still describes the same issue and that its assumptions still apply. Fixed findings and false positives are not carried over. Persistent CI does this automatically. Use `specular findings --help` to look up stored findings.
 
 ## Confirm bugs during code analysis
 
@@ -292,13 +221,13 @@ specular run --confirm-first=only --artifact=/path/to/source \
 ```
 
 - `only` confirms these candidates, classifies the results, and stops.
-- `continue` confirms them first and then runs the full workflow. A model-checking finding that repeats an already confirmed bug reuses its verdict instead of being reproduced again. The pipeline summary shows how many model-checking findings were new.
+- `continue` confirms them first and then runs the full workflow. A model-checking finding that repeats an already confirmed bug reuses its verdict, and the pipeline summary shows how many model-checking findings were new.
 
-The early results are kept in `confirm-first/` in the target's output. `--confirm-first` cannot be combined with `--byom`, `--ci-init`, `--legacy-confirm`, or `--skip-confirmation`. `continue` also requires isolated output and cannot be combined with `--findings-from`.
+The early results are kept in `confirm-first/` in the target's output.
 
 ## Hybrid agent configuration
 
-Use an agent configuration file to select different agents or models for different pipeline phases:
+Use an agent configuration file to select different agents or LLMs for different pipeline phases:
 
 ```bash
 specular run --agent-config=/abs/path/hybrid-agents.json ...
@@ -326,17 +255,11 @@ specular run --agent-config=/abs/path/hybrid-agents.json ...
 }
 ```
 
-Unmapped phases use `default_profile`. `repair` inherits `validate`, and reviews inherit the phase they review unless either is mapped explicitly.
+Phase keys are `analyze`, `specgen`, `harness`, `validate`, `confirm`, `repair`, `classify`, and `review`. Unmapped phases use `default_profile`; `repair` follows `validate`, and reviews follow the phase they review, unless mapped explicitly. With `--orchestration=single-session`, `main` selects the profile of the single session that runs Phases 1-3. With `--incremental`, `default_profile` selects the main agent and `phases.confirm` optionally selects the confirmation agent; other phases cannot be mapped.
 
-Valid phase keys are `analyze`, `specgen`, `harness`, `validate`, `confirm`, `repair`, `classify`, and `review`. With `--orchestration=single-session`, `main` selects the profile of the single session that runs Phases 1-3; `analyze`, `specgen`, `harness`, `validate`, and `repair` must then all resolve to that profile.
+`--agent-config` cannot be combined with `--agent`, `--model`, or `--effort`. A profile without `model` or `effort` takes `SPECULAR_MODEL` or `SPECULAR_EFFORT` when they are set; when the profiles use more than one agent, give every profile its own `model` and `effort`.
 
-With `--incremental`, `default_profile` selects the main Agent and `phases.confirm` optionally selects the confirmation Agent. Other phase overrides are not supported. Confirmation uses the one-shot workflow, with up to 4 concurrent tasks by default (`--max-parallel=N`); `--confirm-debate` enables debate, which is off by default. The main Agent waits for confirmation and then continues the same conversation.
-
-`--agent-config` cannot be combined with `--agent`, `--model`, or `--effort`; configured agents use their existing CLI authentication.
-
-A profile without a `model` or `effort` takes `SPECULAR_MODEL` or `SPECULAR_EFFORT` when they are set, whichever agent the profile uses. When the profiles use more than one agent, give every profile its own `model` and `effort`; Specular prints a warning that names each profile a variable is used for.
-
-To run a `codex` profile on a model from another provider, see [Use other model providers with Codex](codex-model-providers.md).
+To run a `codex` profile on another provider's LLM, see [Use other model providers with Codex](codex-model-providers.md).
 
 ### Models tested by the Specular team
 
@@ -348,17 +271,11 @@ We have tested the following agent and model combinations. These observations su
 
 ## Agents and Authentication
 
-Specular supports Claude Code (the default), Codex, GitHub Copilot CLI, Cursor CLI, Kiro CLI, OpenCode, Pi and Antigravity CLI. Select one with `--agent`, or per phase in a [hybrid agent configuration](#hybrid-agent-configuration). [Agents](agents/README.md) compares the agents and links a page for each one with its installation, login, model and effort names, and other details.
+Specular supports Claude Code (the default), Codex, GitHub Copilot CLI, Cursor CLI, Kiro CLI, OpenCode, Pi and Antigravity CLI. Select one with `--agent`, or per phase in a [hybrid agent configuration](#hybrid-agent-configuration). [Agents](agents/README.md) compares the agents and links a page for each one with its installation, login, `--model` and `--effort` values, and other details.
 
-Specular launches the installed agent CLI directly and uses its existing credentials. Authenticate the CLI before starting a pipeline. Claude Code runs default to maximum reasoning effort.
+Specular runs the installed agent CLI with its existing credentials, so log in before starting a run. Claude Code runs default to maximum reasoning effort.
 
-`--policy-retries=N` sets the provider-policy recovery budget for each logical phase agent, review, or confirmation turn. The default is `40`; `0` disables policy recovery. After each policy interruption, Specular takes the next recovery step, and each step uses one unit of the budget: it continues the same session up to five times, then compacts the session and continues up to two times, then starts a fresh conversation that keeps the workspace files. Each fresh conversation repeats these steps, and from the second fresh conversation on its prompt also describes the formal-verification context of the task. Recovery ends early when two fresh conversations in a row change no workspace files. Compaction is skipped for `cursor-cli`, `kiro-cli`, and Codex profiles, and for Antigravity CLI, Claude Code, Codex and GitHub Copilot CLI with `SPECULAR_SANDBOX=on`; a compaction that fails moves straight to a fresh conversation without using budget. With `--orchestration=single-session` and in incremental CI runs, the main conversation only continues its session. The run summary reports how many interruptions, compactions, and fresh conversations occurred. Automatic rate-limit retries preserve the current step and exact session when available, without resetting or consuming policy budget. After a policy interruption, Specular waits up to one hour for TLC tasks started by the interrupted turn before it retries or ends the turn, so their results are on disk for the next attempt.
-
-`--transient-resumes=N` sets the continuation budget for narrowly classified capacity, provider 5xx, and transport failures. The default is `20`; `0` disables transient recovery. When an adapter has captured the native session identifier, Specular resumes that exact session with a short continuation instead of replaying the original task; if the CLI failed before emitting an ID, it safely retries the original prompt. Corrupt or mismatched state fails closed, and failed invocation logs are retained with `.attempt-N` names before the current log is replaced.
-
-An exact resume preserves the provider-persisted conversation and the files already written in the retained workspace. It cannot restore the terminated CLI process's in-memory state or an in-flight child process, and a provider may omit a partial response that was never committed to the native session.
-
-Specular rechecks confirmation results from versions that did not record which code each worker checked. To restart unfinished confirmations from those versions, use `--fresh-context`. For persistent CI, start a new run without `--run-id`.
+When a provider policy interrupts an agent, Specular recovers up to `--policy-retries=N` times (default `40`; `0` disables it): it continues the same session, then compacts it, then starts a fresh conversation that keeps the workspace files. After a temporary provider or network failure, it resumes the same session up to `--transient-resumes=N` times (default `20`). Rate limits are retried automatically without using the policy budget. The run summary reports the recoveries.
 
 ## Output Structure
 
@@ -380,29 +297,23 @@ runs/<run-id>/
     └── changes.patch   # --keep-original only
 ```
 
-The run-level `index.md` is a compact target chooser with direct links to each target's confirmation and severity reports. Each target link opens its `.specular-output/index.md`, which presents `summary.md` first, followed by the confirmation and severity reports, Supporting Analysis, Confirmation Details, Technical Details, and Troubleshooting. It intentionally omits review artifacts, machine-readable records, state sidecars, caches, and detailed phase logs; those files remain in their existing locations. No existing phase output is moved. `pipeline-summary.md` remains the final run status, and `runs/latest` points to the newest run; no run-level `summary.md` is generated.
+Start from the run-level `index.md`: it links each target's `.specular-output/index.md`, which opens with the target's `summary.md` and then the confirmation and severity reports. `summary.md` is the main results report: run status, confirmed and masked bugs, validation limits, and resource usage. `pipeline-summary.md` is the run's final status, and `runs/latest` points to the newest run.
 
-Each target's `summary.md` is the primary results report. It presents the run status, confirmed bugs, masked findings, findings that could not be reproduced in the current environment, explicit validation limits, run details, links to the confirmation and severity reports, and resource usage. Run details distinguish the source commit recorded when the run was created from the commit used by the current attempt. Finding descriptions are written during classification from the final confirmation evidence; runtime, token, cost, and configuration fields are filled deterministically. Missing resource values are shown as `-`, and partial resource totals are marked `Total (incomplete)`.
+`--keep-original` runs every phase on a private copy of the `--artifact` checkout and writes the source changes to `changes.patch`. It needs roughly one extra copy of the checkout and its Git history, and rejects layouts such as submodules, nested repositories, and linked worktrees. Without the sandbox, it does not prevent a command from deliberately writing to the original path.
 
-By default, Specular works directly in the source passed through `--artifact`, so harness or reproduction work may modify it. Use `--keep-original` to run every phase on a private copy instead. The original checkout stays unchanged, and a reviewable source-change diff is written to `changes.patch`.
+`--no-isolate` selects the legacy layout, which writes to `.specular-output/` in the current directory, or `<name>/.specular-output/` for several targets. It cannot be combined with `--keep-original`.
 
-The patch follows project ignore rules while retaining tracked files and trace metadata. Binary and trace contents remain under the private `source/` instead of being inlined. Expect roughly one extra copy of the checkout and Git history. Unsafe layouts such as external symlinks, linked worktrees, submodules, nested repositories, or externally shared Git objects are rejected. Without the optional sandbox, this does not prevent a command from deliberately writing to the original absolute path.
+## TLC Resources
 
-`--keep-original` requires the isolated layout and conflicts with `--no-isolate`. Without it, `--no-isolate` selects the legacy layout: a single target writes step outputs under `$PWD/.specular-output/`, or under `case-studies/<name>/.specular-output/` when that canonical case study exists; multiple targets use `$PWD/<name>/.specular-output/`. A legacy single-target run has only the target-level `.specular-output/index.md`, without a separate run-level target chooser. For a canonical single target, `pipeline.log` remains under the launch directory's `.specular-output/` while the step outputs and summary use the case-study directory.
+TLC can use substantial memory and temporary disk space. The bundled `scripts/tlc/run_model_check.sh` stores states under `TMPDIR` (or `/tmp`); set `TLC_STATE_DIR` to a larger or faster file system when needed.
 
-TLC can use substantial memory and temporary disk space during model checking. The bundled `scripts/tlc/run_model_check.sh` stores states under `TMPDIR` (or `/tmp`) by default; set `TLC_STATE_DIR` to a larger or faster filesystem when necessary.
-
-TLC memory is admitted against one aggregate budget per Specular run. By default, the first TLC snapshots effective available memory and fixes the budget at 80% for that run. Each live TLC reserves its declared heap plus direct-memory limits (`-m + -M`); a concurrent launch that would exceed the remaining budget is rejected before Java starts and reports the run total, this agent's existing reservation, and the remainder.
-
-Set an explicit bound when you want to divide a machine among several independent runs:
+All TLC processes of a run share one memory budget: by default, 80% of the memory available when the first TLC starts. A TLC launch that would exceed the remaining budget is rejected before Java starts. To divide a machine among several runs, set the budget explicitly:
 
 ```bash
 specular run --tlc-memory-limit=64G ...
 ```
 
-An explicit bound is authoritative and intentionally does not subtract unrelated system use, so leave any desired OS/JVM-native headroom yourself. The bound covers TLC heap and direct memory, not thread stacks, metaspace, JIT, GC, or other native overhead. For an individual phase or interactive agent session, use `SPECULAR_TLC_MEMORY_LIMIT=64G`. Direct multi-target phase commands automatically share one command-scoped budget. When invoking the TLC wrapper outside a Specular launcher, calls from the same working directory share the fallback scope; set an absolute, session-specific `SPECULAR_TLC_SCOPE` when unrelated sessions use that directory, and reuse it for every concurrent TLC in the same session.
-
-TLC workers remain unbounded by default: `-w auto` uses every CPU visible to each JVM and the wrapper only reports the resulting aggregate. Set `--tlc-worker-limit=N` (or `SPECULAR_TLC_WORKER_LIMIT=N`) only when you want an explicit aggregate worker bound; the wrapper rejects rather than silently shrinking an over-budget request.
+The budget covers TLC heap and direct memory only, so leave headroom for the OS and other JVM memory. For an individual phase or an interactive agent session, use `SPECULAR_TLC_MEMORY_LIMIT=64G`. TLC workers are not limited by default; `--tlc-worker-limit=N` sets a total for the run.
 
 ## Resuming a Run
 
@@ -421,9 +332,7 @@ If an agent call is interrupted, attach to the same run. Specular restores omitt
 specular run --run-id=my-run
 ```
 
-When a run was created with `--guidance`, an omitted flag on resume reuses the same absolute path and reads its current contents. You may edit that file between invocations, but resuming with a different guidance path is rejected, including with `--fresh-context`.
-
-After the resumed phase finishes, later phases follow the skip options on the current command.
+A run created with `--guidance` reads the same file again on resume; you may edit it between invocations, but not switch to a different path. After the resumed phase finishes, later phases follow the skip options on the current command.
 
 If the previous phase or agent is still running, for example after `specular` itself was stopped, Specular refuses the attach and lists the processes that still hold the run. Wait for them to finish or stop them before retrying.
 
@@ -455,15 +364,15 @@ specular analyze \
   "name|owner/repository|language|reference"
 ```
 
-This writes `.specular-output/modeling-brief.md` and `.specular-output/analysis-report.md` in the current directory. By interface, downstream commands take only the target `name`. Continue passing `--artifact` to `specgen`, `harness`, `validate`, and `confirm` so they can access the source; `classify` reads only the generated report and does not accept `--artifact`:
+Later steps take only the target `name`. Keep passing `--artifact` to `specgen`, `harness`, `validate`, and `confirm` so they can read the source; `classify` reads only the generated report and does not accept `--artifact`:
 
 ```bash
 specular specgen --agent=codex --artifact=/path/to/source name
 ```
 
-A single-target individual command uses `.specular-output/` in the current directory; a multi-target command uses `<name>/.specular-output/` for each target. When `SPECULAR_RUN_DIR` is set, every target uses `$SPECULAR_RUN_DIR/<name>/.specular-output/`. After an adapter exits successfully, each nonterminal step reuses the next step's existing prerequisite check before returning; the downstream command repeats that same check when it starts, so a wait between steps cannot turn an earlier success into an unchecked handoff.
+A single-target command uses `.specular-output/` in the current directory, and a multi-target command uses `<name>/.specular-output/`; when `SPECULAR_RUN_DIR` is set, every target uses `$SPECULAR_RUN_DIR/<name>/.specular-output/`.
 
-Use `--check` to run a lightweight path-level preflight without starting an agent. It checks the paths currently gated by that step, but does not validate file contents; warnings such as zero trace files remain non-fatal:
+Use `--check` to check a step's input paths without starting an agent. It does not validate file contents:
 
 ```bash
 specular validate --check --artifact=/path/to/source name
@@ -481,9 +390,9 @@ specular run [options] "name|owner/repository|language|reference"
 
 | Option | Purpose |
 |---|---|
-| `--dry-run` | Print the step commands without starting agents |
+| `--dry-run` | Print the step commands without starting agents; still creates the run's metadata and log |
 | `--agent=NAME` | Select `claude-code`, `codex`, `copilot-cli`, `cursor-cli`, `kiro-cli`, `opencode`, `pi`, or `agy` |
-| `--agent-config=PATH` | Select agent/model profiles by pipeline phase from a JSON file |
+| `--agent-config=PATH` | Select agent/LLM profiles by pipeline phase from a JSON file |
 | `--model=NAME` | Override the configured model |
 | `--effort=LEVEL` | Override reasoning effort |
 | `--artifact=PATH` | Set the target source checkout |
@@ -494,31 +403,29 @@ specular run [options] "name|owner/repository|language|reference"
 | `--incremental` | Check source changes against the current CI model; see `specular run --incremental --help` |
 | `--findings-from=PATH` | Import unresolved findings from a prior target output into a new single-target run |
 | `--keep-original` | Run against a full private source copy and write `changes.patch` |
-| `--tlc-memory-limit=SIZE` | Set the run-wide aggregate TLC heap + direct-memory budget; default is 80% of effective available memory at the first TLC start |
-| `--tlc-worker-limit=N` | Optionally bound aggregate TLC exploration workers; omitted means report-only |
+| `--tlc-memory-limit=SIZE` | Set the run's total TLC memory budget; default is 80% of available memory at the first TLC start |
+| `--tlc-worker-limit=N` | Limit the run's total TLC workers; unlimited by default |
 | `--max-parallel=N` | Set a hard concurrency limit. If omitted, ordinary steps run 1 target agent at a time and per-finding confirmation runs up to 4 Reproducer agents at a time |
-| `--max-turns=N` | Set Copilot's autopilot continuation limit; accepted but ignored by Claude Code, Codex, Cursor CLI, Kiro CLI, OpenCode, Pi, and Antigravity CLI |
-| `--policy-retries=N` | Set provider-policy recovery retries for each phase agent or confirmation turn after its initial adapter invocation (default `40`; `0` disables recovery) |
-| `--transient-resumes=N` | Set native-session continuation retries for retryable provider or transport failures (default `20`; `0` disables recovery) |
+| `--max-turns=N` | Set Copilot's autopilot continuation limit; ignored by other agents |
+| `--policy-retries=N` | Set provider-policy recovery retries for each phase agent or confirmation turn (default `40`; `0` disables recovery) |
+| `--transient-resumes=N` | Set session resumes after temporary provider or transport failures (default `20`; `0` disables recovery) |
 | `--enable-reviews` | Enable reviews between steps |
 | `--legacy-confirm` | Use one confirmation agent instead of per-finding agents |
-| `--confirm-first=MODE` | Confirm the code-analysis bug candidates before modeling; `only` stops there, `continue` then runs the full workflow; see [Confirm bugs during code analysis](#confirm-bugs-during-code-analysis) |
+| `--confirm-first=MODE` | Confirm the code-analysis bug candidates before modeling; see [Confirm bugs during code analysis](#confirm-bugs-during-code-analysis) |
 | `--confirm-debate` | Add the adversarial confirmation debate in parallel Phase 4 mode |
-| `--orchestration=MODE` | `phased` (default) runs one agent session per step; `single-session` (experimental) runs analysis through validation and repairs in one agent session per target, with confirmation and classification still in separate sessions. With `--skip-analysis`, the main session starts at spec generation from existing Phase 1 outputs. Single-session runs also pin a short block of hard rules into every prompt and give agents a working-notes area, unless `SPECULAR_RULES` or `SPECULAR_NOTES` is set. `single-session` does not support `--byom`, `--ci-init`, `--confirm-first`, `--findings-from`, `--enable-reviews`, `--no-isolate`, `--skip-specgen`, `--skip-harness`, `--skip-validate`, or an `--agent-config` that routes `analyze`, `specgen`, `harness`, `validate`, or `repair` to a different profile than the main session |
+| `--orchestration=MODE` | `phased` (default) runs one agent session per step; `single-session` (experimental) runs analysis through validation in one agent session per target and rejects options it does not support |
 | `--skip-repair-loop` | Disable the confirmation back-edge repair loop |
 | `--max-repair-rounds=N` | Set the global repair-loop round cap (default `10`; `0` means unlimited) |
-| `--reconfirm-all` | After each repair, confirm every current violation again instead of keeping the verdicts the repair did not change |
+| `--reconfirm-all` | After each repair, confirm every current violation again instead of only those the repair can have changed |
 | `--skip-analysis`, `--skip-specgen`, `--skip-harness` | Reuse early-phase outputs |
 | `--skip-validate`, `--skip-confirmation`, `--skip-classification` | Reuse later-phase outputs |
 | `--run-id=ID` | Create or attach to an isolated run; attach resumes unfinished agent conversations |
 | `--fresh-context` | With `--run-id`, abandon unfinished agent contexts and continue from retained files |
 | `--no-isolate` | Use the legacy output layout described above |
 
-`--dry-run` still creates the isolated run metadata, log, and summary files. The confirmation repair loop is enabled by default. `--max-repair-rounds=N` caps rounds across the whole loop, including resumed runs, not attempts per request; when the cap is reached, remaining open requests are deferred. Resuming an unfinished round completes its remaining targets without using another round. After a repair, Specular confirms again only the findings the repair can have changed: the repaired findings that still violate, new violations, and findings the repair reports as affected. Other findings keep their verdict, and a reproduced bug is never confirmed again. `--reconfirm-all` confirms every current violation again. For the individual `specular confirm` command, the corresponding debate flags are `--debate` and `--rounds=N` (range `1` through `5`).
+The confirmation repair loop is on by default. `--max-repair-rounds=N` caps its rounds across the whole run, including resumes; requests still open at the cap are deferred. After a repair, Specular confirms again only the findings the repair can have changed, and a reproduced bug is never confirmed again.
 
-`--byom` is supported only by `specular run`. It conflicts with `--no-isolate`, `--skip-analysis`, `--skip-specgen`, `--skip-harness`, `--skip-validate`, `--skip-confirmation`, `--skip-classification`, and `--skip-repair-loop`.
-
-When an interactive `specular run` has no `--guidance`, Specular asks before continuing. Non-interactive and batch runs print a warning and continue without waiting for input, so unattended jobs are not blocked.
+When an interactive `specular run` has no `--guidance`, Specular asks before continuing. Non-interactive and batch runs print a warning and continue.
 
 Use command-specific help for the authoritative option list:
 
@@ -543,14 +450,27 @@ Run it with:
 specular batch --queue /path/to/tasks.queue --workers 3
 ```
 
-The scheduler clones missing repositories under `case-studies/` and creates an isolated workspace for every task. See all scheduler options with `specular batch --help`.
-
-The scheduler owns `--run-id`, `--isolate`, and `--no-isolate` so that each task keeps a separate workspace. Do not include these flags in a queue; Specular rejects the queue and reports the affected line and flag.
+The scheduler clones missing repositories under `case-studies/` and gives every task its own isolated run. It sets `--run-id` and the isolation flags itself, so leave them out of the queue. See all options with `specular batch --help`.
 
 ## Progress and Logs
 
-Agent activity is printed during each step and written to its log. Silent periods do not produce inactivity reminders. Set `SPECULAR_PROGRESS=off` to disable live reporting. During or after a default isolated run, start with the run-level `index.md` to choose a target and browse its results; for a legacy single-target run, start with `.specular-output/index.md`. Use `pipeline-summary.md` for final deliverable status and `pipeline.log` for troubleshooting.
+Each step prints agent activity as it runs and writes it to its log; set `SPECULAR_PROGRESS=off` to turn the live output off. During or after a run, start with the run-level `index.md` (for a legacy single-target run, `.specular-output/index.md`). `pipeline-summary.md` has the final status, and `pipeline.log` the details for troubleshooting; starting or resuming a run appends to it, and it is never rotated. `confirmed-bugs.md` holds the current confirmation results.
 
-Starting or resuming a run appends to its existing `pipeline.log`. Each invocation has a unique ID, UTC start and end timestamps, and its final exit code. Previous output is retained without automatic rotation or cleanup.
+## Switching from Specula
 
-Use `confirmed-bugs.md` for current confirmation results. Existing per-finding `verdict.md` files are labelled as historical records without changing their original text. Each finding's `error.txt` retains timestamped errors across retries, including after a successful confirmation.
+Specular was formerly Specula. If you installed it under the old name, switch once:
+
+1. Let runs in progress finish first. Runs started before the switch cannot be resumed afterwards.
+2. Rename environment variables from `SPECULA_*` to `SPECULAR_*`, including GitHub Actions repository variables, and replace `specula ci` with `specular ci` in CI workflows. The updated [workflow template](../examples/ci/specular-ci.yml) runs on runners labeled `specular`. Specular stops and lists any old variable names it finds.
+3. If you used the sandbox, move its policy file with `mkdir -p ~/.specular && mv ~/.specula/sandbox.json ~/.specular/` (likewise for a project-level `.specula/sandbox.json`). Sandboxed runs refuse to start until you do.
+4. Update the checkout, replace the command, and refresh the agent integration:
+
+   ```bash
+   git pull
+   uv tool uninstall specula && uv tool install -e .
+   specular setup
+   ```
+
+   Setup also replaces the old Codex plugin. You can delete any leftover broken `specula-lite` skill link.
+
+Existing CI directories keep working. Helper scripts that agents wrote into a CI model may still refer to `.specula-output` or `SPECULA_*`; the first incremental run after the switch updates them.
