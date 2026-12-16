@@ -14,9 +14,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
+import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from specular import cli
 
@@ -118,6 +122,65 @@ class TestDispatch(CaptureExec):
         for cmd, script, _ in cli.COMMANDS:
             with self.subTest(cmd=cmd):
                 self.assertTrue((cli.SCRIPTS_DIR / script).is_file(), script)
+
+
+class TestTimeoutWarning(CaptureExec):
+    WARNING = (
+        "WARNING: GNU timeout is not on PATH; agents need it to bound long commands. "
+        "Install it with: brew install coreutils\n"
+    )
+
+    def _main(self, argv: list[str], *, platform: str, timeout: str | None) -> str:
+        err = io.StringIO()
+        with (
+            mock.patch.object(sys, "platform", platform),
+            mock.patch.object(shutil, "which", return_value=timeout) as which,
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(cli.main(argv), 0)
+        if err.getvalue():
+            which.assert_called_once_with("timeout")
+        return err.getvalue()
+
+    def test_agent_commands_warn_on_macos_without_timeout(self) -> None:
+        for cmd in sorted(cli.AGENT_COMMANDS):
+            with self.subTest(cmd=cmd):
+                self.execs.clear()
+                self.assertEqual(self._main([cmd, "x|y|z|w"], platform="darwin", timeout=None), self.WARNING)
+                self.assertEqual(len(self.execs), 1)
+
+    def test_agent_commands_are_dispatched_commands(self) -> None:
+        self.assertLessEqual(cli.AGENT_COMMANDS, {cmd for cmd, _, _ in cli.COMMANDS})
+
+    def test_no_warning_when_timeout_is_found(self) -> None:
+        self.assertEqual(self._main(["run"], platform="darwin", timeout="/opt/homebrew/bin/timeout"), "")
+
+    def test_no_warning_off_macos(self) -> None:
+        self.assertEqual(self._main(["run"], platform="linux", timeout=None), "")
+
+    def test_no_warning_for_commands_without_agents(self) -> None:
+        for cmd in ("ci-result", "findings", "setup"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self._main([cmd], platform="darwin", timeout=None), "")
+
+    def test_no_warning_for_help(self) -> None:
+        for flag in ("-h", "--help"):
+            with self.subTest(flag=flag):
+                self.assertEqual(self._main(["run", flag], platform="darwin", timeout=None), "")
+
+    @unittest.skipUnless(
+        sys.platform == "darwin" and shutil.which("timeout", path="/usr/bin:/bin") is None,
+        "needs macOS without timeout in /usr/bin:/bin",
+    )
+    def test_warning_is_written_before_exec(self) -> None:
+        r = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "src/specular/cli.py"), "classify", "--no-such-option"],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PATH": "/usr/bin:/bin"},
+            timeout=30,
+        )
+        self.assertTrue(r.stderr.startswith(self.WARNING), r.stderr)
 
 
 class TestShim(unittest.TestCase):

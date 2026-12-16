@@ -16,6 +16,7 @@ shim from any checkout), not from a plain wheel install.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -48,6 +49,10 @@ COMMANDS: list[tuple[str, str, str]] = [
     ("setup", "infra/setup.sh", "Install Specular agent skills + MCP tools"),
 ]
 
+AGENT_COMMANDS = frozenset(
+    {"run", "ci", "batch", "analyze", "specgen", "harness", "validate", "confirm", "classify", "review"}
+)
+
 
 def help_text() -> str:
     width = max(len(cmd) for cmd, _, _ in COMMANDS)
@@ -73,6 +78,16 @@ def _exec(argv: list[str]) -> int:
     os.execvp(argv[0], argv)  # noqa: S606  # never returns
 
 
+def warn_without_timeout(command: str, args: list[str]) -> None:
+    if sys.platform != "darwin" or command not in AGENT_COMMANDS or "-h" in args or "--help" in args:
+        return
+    if shutil.which("timeout") is None:
+        sys.stderr.write(
+            "WARNING: GNU timeout is not on PATH; agents need it to bound long commands. "
+            "Install it with: brew install coreutils\n"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     rename_check.exit_on_legacy_settings()
     exit_on_invalid_switches()
@@ -86,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     sub, rest = args[0], args[1:]
     for cmd, script, _ in COMMANDS:
         if sub == cmd:
+            warn_without_timeout(sub, rest)
             return _exec(["bash", str(SCRIPTS_DIR / script), *rest])
     sys.stderr.write(f"{PROG}: unknown command '{sub}'\n\n")
     sys.stderr.write(help_text())
