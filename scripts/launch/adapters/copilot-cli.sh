@@ -60,7 +60,7 @@ for arg in "$@"; do
     --system-prompt-file=*) system_prompt_file="${arg#*=}"; system_prompt_file_set=true ;;
     --background)    BACKGROUND=true ;;
     --help|-h)
-      sed -n '2,/^$/{ s/^# //; s/^#//; p }' "$0"
+      sed -n '2,/^$/{ s/^# //; s/^#//; p; }' "$0"
       exit 0
       ;;
     *) echo "copilot-cli adapter: unknown option: $arg" >&2; exit 1 ;;

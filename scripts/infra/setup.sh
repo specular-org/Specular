@@ -362,6 +362,10 @@ if ! command_exists python3; then
   print_error "Python 3 is required but not found"
   exit 1
 fi
+if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+  print_error "Python 3.10 or newer is required (python3 on PATH is $(python3 --version 2>&1) at $(command -v python3)). Install Python 3.10 or newer, put it first on PATH, and run specular setup again."
+  exit 1
+fi
 print_success "Python found: $(python3 --version 2>&1)"
 
 if ! command_exists java; then

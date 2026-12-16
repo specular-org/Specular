@@ -48,6 +48,8 @@ Invoked by file path, never `-m` (see adapters/claude-code.sh for why).
 Stdlib-only; runs under any python3 >= 3.10.
 """
 
+from __future__ import annotations
+
 import contextlib
 import json
 import os

@@ -36,7 +36,7 @@ class LiteSkillTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.installed = self.root / "installed skill"
         shutil.copytree(SKILL, self.installed, ignore=shutil.ignore_patterns("__pycache__"))
         self.cache = self.root / "cache"
@@ -234,7 +234,7 @@ class LiteRunnerTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.runner = self.root / "tlc.py"
         shutil.copyfile(SKILL / "scripts/tlc.py", self.runner)
         self.java = self.root / "fake java"

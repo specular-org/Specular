@@ -407,7 +407,10 @@ class TestIndexSafety(OutputIndexCase):
         repro = work_dir / "repro"
         repro.mkdir()
         raw_path = os.fsencode(repro) + b"/test_bugMC-1_" + bytes([0xFF]) + b".py"
-        descriptor = os.open(raw_path, os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            descriptor = os.open(raw_path, os.O_WRONLY | os.O_CREAT, 0o600)
+        except OSError as error:
+            self.skipTest(f"the file system refuses a non-UTF-8 file name: {error}")
         os.close(descriptor)
 
         rendered = oi.render_target_index("demo", work_dir)

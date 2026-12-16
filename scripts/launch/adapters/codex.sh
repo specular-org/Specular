@@ -69,7 +69,7 @@ for arg in "$@"; do
     --resume-state=*) RESUME_STATE="${arg#*=}"; RESUME_STATE_SET=true ;;
     --system-prompt-file=*) system_prompt_file="${arg#*=}"; system_prompt_file_set=true ;;
     --help|-h)
-      sed -n '2,/^$/{ s/^# //; s/^#//; p }' "$0"
+      sed -n '2,/^$/{ s/^# //; s/^#//; p; }' "$0"
       exit 0
       ;;
     *) echo "codex adapter: unknown option: $arg" >&2; exit 1 ;;

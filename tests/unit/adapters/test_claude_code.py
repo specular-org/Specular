@@ -7,11 +7,13 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from typing import Any, TypedDict
 
 from specular.adapters import claude_code
+from specular.adapters.utils.resume import RESUME_STATE_FAILURE_RC
 from specular.adapters.utils.transient import TRANSIENT_FAILURE_RC
 
 from .harness import (
@@ -170,6 +172,51 @@ class ClaudeCodeAdapter(AdapterCase):
         self.assertIn("--verbose", result["argv"])
         self.assertEqual(json.loads(state.read_text())["session_id"], session_id)
         self.assertEqual(list(base.glob("specular-claude-activity-*.jsonl")), [])
+
+    def test_session_change_on_resume_stops_the_cli_at_once(self) -> None:
+        base = self.sandbox()
+        state = base / "resume.json"
+        state.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "adapter": "claude-code",
+                    "session_id": "recorded",
+                    "cwd": str(base),
+                    "model": "",
+                    "effort": "max",
+                }
+            )
+        )
+        bindir = base / "bin"
+        bindir.mkdir()
+        # Like `claude --resume --fork-session`: a new ID on the first event, then
+        # work that would outlast the test unless the adapter stops it.
+        fake = bindir / "claude"
+        fake.write_text(
+            "#!/bin/bash\n"
+            'printf "%s\\n" "$@" > "$ADAPTER_ARGV_FILE"\n'
+            "cat > /dev/null\n"
+            """printf '%s\\n' '{"type":"system","subtype":"init","session_id":"forked"}'\n"""
+            "exec sleep 60\n"
+        )
+        fake.chmod(0o755)
+        started = time.monotonic()
+        result = self.run_adapter(
+            self.CMD,
+            [*self.base_flags(base), f"--resume-state={state}"],
+            fake_name="claude",
+            fixture_text="",
+            with_fake=False,
+            env_extra={"PATH": f"{bindir}:/usr/bin:/bin"},
+            timeout=30,
+            run_dir=base,
+        )
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(result["returncode"], RESUME_STATE_FAILURE_RC, result["stderr"])
+        self.assertEqual(result["argv"][result["argv"].index("--resume") + 1], "recorded")
+        self.assertIn("changed session ID from 'recorded' to 'forked'", result["stderr"])
+        self.assertEqual(json.loads(state.read_text())["session_id"], "recorded")
 
     def test_resume_state_binding_mismatch_fails_before_claude_launch(self) -> None:
         base = self.sandbox()

@@ -425,9 +425,9 @@ When a run was created with `--guidance`, an omitted flag on resume reuses the s
 
 After the resumed phase finishes, later phases follow the skip options on the current command.
 
-If the previous phase or agent is still running, Specular refuses the attach. Wait for it to finish or stop it before retrying.
+If the previous phase or agent is still running, for example after `specular` itself was stopped, Specular refuses the attach and lists the processes that still hold the run. Wait for them to finish or stop them before retrying.
 
-Only unfinished conversations can be resumed. If resume state is unavailable, Specular stops instead of silently starting a new conversation. To keep the run's files but start with a fresh agent context, add `--fresh-context` and use skip flags to choose where to restart:
+Only unfinished conversations can be resumed. If resume state is unavailable, Specular stops instead of silently starting a new conversation. To keep the run's files but start with a fresh agent context, add `--fresh-context`. Without skip flags it restarts from code analysis, so skip the phases before the one you want:
 
 ```bash
 specular run --run-id=my-run --fresh-context --skip-analysis --skip-specgen --skip-harness

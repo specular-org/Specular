@@ -83,7 +83,7 @@ def _scripted_policy_adapter(root: Path, returncodes: list[int]) -> tuple[Path, 
         "  --log=*) log=${arg#*=} ;;\n"
         "esac; done\n"
         'printf x >> "$COUNT_FILE"\n'
-        'attempt=$(wc -c < "$COUNT_FILE")\n'
+        'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
         'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
         'case "$attempt" in\n'
         f"{cases}\n"
@@ -140,7 +140,7 @@ def _git_repo(path: Path) -> Path:
 
 class ConfirmCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.mkdtemp()
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         # Pipelines under test also set variables such as SPECULAR_TLC_SCOPE; restore all of them.
         environment = mock.patch.dict(os.environ, {"SPECULAR_RUN_DIR": self.tmp})
@@ -1531,7 +1531,7 @@ class TestDriver(ConfirmCase):
             "    ;;\n"
             "  turn02_B.prompt.md)\n"
             '    printf x >> "$CAPTURE/b-count"\n'
-            '    attempt=$(wc -c < "$CAPTURE/b-count")\n'
+            '    attempt=$(wc -c < "$CAPTURE/b-count" | tr -d " ")\n'
             '    pwd >> "$CAPTURE/b-cwds"\n'
             '    repo=$(cat "$CAPTURE/repo-path")\n'
             '    test -f "$repo/lease-marker"\n'
@@ -1606,7 +1606,7 @@ class TestDriver(ConfirmCase):
             "    ;;\n"
             "  turn02_B.prompt.md)\n"
             '    printf x >> "$CAPTURE/b-count"\n'
-            '    attempt=$(wc -c < "$CAPTURE/b-count")\n'
+            '    attempt=$(wc -c < "$CAPTURE/b-count" | tr -d " ")\n'
             '    pwd >> "$CAPTURE/b-cwds"\n'
             '    repo=$(cat "$CAPTURE/repo-path")\n'
             '    test -f "$repo/lease-marker"\n'
@@ -1710,7 +1710,7 @@ class TestDriver(ConfirmCase):
             "    ;;\n"
             "  turn04_B.prompt.md)\n"
             '    printf x >> "$CAPTURE/b-count"\n'
-            '    attempt=$(wc -c < "$CAPTURE/b-count")\n'
+            '    attempt=$(wc -c < "$CAPTURE/b-count" | tr -d " ")\n'
             '    pwd >> "$CAPTURE/b-cwds"\n'
             '    if [ "$attempt" -eq 1 ]; then\n'
             '      printf "damaged by interrupted B\\n" > "$fdir/repair-request.body.md"\n'
@@ -2052,7 +2052,7 @@ class TestDriver(ConfirmCase):
             "  --resume-state=*) resume=${arg#*=} ;;\n"
             "esac; done\n"
             'printf x >> "$COUNT"\n'
-            'attempt=$(wc -c < "$COUNT")\n'
+            'attempt=$(wc -c < "$COUNT" | tr -d " ")\n'
             '{ pwd -P; printf "%s\\n" "$PWD"; } > "$CAPTURE/cwd-$attempt"\n'
             'printf "%s\\n" "$attempt" >> relative-touch\n'
             'case "$attempt" in\n'
@@ -2130,7 +2130,7 @@ class TestDriver(ConfirmCase):
             "  --resume-state=*) resume=${arg#*=} ;;\n"
             "esac; done\n"
             'printf x >> "$CAPTURE/consolidate-count"\n'
-            'attempt=$(wc -c < "$CAPTURE/consolidate-count")\n'
+            'attempt=$(wc -c < "$CAPTURE/consolidate-count" | tr -d " ")\n'
             'cp "$prompt" "$CAPTURE/consolidate-prompt-$attempt"\n'
             'if [ "$attempt" -eq 1 ]; then\n'
             '  printf PARTIAL-CANDIDATES > "$CANDIDATES"\n'
@@ -2177,7 +2177,7 @@ class TestDriver(ConfirmCase):
             "  --resume-state=*) resume=${arg#*=} ;;\n"
             "esac; done\n"
             'printf x >> "$CAPTURE/consolidate-count"\n'
-            'attempt=$(wc -c < "$CAPTURE/consolidate-count")\n'
+            'attempt=$(wc -c < "$CAPTURE/consolidate-count" | tr -d " ")\n'
             'cp "$prompt" "$CAPTURE/consolidate-prompt-$attempt"\n'
             'if [ "$attempt" -eq 1 ]; then\n'
             '  printf PARTIAL-CANDIDATES > "$CANDIDATES"\n'
@@ -2351,7 +2351,7 @@ class TestDriver(ConfirmCase):
             "esac; done\n"
             'fid=$(basename "$(dirname "$prompt")")\n'
             'printf x >> "$CAPTURE/$fid.count"\n'
-            'attempt=$(wc -c < "$CAPTURE/$fid.count")\n'
+            'attempt=$(wc -c < "$CAPTURE/$fid.count" | tr -d " ")\n'
             'cp "$prompt" "$CAPTURE/$fid-prompt-$attempt"\n'
             'if [ -f "$resume" ]; then cp "$resume" "$CAPTURE/$fid-resume-$attempt"; fi\n'
             'if [ "$attempt" -eq 1 ]; then\n'
@@ -2491,7 +2491,7 @@ class TestDriver(ConfirmCase):
             'fid=$(basename "$(dirname "$prompt")")\n'
             'printf \'%s\\n\' "$fid" >> "$CAPTURE/calls"\n'
             'printf x >> "$CAPTURE/$fid.count"\n'
-            'attempt=$(wc -c < "$CAPTURE/$fid.count")\n'
+            'attempt=$(wc -c < "$CAPTURE/$fid.count" | tr -d " ")\n'
             'code=$(sed -n "${attempt}p" "$CAPTURE/plan-$fid")\n'
             'if [ "${code:-0}" -ne 0 ]; then\n'
             '  if [ -n "$resume" ]; then printf "session-%s" "$fid" > "$resume"; fi\n'

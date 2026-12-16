@@ -127,6 +127,27 @@ class TestSetupHelp(unittest.TestCase):
                         self.assertEqual((result.returncode, result.stdout, result.stderr), (2, "", expected_error))
                         self.assert_no_setup_side_effects(root, env, sentinel)
 
+    def test_python_older_than_310_fails_before_any_setup_side_effect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, setup, env, sentinel = self.make_checkout(root)
+            shutil.copy2(COPILOT_MCP_HELPER, root / "scripts/infra/copilot_mcp.sh")
+            python = root / "bin" / "python3"
+            python.write_text('#!/bin/sh\necho "Python 3.9.6"\nexit 1\n')
+            python.chmod(0o755)
+
+            result = subprocess.run(
+                ["bash", str(setup)], cwd=root, env=env, capture_output=True, text=True, timeout=5, check=False
+            )
+
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(
+                f"Python 3.10 or newer is required (python3 on PATH is Python 3.9.6 at {python}). "
+                "Install Python 3.10 or newer, put it first on PATH, and run specular setup again.",
+                result.stdout,
+            )
+            self.assert_no_setup_side_effects(root, env, sentinel)
+
 
 class TestSetupAgentDetection(unittest.TestCase):
     AGENT_PROMPTS = {

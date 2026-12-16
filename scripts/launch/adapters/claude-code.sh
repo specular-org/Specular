@@ -13,7 +13,7 @@
 # ahead of stdlib on sys.path (the pipeline runs from the analyzed repo, so a
 # top-level json.py there would shadow `import json` inside the adapter). Path
 # invocation pins sys.path[0] to the adapter's own directory and touches no env.
-# Stdlib-only; runs under any python3 >= 3.10 (PEP 604 unions), no install or
+# Stdlib-only; runs under any python3 >= 3.10, no install or
 # active venv needed.
 set -euo pipefail
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
