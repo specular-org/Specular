@@ -29,7 +29,7 @@ class RunModelCheckTests(unittest.TestCase):
     def setUp(self) -> None:
         self._temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self._temporary.cleanup)
-        self.root = Path(self._temporary.name)
+        self.root = Path(self._temporary.name).resolve()
         self.work = self.root / "work"
         self.bin = self.root / "bin"
         self.tmp = self.root / "tmp"

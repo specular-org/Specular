@@ -4016,6 +4016,28 @@ class TestRunLauncherExitCodes(TmpCwd):
     def test_plain_failure_passes_through(self) -> None:
         self.assertEqual(self._launch("exit 7\n"), 7)
 
+    def test_session_change_names_the_fresh_context_restart(self) -> None:
+        p = self._pipeline("exit 79\n")
+        p.run_id = "my-run"
+        skips = "--skip-analysis --skip-specgen --skip-harness"
+        for phase, command in (
+            ("phase3", f"specular run --run-id=my-run --fresh-context {skips}\n"),
+            ("phase1", "specular run --run-id=my-run --fresh-context\n"),
+            ("phase4a", None),  # no single restart point; only the docs pointer
+        ):
+            with self.subTest(phase=phase):
+                p._resource_phase_key = phase
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+                    p._run_launcher("fake.sh", [])
+                self.assertEqual(ctx.exception.code, 79)
+                self.assertIn("did not continue the recorded session", out.getvalue())
+                self.assertIn('See "Resuming a Run" in docs/Usage.md.', out.getvalue())
+                if command is None:
+                    self.assertNotIn("--fresh-context", out.getvalue())
+                else:
+                    self.assertIn(command, out.getvalue())
+
     def test_rate_limit_is_not_retried_at_whole_phase_scope(self) -> None:
         runs = self.tmp / "runs"
         p = self._pipeline(f'printf x >> "{runs}"\nexit 75\n')
@@ -4057,7 +4079,7 @@ class TestRunLauncherExitCodes(TmpCwd):
         run_dir = self.tmp / "run"
         run_dir.mkdir()
         p = self._pipeline(
-            f'lock_state=$(test -e "/proc/self/fd/$SPECULAR_RUN_LOCK_FD" && printf open)\n'
+            f'lock_state=$(test -e "/dev/fd/$SPECULAR_RUN_LOCK_FD" && printf open)\n'
             f'printf \'%s\\n\' "$PWD" "$SPECULAR_RESOURCE_ROOT" "$SPECULAR_RESOURCE_INVOCATION" '
             f'"$SPECULAR_RESOURCE_PHASE" "$lock_state" > "{captured}"\n'
         )
@@ -4448,7 +4470,10 @@ class TestMainTeeTeardown(TmpCwd):
     @unittest.skipUnless(os.name == "posix", "surrogateescaped paths are a POSIX behavior")
     def test_terminal_guide_preserves_undecodable_path_bytes(self) -> None:
         raw_cwd = os.fsencode(self.tmp) + b"/bad-\xff"
-        os.mkdir(raw_cwd)
+        try:
+            os.mkdir(raw_cwd)
+        except OSError as error:
+            self.skipTest(f"the file system refuses a non-UTF-8 file name: {error}")
         driver = self.tmp / "byte-driver.py"
         driver.write_text(
             "import sys\n"

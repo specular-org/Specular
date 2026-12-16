@@ -45,7 +45,13 @@ if __package__:
         looks_policy_blocked,
         refusal_policy_block,
     )
-    from .utils.resume import ResumeStateError, capture_session_id, read_session_id
+    from .utils.resume import (
+        RESUME_STATE_FAILURE_RC,
+        ResumeStateError,
+        SessionChangedError,
+        capture_session_id,
+        read_session_id,
+    )
     from .utils.run_lock import inherited_run_lock_fds
     from .utils.sandbox import wrap as _maybe_wrap_sandbox
     from .utils.switches import on as switch_on
@@ -73,7 +79,9 @@ else:
         refusal_policy_block,
     )
     from utils.resume import (  # type: ignore[import-not-found, no-redef]
+        RESUME_STATE_FAILURE_RC,
         ResumeStateError,
+        SessionChangedError,
         capture_session_id,
         read_session_id,
     )
@@ -676,6 +684,7 @@ def main(argv: list[str]) -> int:
         activity_failed = False
         stream_failed = False
         stream_resume_failed = False
+        session_changed = False
         stream_terminal_record: object | None = None
         stream_policy_block_error: str | None = None
         stream_plain_policy_block_error: str | None = None
@@ -720,16 +729,25 @@ def main(argv: list[str]) -> int:
                 try:
                     session_capture: Callable[[str], None] | None = None
                     if resume_state:
+                        cli = proc
 
                         def explicit_capture(session_id: str) -> None:
-                            capture_session_id(
-                                resume_state,
-                                adapter="claude-code",
-                                session_id=session_id,
-                                cwd=os.getcwd(),
-                                model=model,
-                                effort=effort,
-                            )
+                            nonlocal session_changed
+                            try:
+                                capture_session_id(
+                                    resume_state,
+                                    adapter="claude-code",
+                                    session_id=session_id,
+                                    cwd=os.getcwd(),
+                                    model=model,
+                                    effort=effort,
+                                )
+                            except SessionChangedError:
+                                # Work in the other session can never be accepted for
+                                # this turn: stop the CLI now and keep draining it.
+                                session_changed = True
+                                cli.terminate()
+                                raise
 
                         session_capture = explicit_capture
                     stream_status = stream_events(
@@ -871,6 +889,8 @@ def main(argv: list[str]) -> int:
             postprocess_failed = True
             print(f"claude-code adapter: usage write failed: {e}", file=sys.stderr)
 
+        if session_changed:
+            return RESUME_STATE_FAILURE_RC
         if stream_resume_failed or resume_postprocess_failed:
             return 1
         if rate_limited:

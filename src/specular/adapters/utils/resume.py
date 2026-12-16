@@ -21,14 +21,19 @@ from typing import Any
 SCHEMA_VERSION = 1
 MAX_STATE_BYTES = 64 * 1024
 MAX_SESSION_ID_CHARS = 1024
-# Private event-stream status. Shell adapters normalize this to a generic
-# failure before returning to the phase runner; it must never be confused with
-# native rate-limit (75) or policy (76) statuses.
+# Event-stream status for a resume-state failure; it must never be confused
+# with native rate-limit (75) or policy (76) statuses. The Claude Code adapter
+# returns it to the phase runner when the CLI continued another session
+# (SessionChangedError); shell adapters still normalize it to a generic failure.
 RESUME_STATE_FAILURE_RC = 79
 
 
 class ResumeStateError(ValueError):
     """A resume-state file is unsafe, corrupt, or belongs to another run."""
+
+
+class SessionChangedError(ResumeStateError):
+    """The agent CLI reported a different session than the one recorded."""
 
 
 def _text(value: str | None) -> str:
@@ -164,7 +169,7 @@ def capture_session_id(
             codex_profile=codex_profile,
         )
         if bound != session_id:
-            raise ResumeStateError(f"resume state {state_path} changed session ID from {bound!r} to {session_id!r}")
+            raise SessionChangedError(f"resume state {state_path} changed session ID from {bound!r} to {session_id!r}")
         return True
 
     if accept_existing():

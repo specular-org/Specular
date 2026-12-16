@@ -545,7 +545,7 @@ class CliE2E(unittest.TestCase):
             'case "$SPECULAR_PHASE" in\n'
             "  spec_validation)\n"
             '    printf x >> "$0.validation-count"\n'
-            '    attempt=$(wc -c < "$0.validation-count")\n'
+            '    attempt=$(wc -c < "$0.validation-count" | tr -d " ")\n'
             '    if [ "$attempt" -eq 1 ]; then\n'
             '      printf "validation-session\n" > "$resume"\n'
             '      printf "interrupted\n" > "$log"\n'

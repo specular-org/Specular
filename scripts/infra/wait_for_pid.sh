@@ -7,9 +7,10 @@
 # test harnesses, etc.
 #
 # Blocks on the PID itself via `tail --pid`, so any kind of exit (natural,
-# SIGTERM, SIGKILL, OOM) unblocks it. An outer timeout bounds the wait as
-# a backstop. Use this instead of marker-based polling — a subprocess that
-# is signaled never writes its natural-termination marker.
+# SIGTERM, SIGKILL, OOM) unblocks it. Without GNU `tail` or `timeout`
+# (stock macOS) it checks the PID once a second instead. An outer timeout
+# bounds the wait as a backstop. Use this instead of marker-based polling —
+# a subprocess that is signaled never writes its natural-termination marker.
 #
 # Usage:
 #   wait_for_pid.sh --pid-file PATH [--timeout DUR] [--log PATH] [--quiet]
@@ -39,7 +40,7 @@ LOG_FILE=""
 QUIET=0
 
 usage() {
-    sed -n '3,30p' "$0"
+    sed -n '3,31p' "$0"
     exit 2
 }
 
@@ -71,6 +72,37 @@ fi
 if ! [[ "$PID" =~ ^[0-9]+$ ]]; then
     echo "wait_for_pid.sh: invalid pid: '$PID'" >&2
     exit 2
+fi
+
+# A timeout(1) duration in whole seconds, rounded up; 0 means no timeout.
+duration_seconds() {
+    local re='^\+?([0-9]*\.?[0-9]*)([eE][+-]?[0-9]+)?([smhd]?)$' number exponent unit
+    case "${1%[smhd]}" in inf | infinity) echo 0; return 0 ;; esac
+    [[ "$1" =~ $re ]] || return 1
+    number="${BASH_REMATCH[1]}"
+    exponent="${BASH_REMATCH[2]}"
+    unit="${BASH_REMATCH[3]}"
+    [[ "$number" =~ [0-9] ]] || return 1
+    number="$number$exponent"
+    case "$unit" in
+        m) unit=60 ;;
+        h) unit=3600 ;;
+        d) unit=86400 ;;
+        *) unit=1 ;;
+    esac
+    awk -v n="$number" -v u="$unit" 'BEGIN { s = n * u; w = int(s); if (w < s) w++; print w }'
+}
+
+USE_TAIL=0
+TIMEOUT_SECS=0
+if tail --pid="$$" -n 0 /dev/null >/dev/null 2>&1 \
+    && { [[ "$TIMEOUT_DUR" == "none" ]] || command -v timeout >/dev/null 2>&1; }; then
+    USE_TAIL=1
+elif [[ "$TIMEOUT_DUR" != "none" ]]; then
+    if ! TIMEOUT_SECS=$(duration_seconds "$TIMEOUT_DUR"); then
+        echo "wait_for_pid.sh: invalid timeout: '$TIMEOUT_DUR'" >&2
+        exit 2
+    fi
 fi
 
 summarize_log() {
@@ -110,7 +142,16 @@ fi
 START_TS=$(date +%s)
 echo "wait_for_pid.sh: waiting on pid $PID (timeout=$TIMEOUT_DUR)"
 
-if [[ "$TIMEOUT_DUR" == "none" ]]; then
+if [[ $USE_TAIL -eq 0 ]]; then
+    RC=0
+    while kill -0 "$PID" 2>/dev/null; do
+        if (( TIMEOUT_SECS > 0 && $(date +%s) - START_TS > TIMEOUT_SECS )); then
+            RC=124
+            break
+        fi
+        sleep 1
+    done
+elif [[ "$TIMEOUT_DUR" == "none" ]]; then
     tail --pid="$PID" -f /dev/null
     RC=0
 else

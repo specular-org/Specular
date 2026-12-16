@@ -54,6 +54,7 @@ from specular import (
     rules,
 )
 from specular import quota as _quota
+from specular.adapters.utils.resume import RESUME_STATE_FAILURE_RC
 from specular.adapters.utils.run_lock import inherited_run_lock_fds
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
@@ -132,6 +133,14 @@ SPECULAR_ROOT = SCRIPT_DIR.parent.parent
 LAUNCH_DIR = SPECULAR_ROOT / "scripts" / "launch"
 USAGE_SCRIPT = SPECULAR_ROOT / "scripts" / "exp" / "usage.sh"
 PHASE_TERMINATION_GRACE_SECONDS = 3.0
+# Skip options that make a fresh-context run start at each phase.
+FRESH_START_SKIPS = {
+    "phase1": (),
+    "phase2": ("--skip-analysis",),
+    "phase2_5": ("--skip-analysis", "--skip-specgen"),
+    "phase3": ("--skip-analysis", "--skip-specgen", "--skip-harness"),
+    "phase4b": ("--skip-analysis", "--skip-specgen", "--skip-harness", "--skip-validate", "--skip-confirmation"),
+}
 
 USAGE = """
 Full Specular pipeline: Code Analysis → Spec Generation → Harness Generation → Validation + Bug Hunting → Bug Confirmation → Bug Classification
@@ -3598,7 +3607,24 @@ class Pipeline:
         # launcher would also re-run successful targets and can starve later
         # targets forever when each quota window only covers a batch prefix.
         code = 128 - returncode if returncode < 0 else returncode
+        if code == RESUME_STATE_FAILURE_RC:
+            self._explain_session_change()
         raise SystemExit(code)
+
+    def _explain_session_change(self) -> None:
+        """Name the way out when the agent CLI cannot continue the recorded session."""
+        log("The agent CLI did not continue the recorded session, so this phase cannot be resumed.")
+        skips = FRESH_START_SKIPS.get(self._resource_phase_key or "")
+        if (
+            self.run_id
+            and skips is not None
+            and self.orchestration == "phased"
+            and not self.ci_init
+            and not self.byom_path
+        ):
+            log("To restart the phase in a new agent session (files are kept; the agent's conversation is lost), run:")
+            log("  " + " ".join(["specular run", f"--run-id={self.run_id}", "--fresh-context", *skips]))
+        log('See "Resuming a Run" in docs/Usage.md.')
 
     def _resource_names_from_args(self, args: list[str]) -> list[str]:
         known_names = self._index_names()
