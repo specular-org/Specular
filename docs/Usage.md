@@ -5,7 +5,7 @@
 ### Supported platforms
 
 - **Linux:** supported directly.
-- **macOS:** supported. Specular's skills have agents wrap long commands in GNU `timeout`, which macOS does not ship; install it with `brew install coreutils`. Commands that start agents warn when `timeout` is not on `PATH`.
+- **macOS:** supported. Agents need GNU `timeout`; install it with `brew install coreutils`.
 - **Windows:** use [WSL2](https://learn.microsoft.com/windows/wsl/install) and run Specular inside its Linux environment. Native Windows terminals are not supported because the launchers and setup use Bash and other POSIX tools.
 
 When using WSL2, install the prerequisites and agent CLI inside WSL2, then clone and run Specular there. The target repository must also be accessible from that environment.
