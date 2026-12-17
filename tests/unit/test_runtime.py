@@ -58,6 +58,60 @@ def test_discover_and_reuse_without_subprocesses(tools: runtime.Runtime) -> None
     assert set(tools.inspect()) == {"cfa", "tlc_tools"}
 
 
+def test_selected_conflict_is_not_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    config = tmp_path / "config.toml"
+    entries = {name: registrations.expected(tmp_path, name) for name in registrations.SERVERS}
+    entries["tracedebugger"]["command"] = "/other/python"
+    original = "".join(
+        f'[mcp_servers.{name}]\ncommand = "{entry["command"]}"\nargs = {json.dumps(entry["args"])}\n'
+        f'[mcp_servers.{name}.env]\nSPECULAR_ROOT = "{tmp_path}"\n'
+        for name, entry in entries.items()
+    )
+    config.write_text(original)
+    assert not registrations.diagnose(tmp_path, tmp_path)
+    registrations.remember(tmp_path, config)
+    assert registrations.diagnose(tmp_path, tmp_path)
+    assert config.read_text() == original
+    config.write_text("invalid TOML")
+    assert registrations.diagnose(tmp_path, tmp_path)
+
+
+def test_plugin_checks_effective_conflicts_without_requiring_standalone_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    path = tmp_path / "config.toml"
+    registrations.remember(tmp_path, path, plugin=True)
+    with patch("specular.skill_refs.codex_plugin_status", return_value="enabled") as status:
+        assert not registrations.diagnose(tmp_path, tmp_path)
+        status.return_value = "unknown"
+        assert registrations.diagnose(tmp_path, tmp_path)
+        status.return_value = "enabled"
+        path.write_text('[mcp_servers.tracedebugger]\ncommand = "/other/server"')
+        assert registrations.diagnose(tmp_path, tmp_path)
+        path.unlink()
+        registrations.remember(tmp_path, path)
+        assert registrations.diagnose(tmp_path, tmp_path)
+        assert status.call_count == 3
+
+
+def test_claude_inspection_uses_selected_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_ALIAS", "work profile")
+    project = tmp_path / "two words"
+    registrations.show_claude_profile(project, "claude")
+    message = capsys.readouterr().out
+    assert f"Configuration (user): {tmp_path}/.work profile/.claude.json" in message
+    assert f"CLAUDE_CONFIG_DIR='{tmp_path}/.work profile' claude mcp get tracedebugger" in message
+    registrations.show_claude_profile(project, "project")
+    assert f"cd '{project}' && CLAUDE_CONFIG_DIR=" in capsys.readouterr().out
+
+
 def test_missing_or_damaged_state_is_not_proof_of_readiness(tools: runtime.Runtime) -> None:
     tools.state.parent.mkdir()
     tools.state.write_text("{")

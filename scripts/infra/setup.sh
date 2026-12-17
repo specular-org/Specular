@@ -49,7 +49,6 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
-SKILL_SETUP_INCOMPLETE=false
 agent_warning=false
 configured=()
 incomplete=()
@@ -161,13 +160,14 @@ setup_skills() {
   print_status "Installing Specular skills into $target_dir..."
   # Isolated mode keeps the caller's CWD and PYTHONPATH from shadowing trusted setup code.
   if python3 -I "$PROJECT_ROOT/src/specular/skill_install.py" "${install_args[@]}"; then
-    python3 -I -B "$SCRIPT_DIR/runtime_setup.py" skills "$LOCAL_ROOT" "$target_dir" "$@" ||
-      print_warning "Could not record the skills for setup --check."
     print_success "Skills configured in $target_dir"
   else
-    SKILL_SETUP_INCOMPLETE=true
     print_warning "Specular skill installation is incomplete in $target_dir"
+    # Keep the original scope on record if the migration did not finish.
+    set --
   fi
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" skills "$LOCAL_ROOT" "$target_dir" "$@" ||
+    print_warning "Could not record the skills for setup --check."
 }
 
 warn_local_skills_scope() {
@@ -313,9 +313,16 @@ setup_codex_plugin() {
   local plugin_root="$2"
 
   print_status "Generating Specular Codex plugin..."
-  python3 -I "$SCRIPT_DIR/setup_codex_plugin.py" \
+  if ! python3 -I "$SCRIPT_DIR/setup_codex_plugin.py" \
     --project-root "$project_root" \
-    --plugin-root "$plugin_root"
+    --plugin-root "$plugin_root"; then
+    print_warning "Codex plugin installation failed."
+  fi
+  if ! python3 -I -B "$SCRIPT_DIR/runtime_setup.py" plugin "$LOCAL_ROOT"; then
+    print_warning "Cannot verify the Codex plugin or its MCP servers."
+    return 0
+  fi
+  if [[ "$agent_warning" == true ]]; then return 0; fi
   print_success "Codex plugin configured: specular-codex@specular"
   print_status "Rerun specular setup and choose 'plugin' again to update the Codex plugin."
 }
@@ -440,6 +447,10 @@ elif ask_yn "Install Specular for Claude Code?"; then
       setup_claude_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server" "project"
     done
   fi
+  profile=claude
+  if [[ "$scope" == local ]]; then profile=project; fi
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" claude-profile "$LOCAL_ROOT" "$profile" ||
+    print_warning "Cannot inspect the Claude Code profile."
   record_agent claude-code
 else
   print_status "Skipped Claude Code."
@@ -597,4 +608,4 @@ if (( ${#configured[@]} )); then
 elif (( ! ${#incomplete[@]} )); then
   echo "No agents configured. Install a supported agent CLI or select one when you run specular setup again."
 fi
-if [[ "$SKILL_SETUP_INCOMPLETE" == true ]]; then exit 1; fi
+if (( ${#incomplete[@]} )); then exit 3; fi

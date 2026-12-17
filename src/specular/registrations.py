@@ -6,6 +6,7 @@ import hashlib
 import importlib
 import json
 import os
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -26,16 +27,25 @@ def receipt(root: Path, path: Path) -> Path:
     return layout.state_dir(root) / "integrations" / key
 
 
-def remember(root: Path, path: Path) -> None:
+def remember(root: Path, path: Path, *, plugin: bool = False) -> None:
     marker = receipt(root, path)
     if marker.parent.is_symlink() or marker.parent.parent.is_symlink():
         raise ValueError("Unsafe integration metadata directory")
     marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        marker.touch(mode=0o600, exist_ok=False)
-    except FileExistsError:
-        if marker.is_symlink() or not marker.is_file():
-            raise ValueError(f"Invalid integration receipt: {marker}") from None
+    # Existing empty receipts indicate standalone integrations.
+    content = b"plugin\n" if plugin else b""
+    if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+        raise ValueError(f"Invalid integration receipt: {marker}")
+    if marker.exists() and marker.read_bytes() == content:
+        return
+    with tempfile.NamedTemporaryFile(dir=marker.parent, delete=False) as output:
+        temp = Path(output.name)
+        try:
+            output.write(content)
+            output.flush()
+            temp.replace(marker)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def skill_locations(project: Path) -> set[Path]:
@@ -69,6 +79,21 @@ def locations(project: Path) -> dict[str, Path]:
         "kiro": home / ".kiro/settings/mcp.json",
         "agy": home / ".gemini/config/mcp_config.json",
     }
+
+
+def show_claude_profile(project: Path, agent: str) -> None:
+    home = Path.home()
+    profile = home / ("." + (os.environ.get("CLAUDE_ALIAS") or "claude"))
+    path = locations(project)[agent]
+    scope = "project" if agent == "project" else "user"
+    print(f"Claude Code profile: {profile}\nConfiguration ({scope}): {path}")
+    if profile != home / ".claude" or (
+        agent == "claude" and path != home / ".claude.json" and (home / ".claude.json").exists()
+    ):
+        print("Plain 'claude' can use a different profile.")
+    print("Inspect the same server with:")
+    prefix = f"cd {shlex.quote(str(project))} && " if agent == "project" else ""
+    print(f"  {prefix}CLAUDE_CONFIG_DIR={shlex.quote(str(profile))} claude mcp get tracedebugger")
 
 
 def parse(path: Path, raw: bytes) -> dict[str, Any]:
@@ -189,34 +214,61 @@ def reuse(root: Path, project: Path, agent: str, name: str) -> int:
     return 10
 
 
+def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, plugin: bool = False) -> bool:
+    path = locations(project)[agent]
+    broken = False
+    if plugin:
+        from specular.skill_refs import codex_plugin_status
+
+        status = codex_plugin_status(project)
+        print(f"codex: specular-codex plugin: {status}")
+        broken = status != "enabled"
+        if broken:
+            print("Run 'specular setup' and select 'plugin' to configure Codex.")
+    try:
+        servers = read(path)[2]
+    except (OSError, ValueError):
+        print(f"{agent}: cannot inspect {path}. No changes made.")
+        return selected
+    if selected and not plugin:
+        for name in sorted(SERVERS.keys() - servers.keys()):
+            print(f"{agent}: {name} is missing. Run 'specular setup' to register it.")
+            broken = True
+    current = layout.runtime_root(root)
+    old = layout.previous_runtimes(root) if SERVERS.keys() & servers.keys() else []
+    for name in sorted(SERVERS.keys() & servers.keys()):
+        entry = servers[name]
+        if matches(entry, current, name):
+            print(f"{agent}: {name} configured")
+        elif any(matches(entry, p, name) for p in old):
+            print(f"{agent}: {name} uses an old runtime. Run 'specular setup' to update it.")
+            broken = True
+        else:
+            print(f"{agent}: {name} uses a different configuration. Cannot verify it. Check {path}.")
+            broken |= selected
+    return broken
+
+
 def diagnose(root: Path, project: Path) -> bool:
     broken = False
-    current = layout.runtime_root(root)
-    old = layout.previous_runtimes(root)
+    configured = False
     for target in sorted(skill_locations(project)):
         if receipt(root, target).is_file():
+            configured = True
             for skill in skill_install.discover_skills(root / "skills"):
                 link = target / skill.name
                 if not link.is_dir() or link.resolve() != skill.path:
                     print(f"Check the skill link at {link}. Run 'specular setup' for this agent.")
                     broken = True
     for agent, path in locations(project).items():
-        try:
-            servers = read(path)[2]
-        except (OSError, ValueError):
-            print(f"{agent}: cannot inspect {path}. No changes made.")
-            continue
-        if receipt(root, path).is_file():
-            for name in sorted(SERVERS.keys() - servers.keys()):
-                print(f"{agent}: {name} is missing. Run 'specular setup' to register it.")
-                broken = True
-        for name in sorted(SERVERS.keys() & servers.keys()):
-            entry = servers[name]
-            if matches(entry, current, name):
-                print(f"{agent}: {name} configured")
-            elif any(matches(entry, p, name) for p in old):
-                print(f"{agent}: {name} uses an old runtime. Run 'specular setup' to update it.")
-                broken = True
-            else:
-                print(f"{agent}: {name} uses a different configuration. Check {path}.")
+        marker = receipt(root, path)
+        selected = marker.is_file() and not marker.is_symlink()
+        configured |= selected
+        if selected and agent in {"claude", "project"}:
+            show_claude_profile(project, agent)
+        plugin = selected and agent == "codex" and marker.read_bytes() == b"plugin\n"
+        broken |= inspect_servers(root, project, agent, selected=selected, plugin=plugin)
+    if not configured:
+        print("No agent integrations recorded for this profile and project.")
+        print("Codex can read bundled skills. Run 'specular setup' to configure agent integrations.")
     return broken

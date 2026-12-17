@@ -421,6 +421,8 @@ def setup(action: str, project: Path) -> int:
                 return 3 if broken else 0
         runtime.repair()
         print("Specular tools are ready.")
+        if action == "--tools-only":
+            print("Agent setup was skipped. Run 'specular setup' to configure agent integrations.")
         return 0
     except ERRORS as exc:
         print(

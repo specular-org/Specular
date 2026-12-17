@@ -418,6 +418,23 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
         self.assertNotIn("setup_codex_plugin.py", commands)
         self.assertEqual(commands.count("codex\tmcp\tadd"), 3)
 
+    def test_incomplete_agent_returns_three_but_continues(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            setup, env, _ = self.make_checkout(root, {"claude", "codex"})
+            (root / "bin/claude").write_text("#!/bin/bash\nexit 1\n")
+            result = subprocess.run(
+                ["/bin/bash", str(setup)],
+                cwd=root,
+                env=env,
+                text=True,
+                capture_output=True,
+                input="y\nglobal\ny\nglobal\n",
+            )
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("Incomplete agent configuration: claude-code", result.stdout)
+        self.assertIn("Configured agents: codex", result.stdout)
+
     def test_codex_y_supports_project_local_skills(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
