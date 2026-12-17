@@ -174,7 +174,7 @@ warn_local_skills_scope() {
   print_status "Local skills are discoverable only when the agent starts in $LOCAL_ROOT or one of its subdirectories."
 }
 
-# Return success only when the native CLI needs to add a new entry.
+# 0: add, 10: reused or migrated, anything else: leave the entry untouched.
 needs_registration() {
   local rc=0
   python3 -I -B "$SCRIPT_DIR/runtime_setup.py" registration "$LOCAL_ROOT" "$1" "$2" || rc=$?
@@ -183,7 +183,7 @@ needs_registration() {
   elif [[ "$rc" != 0 && "$rc" != 10 ]]; then
     print_warning "Cannot inspect $1 $2. No changes made."
   fi
-  [[ "$rc" == 0 ]]
+  return "$rc"
 }
 
 setup_claude_mcp() {
@@ -247,26 +247,22 @@ setup_agy_mcp() {
   local python_path="$3"
   local server_path="$4"
 
-  needs_registration agy "$mcp_name" || return 0
-  print_status "Configuring $mcp_name MCP for Antigravity CLI (agy)..."
-  set +e
-  agy mcp add \
-    --env "SPECULAR_ROOT=$project_root" \
-    "$mcp_name" \
-    "$python_path" \
-    "$server_path"
-  local rc=$?
-  set -e
-
-  if [[ $rc -ne 0 ]]; then
-    print_warning "agy MCP auto-config failed. Run manually:"
-    echo "  agy mcp add --env SPECULAR_ROOT=$project_root $mcp_name $python_path $server_path"
-    echo "  Then set \"timeoutSeconds\": $AGY_MCP_TIMEOUT_SECONDS in the \"$mcp_name\" entry in $AGY_MCP_CONFIG"
+  local registration=0
+  needs_registration agy "$mcp_name" || registration=$?
+  if [[ $registration == 0 ]]; then
+    print_status "Configuring $mcp_name MCP for Antigravity CLI (agy)..."
+    if ! agy mcp add --env "SPECULAR_ROOT=$project_root" "$mcp_name" "$python_path" "$server_path"; then
+      print_warning "agy MCP auto-config failed. Run manually:"
+      echo "  agy mcp add --env SPECULAR_ROOT=$project_root $mcp_name $python_path $server_path"
+      echo "  Then set \"timeoutSeconds\": $AGY_MCP_TIMEOUT_SECONDS in the \"$mcp_name\" entry in $AGY_MCP_CONFIG"
+      return 0
+    fi
+    print_success "agy MCP configured: $mcp_name"
+  elif [[ $registration != 10 ]]; then
     return 0
   fi
-  print_success "agy MCP configured: $mcp_name"
 
-  # `agy mcp add` has no timeout option; set it in the entry the command wrote.
+  # Setup may have stopped after registration, before setting the timeout.
   local timeout_output
   local timeout_rc
   set +e

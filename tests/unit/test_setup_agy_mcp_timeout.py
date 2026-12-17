@@ -68,9 +68,10 @@ def test_own_timeout_is_kept(tmp_path: Path) -> None:
         _write(config, {"tracedebugger": {**REGISTERED, "timeoutSeconds": value}})
         before = config.read_bytes()
         result = _set(config)
-        assert result.returncode == 3, (value, result.stdout)
+        assert result.returncode == (0 if type(value) is int else 3), (value, result.stdout)
         assert f"keeps its own timeoutSeconds ({json.dumps(value)})" in result.stdout
-        assert '"timeoutSeconds": 1800 in the "tracedebugger" entry' in result.stdout
+        if result.returncode == 3:
+            assert '"timeoutSeconds": 1800 in the "tracedebugger" entry' in result.stdout
         assert config.read_bytes() == before
 
 

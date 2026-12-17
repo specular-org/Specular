@@ -376,6 +376,31 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
                     self.assertEqual(registrations.diagnose(root, root), restricted)
                 self.assertEqual(config.read_text(), original)
 
+    def test_repeat_agy_setup_repairs_only_unset_timeouts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            setup, env = self.registration_checkout(root, "agy")
+            config = root / "home/.gemini/config/mcp_config.json"
+            config.parent.mkdir(parents=True)
+            entries = {name: registrations.expected(root, name) for name in registrations.SERVERS}
+            entries["spec_analyzer"]["timeoutSeconds"] = 0
+            entries["inv_checking_tool"]["timeoutSeconds"] = 60
+            config.write_text(json.dumps({"mcpServers": entries}))
+            (root / "bin/agy").write_text("#!/bin/bash\nexit 1\n")
+            registrations.remember(root, config)
+            with patch.dict(os.environ, env, clear=True):
+                self.assertTrue(registrations.diagnose(root, root))
+            for _ in range(2):
+                result = subprocess.run(
+                    ["/bin/bash", str(setup)], env=env, input="y\nglobal\n", capture_output=True, text=True, timeout=15
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                entries["tracedebugger"]["timeoutSeconds"] = 1800
+                entries["spec_analyzer"]["timeoutSeconds"] = 1800
+                self.assertEqual(json.loads(config.read_text())["mcpServers"], entries)
+                with patch.dict(os.environ, env, clear=True):
+                    self.assertFalse(registrations.diagnose(root, root))
+
     def test_claude_setup_skips_when_the_configured_cli_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             result, commands = self.run_setup(Path(tmp), {"claude"}, "", {"SPECULAR_CLAUDE_COMMAND": "mycli"})

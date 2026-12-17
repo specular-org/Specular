@@ -293,6 +293,10 @@ def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, pl
     for name in sorted(SERVERS.keys() & servers.keys()):
         entry = servers[name]
         if matches(entry, current, name, copilot=agent == "copilot"):
+            if agent == "agy" and (type(entry.get("timeoutSeconds")) is not int or entry["timeoutSeconds"] == 0):
+                print(f"agy: {name} has a missing or invalid timeoutSeconds. Check {path} and rerun 'specular setup'.")
+                broken |= selected
+                continue
             print(f"{agent}: {name} configured")
         elif any(matches(entry, p, name, copilot=agent == "copilot") for p in old):
             print(f"{agent}: {name} uses an old runtime. Run 'specular setup' to update it.")
