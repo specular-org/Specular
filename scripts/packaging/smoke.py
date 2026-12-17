@@ -150,6 +150,11 @@ def smoke(home):
     os.environ.update(HOME=str(home), PYTHONPATH=str(project), PIP_DISABLE_PIP_VERSION_CHECK="1")
     (project / "specular.py").write_text("raise RuntimeError('imported a local module')\n")
     assert BUNDLE.is_dir()
+    if sys.version_info < (3, 11):
+        # uv tool environments do not include pip or its vendored TOML reader.
+        import tomli
+
+        assert tomli.loads("[skills]") == {"skills": {}}
     assert run(APP, "--version").strip() == "specular " + importlib.metadata.version("specular-cli")
     help_text = run(APP, "--help")
     for command in COMMANDS:
