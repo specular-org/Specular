@@ -97,6 +97,22 @@ def test_preview_neither_claims_nor_overwrites_a_changed_turn(tmp_path: Path, mo
     assert files.resume_state.read_text() == "native session"
 
 
+def test_blocked_launch_is_not_a_session_or_a_reason_to_ignore_missing_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_resume(tmp_path, monkeypatch)
+    files = _turn_files(tmp_path)
+    resumelib.record_blocked_launch("validation", "other", files.prompt_file)
+    assert not resumelib.can_resume_conversations(tmp_path)
+    _prepare(files)
+    assert resumelib.blocked_launch(tmp_path) is not None
+    _start_manual_resume(monkeypatch)
+    with pytest.raises(resumelib.ResumeError, match="native session state is unavailable"):
+        _prepare(files)
+    resumelib.initialize_run(tmp_path, reset=True)
+    assert resumelib.blocked_launch(tmp_path) is None
+
+
 def test_fresh_turn_registration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _enable_resume(tmp_path, monkeypatch)
     files = _turn_files(tmp_path)

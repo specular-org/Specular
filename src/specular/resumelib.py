@@ -34,6 +34,7 @@ from .context_control import CONTEXT_CONTROL_PHASES
 
 RESUME_DIRNAME = ".specular-resume"
 CONFIG_FILENAME = "config.json"
+BLOCKED_LAUNCH = "blocked-launch.json"
 ACTIVE_DIRNAME = "active"
 COMPLETED_DIRNAME = "completed"
 SCHEMA_VERSION = 1
@@ -300,6 +301,7 @@ def initialize_run(run_dir: Path, *, reset: bool = False) -> None:
         else:
             _atomic_write(marker, {"version": SCHEMA_VERSION})
         if reset:
+            _clear_blocked_launch(run_dir)
             for directory in (active_dir(run_dir), completed_dir(run_dir)):
                 for path in directory.iterdir():
                     if path.name.endswith(".json") or path.is_symlink():
@@ -307,6 +309,35 @@ def initialize_run(run_dir: Path, *, reset: bool = False) -> None:
                             path.unlink()
                         except OSError as exc:
                             raise ResumeError(f"cannot abandon saved agent state {path}: {exc}") from exc
+
+
+def record_blocked_launch(phase: str, target: str, prompt_file: Path) -> None:
+    """Remember where to retry a failed first prompt. No agent session exists yet."""
+    run_dir = _run_dir()
+    assert run_dir is not None
+    _atomic_write(
+        resume_dir(run_dir) / BLOCKED_LAUNCH,
+        {"version": SCHEMA_VERSION, "phase": phase, "target": target, "prompt_file": prompt_file.name},
+    )
+
+
+def blocked_launch(run_dir: Path) -> dict[str, Any] | None:
+    path = resume_dir(run_dir) / BLOCKED_LAUNCH
+    if not path.exists() and not path.is_symlink():
+        return None
+    data = _read_object(path, "blocked launch")
+    if data.get("version") != SCHEMA_VERSION or not all(
+        isinstance(data.get(key), str) and data[key] for key in ("phase", "target", "prompt_file")
+    ):
+        raise ResumeError(f"invalid blocked launch in {path}")
+    return data
+
+
+def _clear_blocked_launch(run_dir: Path) -> None:
+    try:
+        (resume_dir(run_dir) / BLOCKED_LAUNCH).unlink(missing_ok=True)
+    except OSError as exc:
+        raise ResumeError(f"cannot clear blocked launch: {exc}") from exc
 
 
 def require_supported_run(run_dir: Path) -> None:
@@ -665,6 +696,10 @@ def prepare_turn(
                 raise ResumeError(
                     f"native session state path already belongs to unfinished conversation {entry['logical']!r}"
                 )
+        if kind == "phase":
+            blocked = blocked_launch(run_dir)
+            if blocked and (blocked["phase"], blocked["target"]) == (phase, target):
+                _clear_blocked_launch(run_dir)
         # A native state file outlives the adapter call that created it.  For a
         # new logical turn, remove that stale binding before making the active
         # checkpoint visible.  A crash can now leave neither record, or an

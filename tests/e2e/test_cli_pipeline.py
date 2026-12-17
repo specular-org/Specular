@@ -520,6 +520,40 @@ class CliE2E(unittest.TestCase):
         self.assertIn("bug_classification", phases)
         self.assertEqual(supplied.read_text(), "---- MODULE Model ----\n====\n")
 
+    def test_run_id_retries_blocked_instructions_without_a_phantom_session(self) -> None:
+        root, work = self.specroot(), self.workdir()
+        skill = root / "skills/code_analysis"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: code-analysis\n---\n")
+        codex = work / "codex"
+        codex.write_text("""#!/bin/sh
+echo '{"installed": []}'
+""")
+        codex.chmod(0o755)
+        adapter = root / "scripts/launch/adapters/codex.sh"
+        adapter.write_text('#!/bin/sh\necho brief > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
+        adapter.chmod(0o755)
+        env = {"CODEX_HOME": str(work), "PATH": f"{work}:{os.environ['PATH']}"}
+        args = ["run", "--run-id=blocked", "--agent=codex", *ALL_PHASE_SKIPS[1:], "--artifact=.", "footest"]
+        config = work / "config.toml"
+        for settings, error in (
+            ('[[skills.config]]\nname="code-analysis"\nenabled=false', "is disabled"),
+            ("[skills", "Cannot check Codex skill settings"),
+        ):
+            config.write_text(settings)
+            failed = self.run_cli(root, args, work, extra_env=env)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(error, failed.stdout + failed.stderr)
+            run = self.sole_run_dir(root)
+            self.assertFalse(list((run / ".specular-resume/active").iterdir()))
+        config.unlink()
+        retried = self.run_cli(root, args, work, extra_env=env)
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertTrue((run / "footest/.specular-output/modeling-brief.md").is_file())
+        finished = self.run_cli(root, args, work, extra_env=env)
+        self.assertNotEqual(finished.returncode, 0)
+        self.assertIn("no unfinished agent conversation", finished.stderr)
+
     def test_run_id_resumes_interrupted_validation_without_phase_skip_flags(self) -> None:
         self._resume_interrupted_validation(enable_reviews=False)
 
