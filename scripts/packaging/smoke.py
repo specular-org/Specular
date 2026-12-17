@@ -43,7 +43,7 @@ def run(*args, stdin="", timeout=60, **extra):
 
 def tool_checks(runtime):
     env = {"SPECULAR_ROOT": str(runtime), "SPECULAR_PYTHON": sys.executable}
-    for tool in ("trace_debugger", "spec_analyzer", "inv_checking_tool", "context_control", "tlc_tools"):
+    for tool in ("trace_debugger", "spec_analyzer", "inv_checking_tool", "context_control"):
         directory = runtime / "tools" / tool
         run(
             directory / ".venv/bin/python",
@@ -82,6 +82,15 @@ def tool_checks(runtime):
         **env,
     )
     assert "2 distinct states" in Path("tlc.log").read_text()
+    run(
+        runtime / "tools/tlc_tools/.venv/bin/python",
+        "-I",
+        Path(__file__).with_name("mcp_probe.py"),
+        "--tlc",
+        timeout=60,
+        **env,
+    )
+    print("TLC through MCP passed with a broken python3 on PATH.", flush=True)
 
 
 def check_upgrade(runtime, project):
