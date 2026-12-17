@@ -11,6 +11,14 @@ For Codex, `specular setup` offers two options:
 - `y` installs skills in `~/.agents/skills` globally or `.agents/skills` in the [selected project](README.md). Both options register MCP servers with `codex mcp add`.
 - `plugin` installs `specular-codex@specular` for the entire profile. Setup asks before it changes the profile. To update the plugin, run setup and select `plugin` again.
 
+Specular checks the local Specular marketplace first. If the plugin is unavailable, Specular looks for the standalone skill.
+If neither is available, Specular gives Codex the path to the bundled skill file.
+This works for analysis after `specular setup --tools-only`. It does not change your profile or install MCP servers.
+For the full integration, run `specular setup` and select one of the two options above.
+
+An existing MCP server with the same name can override a plugin server.
+If setup reports a conflict, inspect the named entry before you change it. Specular does not replace custom servers.
+
 ## Models and accounts
 
 Codex also reads `CODEX_MODEL` and `CODEX_EFFORT`. Without them it uses the values in its `config.toml`.

@@ -68,7 +68,8 @@ The CLI no longer needs the checkout. If your shell cannot find `specular`, run 
 In a terminal, setup asks before it downloads and builds tools under `~/.specular/`.
 For project-local skills, run setup from the project directory.
 After an upgrade, use `specular setup --check` to check your tools and agent configuration.
-To repair only the tools, run `specular setup --tools-only`.
+To repair only the tools, run `specular setup --tools-only`. This does not configure your agent.
+If setup returns status `3`, check the [agent configuration](docs/Usage.md#upgrades-and-repairs).
 See [installation and upgrades](docs/Usage.md#install) for pip, uv, and editable installs.
 
 <details>

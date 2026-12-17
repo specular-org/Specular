@@ -60,7 +60,12 @@ It tests the JARs together on a small model. It reuses compatible tools on later
 It asks which [agents](agents/README.md) to configure. For local skills, start setup in the trusted project directory.
 Some agents register MCP servers for the whole profile even with local skills.
 The summary lists configured agents and incomplete integrations. It does not check your agent login.
-If an integration fails, correct the reported problem and run `specular setup` again.
+If a selected integration fails, setup continues with the other agents and returns status `3`.
+Specular keeps conflicting entries. Check which project owns the entry before you change it.
+Then run `specular setup` again.
+
+For Claude Code, setup shows the profile, configuration file, and a command to inspect the server.
+Use that command. Plain `claude` can read a different configuration.
 Copilot context compaction needs Python 3.11 or later.
 
 For development, use `python -m pip install -e .` or `uv tool install -e .`.
@@ -85,6 +90,10 @@ specular setup
 Use the same setting for future commands. Changing it does not move existing files.
 It does not change agent profiles, credentials, sandbox settings, or an explicit run or CI directory.
 
+Java uses `:` to separate classpath entries on Linux and macOS. Avoid this character in the tool directory.
+If Java reports `Error decoding percent encoded characters`, try a simpler directory name on the same volume.
+Then run `specular setup` to prepare the tools and update your agent integrations.
+
 ### Upgrades and repairs
 
 Finish active runs before you change the CLI installation.
@@ -97,7 +106,11 @@ After publication, use `pipx upgrade specular-cli`, `uv tool upgrade specular-cl
 | `specular setup` | Checks and repairs the tools. It also lets you select agents and update their configuration. |
 
 Run the check from the project where you installed local skills.
-Exit status `1` indicates a tool problem. Status `3` indicates an integration problem, such as a stale server path.
+Status `0` means the requested checks passed. On a new profile, this can mean only the tools are ready.
+Status `1` indicates a tool problem. Status `3` indicates a problem with a selected integration, such as a stale server path.
+Status `2` indicates invalid arguments. Status `130` indicates an interruption.
+If you use `--tools-only`, Specular does not install skills or register agent servers.
+Codex can read the bundled skills without registration. This does not configure the MCP servers.
 The check does not contact an AI provider or verify agent logins.
 If you used a version-specific tool directory, run regular setup to update old server paths.
 Setup keeps old directories. Check all agent profiles before you remove any old tools.
