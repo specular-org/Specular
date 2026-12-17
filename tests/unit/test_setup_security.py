@@ -270,8 +270,10 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
         root: Path,
         agents: set[str],
         user_input: str,
+        env_extra: dict[str, str] | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], str]:
         setup, env, command_log = self.make_checkout(root, agents)
+        env.update(env_extra or {})
         result = subprocess.run(
             ["/bin/bash", str(setup)],
             cwd=root,
@@ -299,6 +301,27 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
         self.assertNotIn("claude\tmcp", commands)
         self.assertNotIn("codex\tmcp", commands)
         self.assertNotIn("copilot\tmcp", commands)
+
+    def test_claude_setup_registers_mcp_servers_with_the_configured_cli(self) -> None:
+        for command, env_extra in (
+            ("claude", {}),
+            ("claude", {"SPECULAR_CLAUDE_COMMAND": ""}),
+            ("mycli", {"SPECULAR_CLAUDE_COMMAND": "mycli"}),
+        ):
+            with self.subTest(env=env_extra), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                result, commands = self.run_setup(root, {command}, "y\nglobal\n", env_extra)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(commands.count(f"{command}\tmcp\tadd\t--transport\tstdio\t--scope\tuser\t"), 3)
+                self.assertIn(f"--target\t{root / 'home/.claude/skills'}", commands)
+
+    def test_claude_setup_skips_when_the_configured_cli_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result, commands = self.run_setup(Path(tmp), {"claude"}, "", {"SPECULAR_CLAUDE_COMMAND": "mycli"})
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(self.AGENT_MISSING_MESSAGES["claude"], result.stdout)
+        self.assertNotIn("\tmcp\tadd", commands)
 
     def test_opencode_and_pi_setup_include_context_dependencies_and_skills(self) -> None:
         for agent, destination in (("opencode", ".config/opencode/skills"), ("pi", ".pi/agent/skills")):
