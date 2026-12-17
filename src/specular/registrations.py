@@ -90,7 +90,8 @@ def show_claude_profile(project: Path, agent: str) -> None:
     if profile != home / ".claude" or (
         agent == "claude" and path != home / ".claude.json" and (home / ".claude.json").exists()
     ):
-        print("Plain 'claude' can use a different profile.")
+        print("Plain 'claude mcp list' can show a different profile.")
+        print("You do not need to copy servers to that profile for Specular runs.")
     print("Inspect the same server with:")
     prefix = f"cd {shlex.quote(str(project))} && " if agent == "project" else ""
     print(f"  {prefix}CLAUDE_CONFIG_DIR={shlex.quote(str(profile))} claude mcp get tracedebugger")

@@ -65,7 +65,9 @@ Specular keeps conflicting entries. Check which project owns the entry before yo
 Then run `specular setup` again.
 
 For Claude Code, setup shows the profile, configuration file, and a command to inspect the server.
-Use that command. Plain `claude` can read a different configuration.
+Use that command to check the profile that Specular uses.
+If `claude mcp list` shows different servers, you do not need to copy them between profiles for Specular runs.
+
 Copilot context compaction needs Python 3.11 or later.
 
 For development, use `python -m pip install -e .` or `uv tool install -e .`.

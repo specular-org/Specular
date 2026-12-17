@@ -113,6 +113,28 @@ def test_claude_inspection_uses_selected_profile(
     assert f"cd '{project}' && CLAUDE_CONFIG_DIR=" in capsys.readouterr().out
 
 
+def test_claude_check_explains_two_existing_profiles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_ALIAS", raising=False)
+    plain = tmp_path / ".claude.json"
+    plain.write_text("{}")
+    profile = tmp_path / ".claude"
+    profile.mkdir()
+    config = profile / ".claude.json"
+    servers = {name: registrations.expected(tmp_path, name) for name in registrations.SERVERS}
+    config.write_text(json.dumps({"mcpServers": servers}))
+    registrations.remember(tmp_path, config)
+
+    assert not registrations.diagnose(tmp_path, tmp_path)
+    output = capsys.readouterr().out
+    assert f"Configuration (user): {config}" in output
+    assert "do not need to copy servers" in output
+    assert f"CLAUDE_CONFIG_DIR={profile} claude mcp get tracedebugger" in output
+    assert plain.read_text() == "{}"
+
+
 def test_repair_removes_only_recorded_empty_backup(tools: runtime.Runtime) -> None:
     adopt(tools)
     directory = tools.path / "tools/tlc_tools"
