@@ -10,7 +10,11 @@ from specular.runtime import ROOT, setup  # noqa: E402
 if __name__ == "__main__":
     action = sys.argv[1]
     project = Path(sys.argv[2]) if layout.installed(ROOT) else ROOT
-    if action in {"registration", "skills", "plugin", "claude-profile"}:
+    if action == "copilot-status":
+        directory, name, runtime, python, server = sys.argv[2:]
+        print(registrations.copilot_status(ROOT, Path(directory), name, runtime, python, server))
+        sys.exit(0)
+    if action in {"registration", "skills", "plugin", "claude-profile", "select"}:
         try:
             if action == "claude-profile":
                 registrations.show_claude_profile(project, sys.argv[3])
@@ -26,9 +30,9 @@ if __name__ == "__main__":
                     registrations.receipt(ROOT, shadow).unlink(missing_ok=True)
                 sys.exit(0)
             agent = sys.argv[3]
-            # Copilot can also read servers from other configuration sources.
-            if agent != "copilot":
-                registrations.remember(ROOT, registrations.locations(project)[agent])
+            registrations.remember(ROOT, registrations.locations(project)[agent])
+            if action == "select":
+                sys.exit(0)
             sys.exit(registrations.reuse(ROOT, project, agent, sys.argv[4]))
         except (OSError, ValueError, EOFError) as exc:
             print(f"Cannot configure {sys.argv[3] if len(sys.argv) > 3 else action}: {exc}", file=sys.stderr)

@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -140,17 +141,62 @@ def expected(root: Path, name: str) -> dict[str, Any]:
     }
 
 
-def matches(entry: object, root: Path, name: str) -> bool:
+def _matches(entry: object, root: str, python: str, server: str, *, copilot: bool) -> bool:
     if not isinstance(entry, dict) or entry.get("type") not in (None, "stdio", "local"):
         return False
     env = entry.get("env")
+    if not isinstance(env, dict) or entry.get("command") != python or entry.get("args") != [server]:
+        return False
+    if copilot:
+        return entry.get("tools") in (None, ["*"]) and (env.get("SPECULAR_ROOT") or env.get("SPECULA_ROOT")) == root
+    return env.get("SPECULAR_ROOT") == root
+
+
+def matches(entry: object, root: Path, name: str, *, copilot: bool = False) -> bool:
     wanted = expected(root, name)
-    return (
-        entry.get("command") == wanted["command"]
-        and entry.get("args") == wanted["args"]
-        and isinstance(env, dict)
-        and env.get("SPECULAR_ROOT") == str(root)
-    )
+    return _matches(entry, str(root), wanted["command"], wanted["args"][0], copilot=copilot)
+
+
+def copilot_servers(path: Path) -> dict[str, Any]:
+    """Ask Copilot to normalize JSONC and combine its configuration sources outside any project."""
+    if path.is_symlink() or (path.exists() and (not path.is_file() or not os.access(path, os.R_OK))):
+        raise ValueError("Unsafe Copilot configuration")
+    try:
+        result = subprocess.run(
+            ["copilot", "mcp", "list", "--json"],
+            env={**os.environ, "COPILOT_HOME": str(path.parent.absolute())},
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+    except subprocess.SubprocessError:
+        raise ValueError("Copilot could not inspect MCP servers") from None
+    data = json.loads(result.stdout)
+    servers = data.get("mcpServers", {}) if isinstance(data, dict) else None
+    if not isinstance(servers, dict) or not all(isinstance(entry, dict) for entry in servers.values()):
+        raise ValueError("Invalid Copilot server list")
+    return servers
+
+
+def copilot_status(root: Path, directory: Path, name: str, runtime: str, python: str, server: str) -> str:
+    path = directory / "mcp-config.json"
+    if path.is_symlink():
+        return "symlink"
+    try:
+        servers = copilot_servers(path)
+    except (OSError, ValueError):
+        return "invalid"
+    if name not in servers:
+        return "absent"
+    entry = servers[name]
+    source = str(entry.get("source") or "unknown").replace(":", "-").replace("\n", "-")
+    if _matches(entry, runtime, python, server, copilot=True):
+        return f"match:{source}"
+    if source == "user" and any(matches(entry, old, name, copilot=True) for old in layout.previous_runtimes(root)):
+        return "stale"
+    return f"conflict:{source}"
 
 
 def replace(path: Path, original: bytes, replacement: bytes) -> None:
@@ -171,14 +217,19 @@ def reuse(root: Path, project: Path, agent: str, name: str) -> int:
     """0: use the native add command, 10: already handled, 3: preserve a conflict."""
     path = locations(project)[agent]
     current = layout.runtime_root(root)
-    raw, data, servers = read(path)
+    try:
+        raw, data, servers = read(path)
+    except ValueError as exc:
+        if agent == "copilot":
+            raise ValueError(f"Cannot safely edit {path}. Update the paths for '{name}' manually.") from exc
+        raise
     if name not in servers:
         return 0
     entry = servers[name]
-    if matches(entry, current, name):
+    if matches(entry, current, name, copilot=agent == "copilot"):
         print(f"{agent}: {name} is already configured.")
         return 10
-    old = next((p for p in layout.previous_runtimes(root) if matches(entry, p, name)), None)
+    old = next((p for p in layout.previous_runtimes(root) if matches(entry, p, name, copilot=agent == "copilot")), None)
     if old is None:
         raise ValueError(f"{path} has a different '{name}' entry. Resolve the conflict manually.")
     print(f"{agent}: {name} uses {old}.\nNew location: {current}")
@@ -208,7 +259,7 @@ def reuse(root: Path, project: Path, agent: str, name: str) -> int:
         raise ValueError(f"Cannot safely update {path}. Update the entry manually.")
     replace(path, raw, replacement)
     try:
-        if not matches(read(path)[2].get(name), current, name):
+        if not matches(read(path)[2].get(name), current, name, copilot=agent == "copilot"):
             raise ValueError("Registration verification failed")
     except BaseException:
         replace(path, replacement, raw)
@@ -229,7 +280,7 @@ def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, pl
         if broken:
             print("Run 'specular setup' and select 'plugin' to configure Codex.")
     try:
-        servers = read(path)[2]
+        servers = copilot_servers(path) if agent == "copilot" and selected else read(path)[2]
     except (OSError, ValueError):
         print(f"{agent}: cannot inspect {path}. No changes made.")
         return selected
@@ -241,9 +292,9 @@ def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, pl
     old = layout.previous_runtimes(root) if SERVERS.keys() & servers.keys() else []
     for name in sorted(SERVERS.keys() & servers.keys()):
         entry = servers[name]
-        if matches(entry, current, name):
+        if matches(entry, current, name, copilot=agent == "copilot"):
             print(f"{agent}: {name} configured")
-        elif any(matches(entry, p, name) for p in old):
+        elif any(matches(entry, p, name, copilot=agent == "copilot") for p in old):
             print(f"{agent}: {name} uses an old runtime. Run 'specular setup' to update it.")
             broken = True
         else:

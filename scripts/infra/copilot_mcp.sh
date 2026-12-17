@@ -30,95 +30,10 @@ copilot_mcp_cli_available() {
   ))
 }
 
-copilot_mcp_config_status() {
-  local config_json="$1"
-  local mcp_name="$2"
-  local project_root="$3"
-  local python_path="$4"
-  local server_path="$5"
-
-  COPILOT_MCP_NAME="$mcp_name" \
-    COPILOT_MCP_PROJECT_ROOT="$project_root" \
-    COPILOT_MCP_PYTHON="$python_path" \
-    COPILOT_MCP_SERVER="$server_path" \
-    python3 -I -c '
-import json
-import os
-import sys
-
-try:
-    payload = json.load(sys.stdin)
-except (TypeError, ValueError):
-    print("invalid")
-    raise SystemExit(0)
-
-name = os.environ["COPILOT_MCP_NAME"]
-if not isinstance(payload, dict):
-    print("invalid")
-    raise SystemExit(0)
-
-if "mcpServers" not in payload:
-    print("absent")
-    raise SystemExit(0)
-servers = payload["mcpServers"]
-if not isinstance(servers, dict):
-    print("invalid")
-    raise SystemExit(0)
-if name not in servers:
-    print("absent")
-    raise SystemExit(0)
-entry = servers[name]
-
-if not isinstance(entry, dict):
-    print("invalid")
-    raise SystemExit(0)
-
-source = str(entry.get("source") or "unknown").replace(":", "-").replace("\n", "-")
-env = entry.get("env")
-matches = (
-    entry.get("command") == os.environ["COPILOT_MCP_PYTHON"]
-    and entry.get("args") == [os.environ["COPILOT_MCP_SERVER"]]
-    and entry.get("type") in (None, "local", "stdio")
-    and entry.get("tools") in (None, ["*"])
-    and isinstance(env, dict)
-    # Registrations made before the Specula -> Specular rename carry SPECULA_ROOT.
-    and (env.get("SPECULAR_ROOT") or env.get("SPECULA_ROOT")) == os.environ["COPILOT_MCP_PROJECT_ROOT"]
-)
-print(("match:" if matches else "conflict:") + source)
-' <<< "$config_json"
-}
-
 copilot_user_mcp_config_status() {
-  local config_dir="$1"
-  local mcp_name="$2"
-  local project_root="$3"
-  local python_path="$4"
-  local server_path="$5"
-  local config_file="$config_dir/mcp-config.json"
-  local config_json
-
-  if [[ -L "$config_file" ]]; then
-    printf '%s\n' "symlink"
-    return 0
-  fi
-  if [[ -e "$config_file" && (! -f "$config_file" || ! -r "$config_file") ]]; then
-    printf '%s\n' "invalid"
-    return 0
-  fi
-  if ! config_json="$(
-    cd /
-    COPILOT_HOME="$config_dir" copilot mcp list --json </dev/null 2>/dev/null
-  )"; then
-    printf '%s\n' "invalid"
-    return 0
-  fi
-
-  copilot_mcp_config_status \
-    "$config_json" \
-    "$mcp_name" \
-    "$project_root" \
-    "$python_path" \
-    "$server_path"
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  python3 -I -B "$script_dir/runtime_setup.py" copilot-status "$@"
 }
 
 print_copilot_mcp_add_command() {
@@ -159,6 +74,13 @@ setup_copilot_mcp_server() {
     match:*)
       config_source="${config_status#match:}"
       print_success "Copilot MCP already configured: $mcp_name (source: $config_source)"
+      return 0
+      ;;
+    stale)
+      # Only a user-scope, unrestricted Specular entry can be migrated.
+      if needs_registration copilot "$mcp_name"; then
+        print_warning "Copilot MCP '$mcp_name' changed during setup. Run setup again."
+      fi
       return 0
       ;;
     conflict:*)
@@ -227,9 +149,6 @@ setup_copilot_mcp_servers() {
 
   for entry in "$@"; do
     IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
-    if declare -F needs_registration >/dev/null; then
-      needs_registration copilot "$mcp_name" || continue
-    fi
     setup_copilot_mcp_server \
       "$config_dir" \
       "$project_root" \

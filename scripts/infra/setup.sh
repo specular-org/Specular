@@ -516,6 +516,8 @@ elif ask_yn "Install Specular for GitHub Copilot CLI?"; then
     setup_skills "$LOCAL_ROOT/.github/skills" "$SKILLS_SOURCE"
     warn_local_skills_scope
   fi
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" select "$LOCAL_ROOT" copilot ||
+    print_warning "Could not record Copilot for setup --check."
   setup_copilot_mcp_servers \
     "$COPILOT_USER_CONFIG_DIR" \
     "$PROJECT_ROOT" \

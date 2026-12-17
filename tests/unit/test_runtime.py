@@ -374,6 +374,35 @@ def test_registration_repair_preserves_custom_entries(
     assert path.read_bytes() == custom
 
 
+def test_copilot_migration_requires_an_unrestricted_user_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path))
+    name = "tracedebugger"
+    old = tmp_path / "old"
+    entry = registrations.expected(old, name)
+    current = registrations.expected(tmp_path, name)
+    args = (tmp_path, tmp_path, name, str(tmp_path), current["command"], current["args"][0])
+    with (
+        patch.object(registrations, "copilot_servers", return_value={name: entry}),
+        patch.object(layout, "previous_runtimes", return_value=[old]),
+    ):
+        entry["source"] = "organization"
+        assert registrations.copilot_status(*args) == "conflict:organization"
+        entry["source"] = "user"
+        entry["tools"] = ["one"]
+        assert registrations.copilot_status(*args) == "conflict:user"
+        entry["tools"] = ["*"]
+        assert registrations.copilot_status(*args) == "stale"
+        config = tmp_path / "mcp-config.json"
+        original = "{// comment\n" + json.dumps({"mcpServers": {name: entry}})[1:]
+        config.write_text(original)
+        with pytest.raises(ValueError, match="manually"):
+            registrations.reuse(tmp_path, tmp_path, "copilot", name)
+        assert config.read_text() == original
+        entry.update(current)
+        entry["env"] = {"SPECULA_ROOT": str(tmp_path)}
+        assert registrations.copilot_status(*args) == "match:user"
+
+
 def test_only_selected_integrations_must_exist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("CLAUDE_ALIAS", raising=False)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -9,6 +10,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from specular import registrations
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SETUP_SCRIPT = REPO_ROOT / "scripts" / "infra" / "setup.sh"
@@ -329,6 +333,49 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
             self.assertIn(f"Detected agent commands: {command}", result.stdout)
             self.assertEqual(commands.count("my cli\tmcp\tadd\t--transport\tstdio\t--scope\tproject\t"), 3)
 
+    def registration_checkout(self, root: Path, agent: str) -> tuple[Path, dict[str, str]]:
+        """Run the full setup driver and real registration helpers, skipping tool downloads."""
+        setup, env, _ = self.make_checkout(root, {agent})
+        env.pop("SPECULAR_PYTHON", None)
+        env["COPILOT_HOME"] = str(root / "home/.copilot")
+        shutil.copytree(REPO_ROOT / "src/specular", root / "src/specular", ignore=shutil.ignore_patterns("__pycache__"))
+        for helper in ("runtime_setup.py", "setup_agy_mcp_timeout.py"):
+            shutil.copy2(SETUP_SCRIPT.parent / helper, setup.parent / helper)
+        env["REAL_PYTHON"] = sys.executable
+        (root / "bin/python3").write_text(
+            "#!/bin/bash\n"
+            'case "$*" in *"runtime_setup.py setup "*|*"runtime_setup.py skills "*|*"skill_install.py "*) exit 0;; esac\n'
+            'exec "$REAL_PYTHON" "$@"\n'
+        )
+        return setup, env
+
+    def test_copilot_setup_and_check_use_the_effective_configuration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            setup, env = self.registration_checkout(root, "copilot")
+            config = Path(env["COPILOT_HOME"]) / "mcp-config.json"
+            config.parent.mkdir()
+            (root / "bin/copilot").write_text(
+                '#!/bin/bash\ncase "$*" in\n'
+                "  --version) echo 1.0.70;;\n"
+                '  "mcp list --json") echo "$NORMALIZED";;\n'
+                "  *) exit 1;;\nesac\n"
+            )
+            entries = {name: registrations.expected(root, name) for name in registrations.SERVERS}
+            for restricted in (False, True):
+                entries["tracedebugger"]["tools"] = [] if restricted else ["*"]
+                env["NORMALIZED"] = json.dumps({"mcpServers": entries})
+                original = env["NORMALIZED"] if restricted else "{\n// comment\n" + env["NORMALIZED"][1:-1] + ",}"
+                config.write_text(original)
+                result = subprocess.run(
+                    ["/bin/bash", str(setup)], env=env, input="y\nglobal\n", capture_output=True, text=True, timeout=15
+                )
+                self.assertEqual(result.returncode, 3 if restricted else 0, result.stdout + result.stderr)
+                self.assertTrue(registrations.receipt(root, config).is_file())
+                with patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(registrations.diagnose(root, root), restricted)
+                self.assertEqual(config.read_text(), original)
+
     def test_claude_setup_skips_when_the_configured_cli_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             result, commands = self.run_setup(Path(tmp), {"claude"}, "", {"SPECULAR_CLAUDE_COMMAND": "mycli"})
@@ -526,10 +573,8 @@ class TestSetupPythonIsolation(unittest.TestCase):
         self.assertIn('--legacy-root "$HOME/.github/skills"', setup)
         self.assertIn('COPILOT_HOME="$config_dir" copilot mcp add', copilot_mcp)
         self.assertIn("copilot --version </dev/null", copilot_mcp)
-        self.assertIn("copilot mcp list --json </dev/null", copilot_mcp)
         self.assertIn('"$server_path" </dev/null 2>&1', copilot_mcp)
-        self.assertIn('local config_file="$config_dir/mcp-config.json"', copilot_mcp)
-        self.assertIn("python3 -I -c", copilot_mcp)
+        self.assertIn('python3 -I -B "$script_dir/runtime_setup.py" copilot-status', copilot_mcp)
         self.assertNotIn("copilot mcp remove", copilot_mcp)
         self.assertNotIn("python3 -m specular.skill_install", setup)
 
