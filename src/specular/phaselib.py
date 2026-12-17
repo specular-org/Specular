@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, MutableMapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -605,6 +605,17 @@ class AgentFiles(TypedDict):
     pid: Path
     prompt: Path
     mkdirs: list[Path]
+
+
+@dataclass(frozen=True)
+class _PreparedLaunch:
+    request: _LaunchRequest
+    files: AgentFiles
+    repo_dir: str
+    cwd: Path
+    claim: resumelib.ResumeClaim
+    ladder: Ladder
+    prompt: str
 
 
 class Workspace:
@@ -1443,6 +1454,13 @@ class Phase:
                             break
                         request = pending.pop(ready_index)
                         name = self.target_name(request.target)
+                        try:
+                            prepared = self._prepare_launch(ws, name, request, adapter, dry_run)
+                        except BaseException:
+                            kept = kept_tlc_tasks.pop(name, None)
+                            if kept is not None:
+                                tlc_tasks.stop_owned_tasks(kept.work_dir, kept.log)
+                            raise
                         kept = kept_tlc_tasks.pop(name, None)
                         if not dry_run:
                             try:
@@ -1455,23 +1473,15 @@ class Phase:
                                 continue
                             started_names.add(name)
                         _resource_start_target(name, ws.work_dir(name))
-                        prompt = self.build_prompt(ws, request.target)
                         self._launch(
                             ws,
                             name,
-                            prompt,
+                            prepared,
                             dry_run,
                             max_turns,
                             claude_alias,
                             adapter,
                             owner=running,
-                            target=request.target,
-                            attempt=request.rate_limit_attempt,
-                            policy_attempt=request.policy_attempt,
-                            transient_attempt=request.transient_attempt,
-                            invocation_attempt=request.invocation_attempt,
-                            retry_reason=request.retry_reason,
-                            policy_step=request.policy_step,
                         )
                         print()
 
@@ -1857,28 +1867,12 @@ class Phase:
             for name, msg in failures:
                 print(f"  FAILED  {name}: {msg}")
 
-    def _launch(
-        self,
-        ws: Workspace,
-        name: str,
-        prompt: str,
-        dry_run: bool,
-        max_turns: str,
-        claude_alias: str,
-        adapter: Path,
-        *,
-        owner: list[progress.RunningAgent] | None = None,
-        target: str = "",
-        attempt: int = 1,
-        policy_attempt: int = 0,
-        transient_attempt: int = 0,
-        invocation_attempt: int = 1,
-        retry_reason: str = "fresh",
-        policy_step: Step | None = None,
-    ) -> progress.RunningAgent | None:
+    def _prepare_launch(
+        self, ws: Workspace, name: str, request: _LaunchRequest, adapter: Path, dry_run: bool
+    ) -> _PreparedLaunch:
+        """Resolve only the instructions this turn will send, before changing its checkpoint or outputs."""
+        prompt = self.build_prompt(ws, request.target)
         files = self.agent_files(ws, name)
-        for d in files["mkdirs"]:
-            d.mkdir(parents=True, exist_ok=True)
         resume_state = _resume_state_path(files["log"])
         repo_dir = ws.find_repo_dir(name)
         launch_cwd = Path.cwd().resolve()
@@ -1886,6 +1880,68 @@ class Phase:
             if not repo_dir:
                 raise RuntimeError(f"private source is missing for {name!r}")
             launch_cwd = Path(repo_dir)
+        if not dry_run and resumelib.enabled():
+            claim = resumelib.preview_turn(("phase", self.key, name), resume_state)
+        else:
+            claim = resumelib.ResumeClaim(
+                attempt=request.invocation_attempt,
+                manual=False,
+                resumable=(dry_run or request.invocation_attempt > 1) and resume_state.is_file(),
+            )
+        ladder = Ladder()
+        if claim.attempt > 1:
+            known = self._ladder_map().get(name)
+            if known is not None:
+                ladder = replace(known)
+            elif self.carry_retry_budgets:
+                ladder = Ladder.from_cursor(claim)
+            if self.carry_retry_budgets:
+                # A CI confirmation handoff continues the same conversation and its spent budgets.
+                request = replace(
+                    request,
+                    rate_limit_attempt=max(request.rate_limit_attempt, claim.rate_limit_attempt),
+                    policy_attempt=max(request.policy_attempt, claim.policy_attempt),
+                    transient_attempt=max(request.transient_attempt, claim.transient_attempt),
+                )
+        if claim.resumable:
+            ladder.fresh_pending = False
+        if request.policy_step is not None:
+            ladder.begin(request.policy_step)
+        resumable = claim.resumable and request.policy_step is not Step.FRESH
+        reason = "policy" if request.policy_attempt > 0 and not resumable else request.retry_reason
+        prompt = _policy_turn_prompt(
+            prompt,
+            "manual" if claim.manual else reason,
+            resumable=resumable,
+            manual_extra=self._manual_prompt_extra(ws, name) if claim.manual else "",
+            step=request.policy_step,
+            ladder=ladder,
+        )
+        try:
+            prompt = materialize_skill_refs(prompt, adapter, cwd=launch_cwd, codex_profile=self._codex_profile)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"ERROR: Cannot prepare the agent instructions for {name}: {exc}") from exc
+        return _PreparedLaunch(request, files, repo_dir, launch_cwd, claim, ladder, prompt)
+
+    def _launch(
+        self,
+        ws: Workspace,
+        name: str,
+        prepared: _PreparedLaunch,
+        dry_run: bool,
+        max_turns: str,
+        claude_alias: str,
+        adapter: Path,
+        *,
+        owner: list[progress.RunningAgent] | None = None,
+    ) -> progress.RunningAgent | None:
+        request, files = prepared.request, prepared.files
+        claim, ladder = prepared.claim, prepared.ladder
+        repo_dir, launch_cwd = prepared.repo_dir, prepared.cwd
+        policy_step, invocation_attempt = request.policy_step, claim.attempt
+        for d in files["mkdirs"]:
+            d.mkdir(parents=True, exist_ok=True)
+        resume_state = _resume_state_path(files["log"])
         activity_sidecar = files["log"].with_suffix(".activity.jsonl")
         attempt_files = (
             files["prompt"],
@@ -1896,14 +1952,12 @@ class Phase:
             files["log"].with_suffix(".usage.json"),
         )
         compaction_receipt: Path | None = None
-        known_ladder = self._ladder_map().get(name)
-        ladder = known_ladder or Ladder()
         resume_logical = ("phase", self.key, name)
-        claim = resumelib.ResumeClaim(attempt=invocation_attempt, manual=False, resumable=False)
         if not dry_run and resumelib.enabled():
             checkpoint_model, checkpoint_effort = _checkpoint_tuning(adapter, self._model, self._effort)
-            claim = resumelib.prepare_turn(
+            resumelib.prepare_turn(
                 resume_logical,
+                preview=claim,
                 phase=self.key,
                 target=name,
                 kind="phase",
@@ -1919,31 +1973,15 @@ class Phase:
             )
         archived_attempts: dict[Path, Path] = {}
         if not dry_run:
-            if (claim.manual or claim.attempt > 1) and self.carry_retry_budgets:
-                # A CI confirmation handoff re-enters this launcher while the
-                # same logical conversation and its spent budgets stay active.
-                attempt = max(attempt, claim.rate_limit_attempt)
-                policy_attempt = max(policy_attempt, claim.policy_attempt)
-                transient_attempt = max(transient_attempt, claim.transient_attempt)
-            invocation_attempt = claim.attempt
-            if invocation_attempt == 1 and not claim.manual:
-                ladder = Ladder()
-            elif known_ladder is None and (claim.manual or claim.attempt > 1) and self.carry_retry_budgets:
-                # A relaunch in a new process restores the ladder position.
-                ladder = Ladder.from_cursor(claim)
             self._ladder_map()[name] = ladder
-            if ladder.fresh_pending and resume_state.is_file():
-                ladder.fresh_pending = False
-            if policy_step is not None:
-                ladder.begin(policy_step)
             if resumelib.enabled():
                 resumelib.update_turn(
                     resume_logical,
-                    rate_limit_attempt=attempt,
-                    policy_attempt=policy_attempt,
-                    transient_attempt=transient_attempt,
+                    rate_limit_attempt=request.rate_limit_attempt,
+                    policy_attempt=request.policy_attempt,
+                    transient_attempt=request.transient_attempt,
                     invocation_attempt=invocation_attempt,
-                    retry_reason="manual" if claim.manual else retry_reason,
+                    retry_reason="manual" if claim.manual else request.retry_reason,
                     **ladder.cursor(),
                 )
             if invocation_attempt == 1:
@@ -1959,23 +1997,7 @@ class Phase:
                 _resource_note_policy(ws.work_dir(name), "fresh_conversation")
             elif policy_step is Step.COMPACT:
                 compaction_receipt = _attempt_path(policy_recovery.compaction_receipt(files["log"]), invocation_attempt)
-        resumable = resume_state.is_file()
-        prompt_reason = (
-            "manual" if claim.manual else ("policy" if policy_attempt > 0 and not resumable else retry_reason)
-        )
-        prompt = _policy_turn_prompt(
-            prompt,
-            prompt_reason,
-            resumable=resumable,
-            manual_extra=self._manual_prompt_extra(ws, name) if claim.manual else "",
-            step=policy_step,
-            ladder=ladder,
-        )
-        try:
-            prompt = materialize_skill_refs(prompt, adapter, cwd=launch_cwd, codex_profile=self._codex_profile)
-        except (OSError, ValueError) as exc:
-            raise SystemExit(f"ERROR: Cannot prepare the agent instructions for {name}: {exc}") from exc
-        files["prompt"].write_text(prompt)
+        files["prompt"].write_text(prepared.prompt)
         print(f"[{_ts()}] Launching agent: {name}")
         if dry_run:
             tuning = _model_effort_argv(adapter, self._model, self._effort, self._codex_profile)
@@ -2094,10 +2116,10 @@ class Phase:
                 log_stamp=prelaunch_log_stamp,
                 activity_stamp=prelaunch_activity_stamp,
                 adapter_name=adapter.stem,
-                target=target,
-                attempt=attempt,
-                policy_attempt=policy_attempt,
-                transient_attempt=transient_attempt,
+                target=request.target,
+                attempt=request.rate_limit_attempt,
+                policy_attempt=request.policy_attempt,
+                transient_attempt=request.transient_attempt,
                 invocation_attempt=invocation_attempt,
                 resume_state=resume_state,
                 policy_step=policy_step.value if policy_step is not None else "",

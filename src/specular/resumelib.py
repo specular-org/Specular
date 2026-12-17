@@ -572,6 +572,24 @@ def ensure_phase(phase: str) -> None:
         )
 
 
+def preview_turn(logical: tuple[str, ...], resume_state: Path) -> ResumeClaim:
+    """Read the retry cursor for prompt preparation without claiming the turn."""
+    run_dir = _run_dir()
+    assert run_dir is not None
+    path = _entry_path(run_dir, logical)
+    with _lock:
+        if not path.exists() and not path.is_symlink():
+            return ResumeClaim(attempt=1, manual=False, resumable=False)
+        entry = _read_object(path, "active conversation")
+        _validate_entry(entry, path, "active conversation")
+        return _claim(
+            entry,
+            attempt=entry["attempt"] + 1,
+            manual=entry["owner"] != os.environ[INVOCATION_ENV],
+            resumable=resume_state.is_file(),
+        )
+
+
 def prepare_turn(
     logical: tuple[str, ...],
     *,
@@ -588,6 +606,7 @@ def prepare_turn(
     log_file: Path,
     finding_id: str | None = None,
     codex_profile: str | None = None,
+    preview: ResumeClaim | None = None,
 ) -> ResumeClaim:
     """Register a fresh turn or claim its exact unfinished predecessor."""
     if not enabled():
@@ -631,16 +650,16 @@ def prepare_turn(
                 _require_native_resume_state(entry, resume_state)
             _validate_entry(entry, path, "active conversation")
             attempt = entry["attempt"] + 1
+            claim = _claim(entry, attempt=attempt, manual=manual, resumable=resume_state.is_file())
+            if preview is not None and preview != claim:
+                raise ResumeError(f"conversation changed while preparing {target} {phase}")
             entry.update(expected)
             entry.update({"owner": invocation, "attempt": attempt, "updated_ns": time.time_ns()})
             _atomic_write(path, entry)
-            return _claim(
-                entry,
-                attempt=attempt,
-                manual=manual,
-                resumable=resume_state.is_file(),
-            )
+            return claim
 
+        if preview is not None and preview.attempt != 1:
+            raise ResumeError(f"conversation changed while preparing {target} {phase}")
         for entry in active_entries(run_dir):
             if entry.get("resume_state") == expected["resume_state"]:
                 raise ResumeError(

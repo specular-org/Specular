@@ -51,6 +51,7 @@ def _prepare(
     phase: str = "validation",
     model: str | None = "model-a",
     codex_profile: str | None = None,
+    preview: resumelib.ResumeClaim | None = None,
 ) -> resumelib.ResumeClaim:
     return resumelib.prepare_turn(
         logical,
@@ -66,12 +67,34 @@ def _prepare(
         prompt_file=files.prompt_file,
         log_file=files.log_file,
         codex_profile=codex_profile,
+        preview=preview,
     )
 
 
 def _start_manual_resume(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(resumelib.INVOCATION_ENV, "invocation-2")
     monkeypatch.setenv(resumelib.MANUAL_ENV, "1")
+
+
+def test_preview_neither_claims_nor_overwrites_a_changed_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_resume(tmp_path, monkeypatch)
+    files = _turn_files(tmp_path)
+    logical = ("phase", "validation", "target")
+    preview = resumelib.preview_turn(logical, files.resume_state)
+    assert resumelib.active_entries() == []
+    assert _prepare(files, preview=preview) == preview
+    files.resume_state.write_text("native session")
+    retry = resumelib.preview_turn(logical, files.resume_state)
+    assert retry.resumable and retry.attempt == 2
+    resumelib.update_turn(logical, policy_attempt=1)
+    before = resumelib.active_entries()
+    with pytest.raises(resumelib.ResumeError, match="conversation changed"):
+        _prepare(files, preview=retry)
+    assert resumelib.active_entries() == before
+    resumelib.complete_turn(logical)
+    with pytest.raises(resumelib.ResumeError, match="conversation changed"):
+        _prepare(files, preview=retry)
+    assert files.resume_state.read_text() == "native session"
 
 
 def test_fresh_turn_registration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
