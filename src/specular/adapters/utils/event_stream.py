@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import signal
 import sys
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -26,7 +28,13 @@ from .policy import (
     looks_policy_blocked,
     refusal_policy_block,
 )
-from .resume import RESUME_STATE_FAILURE_RC, ResumeStateError, capture_session_id
+from .resume import (
+    RESUME_STATE_ERROR_RC,
+    SESSION_CHANGED_RC,
+    ResumeStateError,
+    SessionChangedError,
+    capture_session_id,
+)
 from .text import SUMMARY_LIMIT, readable, readable_fragment, summary, tool_summary
 from .transient import (
     PLAIN_TRANSIENT_DIAGNOSTIC_RC,
@@ -42,6 +50,8 @@ class StreamStatus:
     activity_ok: bool
     log_ok: bool
     resume_ok: bool
+    # The CLI reported a session other than the one in the resume state.
+    session_changed: bool
     terminal_record: object | None
     structured_error: str | None
     rate_limit_error: str | None
@@ -1129,6 +1139,7 @@ def stream_events(
     raw_failures: list[str] = []
     readable_failures: list[str] = []
     resume_failures: list[str] = []
+    session_changed = False
     raw_log: BinaryIO | None = None
     log: TextIO | None = None
 
@@ -1173,7 +1184,7 @@ def stream_events(
         nonlocal fragment_active, last_event, line_open, pi_message_had_fragments
         nonlocal pi_agent_ended, pi_terminating_tool_completed
         nonlocal opencode_recovery_activity
-        nonlocal captured_session_id, final_plain_diagnostic, final_plain_line_count
+        nonlocal captured_session_id, session_changed, final_plain_diagnostic, final_plain_line_count
         nonlocal policy_block_error, rate_limit_error
         nonlocal transient_error
         nonlocal structured_error, successful_terminal, terminal_record
@@ -1211,6 +1222,7 @@ def stream_events(
                     # close the pipe early and can turn a useful diagnostic
                     # into SIGPIPE.
                     resume_failures.append(str(exc))
+                    session_changed = session_changed or isinstance(exc, SessionChangedError)
 
         accumulate_usage(adapter_name, record, usage_totals)
         detected_rate_limit = _structured_rate_limit_error(adapter_name, record)
@@ -1441,6 +1453,7 @@ def stream_events(
         activity_ok=not raw_failures,
         log_ok=not readable_failures and not resume_failures,
         resume_ok=not resume_failures,
+        session_changed=session_changed,
         terminal_record=terminal_record,
         structured_error=structured_error,
         rate_limit_error=rate_limit_error,
@@ -1465,8 +1478,14 @@ def stream_events(
 
 
 def main(argv: list[str]) -> int:
-    # An optional trailing ``--codex-profile=NAME`` binds the resume state to
-    # that Codex config profile; it is never positional.
+    # An optional trailing ``--cli-pid-file=PATH`` names a file holding the
+    # native CLI's PID, so a session change can stop the CLI at once. An
+    # optional trailing ``--codex-profile=NAME`` binds the resume state to that
+    # Codex config profile. Neither is positional.
+    cli_pid_file = ""
+    if argv and argv[-1].startswith("--cli-pid-file="):
+        cli_pid_file = argv[-1].removeprefix("--cli-pid-file=")
+        argv = argv[:-1]
     codex_profile = ""
     if argv and argv[-1].startswith("--codex-profile="):
         codex_profile = argv[-1].removeprefix("--codex-profile=")
@@ -1475,7 +1494,7 @@ def main(argv: list[str]) -> int:
         print(
             "usage: python -m specular.adapters.utils.event_stream "
             "{agy|claude|codex|copilot|cursor-cli|kiro-cli|opencode|pi} ACTIVITY_JSONL LOG_FILE "
-            "[SESSION_ID_FILE] [RESUME_STATE CWD MODEL EFFORT [--codex-profile=NAME]]",
+            "[SESSION_ID_FILE] [RESUME_STATE CWD MODEL EFFORT [--codex-profile=NAME] [--cli-pid-file=PATH]]",
             file=sys.stderr,
         )
         return 2
@@ -1486,15 +1505,23 @@ def main(argv: list[str]) -> int:
         offset = 4 if len(argv) == 8 else 3
 
         def explicit_capture(session_id: str) -> None:
-            capture_session_id(
-                argv[offset],
-                adapter=adapter_name,
-                session_id=session_id,
-                cwd=argv[offset + 1],
-                model=argv[offset + 2],
-                effort=argv[offset + 3],
-                codex_profile=codex_profile,
-            )
+            try:
+                capture_session_id(
+                    argv[offset],
+                    adapter=adapter_name,
+                    session_id=session_id,
+                    cwd=argv[offset + 1],
+                    model=argv[offset + 2],
+                    effort=argv[offset + 3],
+                    codex_profile=codex_profile,
+                )
+            except SessionChangedError:
+                # Work in the other session can never be accepted for this
+                # turn: stop the CLI now; the stream keeps draining it.
+                if cli_pid_file:
+                    with contextlib.suppress(OSError, ValueError):
+                        os.kill(int(Path(cli_pid_file).read_text(encoding="utf-8")), signal.SIGTERM)
+                raise
 
         session_capture = explicit_capture
     try:
@@ -1518,8 +1545,10 @@ def main(argv: list[str]) -> int:
             # must not turn an otherwise successful native agent run into a
             # failure; resume-state persistence remains fail-closed above.
             print(f"adapter event stream warning: session ID file {session_id_path}: {exc}", file=sys.stderr)
+    if status.session_changed:
+        return SESSION_CHANGED_RC
     if not status.resume_ok:
-        return RESUME_STATE_FAILURE_RC
+        return RESUME_STATE_ERROR_RC
     if status.rate_limit_error is not None:
         print(
             f"adapter event stream rate limited: {summary(status.rate_limit_error, None)}",

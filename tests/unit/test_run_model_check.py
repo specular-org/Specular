@@ -268,7 +268,6 @@ class RunModelCheckTests(unittest.TestCase):
                 os.kill(wrapper.pid, signal.SIGTERM)
             wrapper.wait(timeout=5)
 
-    @unittest.skipUnless(Path("/proc/self").is_dir(), "requires Linux /proc child discovery")
     def test_watchdog_death_stops_tlc_instead_of_disabling_timeout(self) -> None:
         env = self.env(FAKE_JAVA_HOLD="1")
         args = self.wrapper_args("watchdog-killed.log")
@@ -291,13 +290,14 @@ class RunModelCheckTests(unittest.TestCase):
                     reservations = list(ledger["reservations"].values())
                     if reservations:
                         owner_pid = int(reservations[0]["pid"])
-                children_file = Path(f"/proc/{wrapper.pid}/task/{wrapper.pid}/children")
-                with contextlib.suppress(OSError):
-                    for raw_pid in children_file.read_text().split():
-                        cmdline = Path(f"/proc/{raw_pid}/cmdline").read_bytes().replace(b"\0", b" ")
-                        if b"tlc_resources.py watchdog" in cmdline:
-                            watchdog_pid = int(raw_pid)
-                            break
+                listing = subprocess.run(
+                    ["ps", "-A", "-ww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, check=True
+                ).stdout
+                for line in listing.splitlines():
+                    fields = line.split(None, 2)
+                    if len(fields) == 3 and int(fields[1]) == wrapper.pid and "tlc_resources.py watchdog" in fields[2]:
+                        watchdog_pid = int(fields[0])
+                        break
                 if owner_pid and watchdog_pid:
                     break
                 time.sleep(0.02)

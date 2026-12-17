@@ -22,6 +22,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 SRC = Path(__file__).resolve().parents[2] / "src"
 sys.path.insert(0, str(SRC))
 from specular import stop_gate as sg  # noqa: E402
@@ -267,7 +269,7 @@ class TestLivePids(GateCase):
         allow, _ = sg.decide("spec_validation", self.wd)
         self.assertTrue(allow)
 
-    @unittest.skipUnless(Path("/proc/self/stat").exists(), "needs /proc for start-time")
+    @pytest.mark.linux_only("reads the process start time from /proc")
     def test_reused_pid_skipped(self) -> None:
         # a live pid whose start time postdates the pid-file mtime by more than
         # the tolerance is a reused pid, not the recorded job -> allow the stop

@@ -21,11 +21,14 @@ from typing import Any
 SCHEMA_VERSION = 1
 MAX_STATE_BYTES = 64 * 1024
 MAX_SESSION_ID_CHARS = 1024
-# Event-stream status for a resume-state failure; it must never be confused
-# with native rate-limit (75) or policy (76) statuses. The Claude Code adapter
-# returns it to the phase runner when the CLI continued another session
-# (SessionChangedError); shell adapters still normalize it to a generic failure.
-RESUME_STATE_FAILURE_RC = 79
+# Adapter status when the CLI continued another session (SessionChangedError):
+# every adapter returns it to the phase runner, which does not retry it and
+# names the ways on. It must never be confused with native rate-limit (75) or
+# policy (76) statuses.
+SESSION_CHANGED_RC = 79
+# Event-stream status for any other resume-state failure; the shell adapters
+# turn it into a generic failure, ahead of any retryable status.
+RESUME_STATE_ERROR_RC = 80
 
 
 class ResumeStateError(ValueError):
@@ -34,6 +37,14 @@ class ResumeStateError(ValueError):
 
 class SessionChangedError(ResumeStateError):
     """The agent CLI reported a different session than the one recorded."""
+
+
+def _session_change_accepted() -> bool:
+    """Whether a manual resume may go on in a new session: yes, unless SPECULAR_RESUME_SESSION_CHECK=on."""
+    from .switches import on  # here, not at the top: `resume.py read` runs by path, outside the package
+
+    # SPECULAR_MANUAL_RESUME=1 is set by `specular run --run-id` (resumelib.MANUAL_ENV).
+    return os.environ.get("SPECULAR_MANUAL_RESUME") == "1" and not on("SPECULAR_RESUME_SESSION_CHECK")
 
 
 def _text(value: str | None) -> str:
@@ -148,14 +159,19 @@ def capture_session_id(
     """Atomically bind ``path`` to one exact native session.
 
     Re-observing the same ID is harmless.  A different ID is an integrity
-    failure: continuing would merge independent agent histories.
+    failure: continuing would merge independent agent histories.  Only a
+    manual resume rebinds ``path`` to the new ID instead, and warns that the
+    user must check the new session; SPECULAR_RESUME_SESSION_CHECK=on turns
+    that off.
     """
     if path is None or not str(path):
         return
     state_path = Path(path)
     session_id = _validate_session_id(session_id)
+    rebind = False
 
     def accept_existing() -> bool:
+        nonlocal rebind
         existing = _load_payload(state_path)
         if existing is None:
             return False
@@ -169,7 +185,19 @@ def capture_session_id(
             codex_profile=codex_profile,
         )
         if bound != session_id:
-            raise SessionChangedError(f"resume state {state_path} changed session ID from {bound!r} to {session_id!r}")
+            if not _session_change_accepted():
+                raise SessionChangedError(
+                    f"resume state {state_path} changed session ID from {bound!r} to {session_id!r}"
+                )
+            print(
+                f"adapter resume state: the agent CLI continued session {session_id} instead of {bound}, "
+                f"so the turn goes on in {session_id}. If {session_id} does not hold the earlier conversation, "
+                "stop the run and restart the phase with --fresh-context. "
+                "Set SPECULAR_RESUME_SESSION_CHECK=on to stop at such a change instead.",
+                file=sys.stderr,
+            )
+            rebind = True
+            return False
         return True
 
     if accept_existing():
@@ -195,12 +223,16 @@ def capture_session_id(
                 stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-            # `replace` would let two simultaneous first events silently
-            # overwrite each other. A same-directory hard-link publishes the
-            # fully fsynced temporary inode with create-if-absent semantics.
-            # The loser then validates the winner's exact binding below.
+            # For a first binding, `replace` would let two simultaneous first
+            # events silently overwrite each other. A same-directory hard-link
+            # publishes the fully fsynced temporary inode with create-if-absent
+            # semantics. The loser then validates the winner's exact binding below.
+            # A rebind replaces the existing record.
             try:
-                os.link(temporary, state_path, follow_symlinks=False)
+                if rebind:
+                    os.replace(temporary, state_path)
+                else:
+                    os.link(temporary, state_path, follow_symlinks=False)
             except FileExistsError:
                 if not accept_existing():  # pragma: no cover - EEXIST guarantees an entry
                     raise ResumeStateError(f"resume state disappeared during capture: {state_path}") from None

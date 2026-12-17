@@ -514,6 +514,25 @@ async def test_claude_distinguishes_noop_from_completed_compaction(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("command", "expected"), [(None, "claude"), ("", "claude"), ("mycli", "mycli")])
+async def test_claude_compaction_runs_the_configured_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    command: str | None,
+    expected: str,
+) -> None:
+    if command is not None:
+        monkeypatch.setenv("SPECULAR_CLAUDE_COMMAND", command)
+
+    def handler(_m: Any) -> list[dict[str, Any]]:
+        return [{"type": "result", "subtype": "success", "session_id": "original"}]
+
+    commands, _inputs = mock_process(monkeypatch, handler)
+    await native.claude({"session_id": "original"}, tmp_path / "log", "alias")
+    assert commands[0][:3] == [expected, "--print", "--resume"]
+
+
+@pytest.mark.asyncio
 async def test_claude_compaction_receipt_keeps_restored_session_totals(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

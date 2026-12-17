@@ -798,14 +798,13 @@ class PiAdapter(AdapterCase):
         self.assertEqual(usage["usage"]["total_tokens"], 136)
         self.assertEqual(usage["total_cost_usd"], 1.5)
 
-    @unittest.skipUnless(Path("/proc").is_dir(), "requires procfs")
     def test_postprocessing_failure_defers_to_native_status(self) -> None:
         for native_status, expected in ((0, 1), (9, 9), (75, 75)):
             with self.subTest(native_status=native_status):
                 base = self.sandbox()
                 activity = base / "out.activity.jsonl"
                 result = self.invoke(
-                    [self.with_prompt_file(base), "--log=/proc/specular-pi-adapter.log"],
+                    [self.with_prompt_file(base), f"--log={self.unwritable_log(base)}"],
                     env_extra={
                         "SPECULAR_ACTIVITY_LOG": str(activity),
                         "ADAPTER_EXIT_CODE": str(native_status),

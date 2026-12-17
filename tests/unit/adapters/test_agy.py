@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import pytest
 
 from specular.adapters.utils.event_stream import stream_events
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
+from specular.adapters.utils.resume import SESSION_CHANGED_RC
 from specular.adapters.utils.transient import TRANSIENT_FAILURE_RC
 from specular.adapters.utils.usage import UsageTotals
 from specular.skill_refs import materialize_skill_refs, prompt_skill_ids
@@ -237,6 +239,53 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-abc",
     assert recorded2["argv"][idx + 1] == "conv-abc"
     stdin_msg2 = json.loads(recorded2["stdin"].strip())
     assert stdin_msg2["message"]["content"].count("NEVER SKIP CHECKS") == 1
+
+
+def test_agy_session_change_on_resume_stops_the_cli_at_once(tmp_path: Path) -> None:
+    # Another conversation on the first event, then work that would outlast the
+    # test unless the adapter stops it.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _make_fake_agy(
+        bin_dir,
+        """
+import json, sys, time
+sys.stdin.read()
+print(json.dumps({"event": "init", "conversation_id": "conv-other", "init": {"cwd": "."}}), flush=True)
+time.sleep(60)
+""",
+    )
+    resume_state = tmp_path / "resume.json"
+    resume_state.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "adapter": "agy",
+                "session_id": "conv-abc",
+                "cwd": os.path.realpath(tmp_path),
+                "model": "",
+                "effort": "",
+            }
+        )
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+    for name in ("AGY_MODEL", "AGY_EFFORT", "SPECULAR_MANUAL_RESUME"):
+        env.pop(name, None)
+    started = time.monotonic()
+    result = subprocess.run(
+        [str(ADAPTER_SH), "--prompt=continue", f"--log={tmp_path / 'phase.log'}", f"--resume-state={resume_state}"],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert time.monotonic() - started < 20
+    assert result.returncode == SESSION_CHANGED_RC, result.stderr
+    assert "changed session ID" in result.stderr
+    assert json.loads(resume_state.read_text())["session_id"] == "conv-abc"
 
 
 def test_agy_error_exit_code_classification(tmp_path: Path) -> None:

@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Any, cast
 from unittest import mock
 
+import pytest
+
 from specular import tlc_resources as tr
 
 
@@ -747,7 +749,8 @@ class TestOwnerCommand(ResourceCase):
         self.assertEqual(files["status"].read_text(), "error\n")
         self.assertIn("invalid memory size", files["report"].read_text())
 
-    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bwrap"), "requires bubblewrap")
+    @pytest.mark.linux_only("PID namespaces through bubblewrap")
+    @unittest.skipUnless(shutil.which("bwrap"), "requires bubblewrap")
     def test_owner_flock_is_shared_across_pid_namespaces(self) -> None:
         bwrap = shutil.which("bwrap")
         assert bwrap is not None
@@ -932,6 +935,7 @@ class TestManagedSupervisor(ResourceCase):
             tr._terminate_managed_process(process, grace_seconds=0.1)
         self.assertEqual(owner.wait(timeout=2), -signal.SIGTERM)
 
+    @pytest.mark.linux_only("signals through a pidfd")
     @unittest.skipUnless(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"), "requires pidfd")
     def test_bound_pidfd_does_not_signal_a_replacement(self) -> None:
         owner = subprocess.Popen(["sleep", "60"])

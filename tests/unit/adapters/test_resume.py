@@ -6,6 +6,8 @@ import contextlib
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -15,7 +17,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from specular.adapters.utils.event_stream import stream_events
-from specular.adapters.utils.resume import ResumeStateError, capture_session_id, read_session_id
+from specular.adapters.utils.resume import (
+    RESUME_STATE_ERROR_RC,
+    SESSION_CHANGED_RC,
+    ResumeStateError,
+    capture_session_id,
+    read_session_id,
+)
 from specular.adapters.utils.transient import (
     failed_log_has_transient_failure,
     final_diagnostic_has_auth_refresh_failure,
@@ -178,6 +186,43 @@ class TestResumeState(unittest.TestCase):
                 read_session_id(state, adapter="opencode", cwd=str(root)),
                 "ses-one",
             )
+
+    def test_a_manual_resume_moves_to_the_new_session_unless_the_check_is_on(self) -> None:
+        for manual, check, moves in (
+            ("1", "", True),
+            ("1", "off", True),
+            ("1", "on", False),
+            ("1", "ON", False),
+            ("", "", False),
+            ("", "off", False),
+        ):
+            env = {"SPECULAR_MANUAL_RESUME": manual, "SPECULAR_RESUME_SESSION_CHECK": check}
+            with self.subTest(**env), tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, env):
+                root = Path(raw)
+                state = root / "turn.resume.json"
+                capture_session_id(state, adapter="opencode", session_id="ses-one", cwd=str(root))
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    if moves:
+                        capture_session_id(state, adapter="opencode", session_id="ses-two", cwd=str(root))
+                        # The next event of the same session is accepted without a second warning.
+                        capture_session_id(state, adapter="opencode", session_id="ses-two", cwd=str(root))
+                    else:
+                        with self.assertRaisesRegex(ResumeStateError, "changed session ID"):
+                            capture_session_id(state, adapter="opencode", session_id="ses-two", cwd=str(root))
+
+                self.assertEqual(
+                    read_session_id(state, adapter="opencode", cwd=str(root)),
+                    "ses-two" if moves else "ses-one",
+                )
+                warning = (
+                    "adapter resume state: the agent CLI continued session ses-two instead of ses-one, "
+                    "so the turn goes on in ses-two. If ses-two does not hold the earlier conversation, "
+                    "stop the run and restart the phase with --fresh-context. "
+                    "Set SPECULAR_RESUME_SESSION_CHECK=on to stop at such a change instead.\n"
+                )
+                self.assertEqual(stderr.getvalue(), warning if moves else "")
+                self.assertEqual([p.name for p in root.iterdir()], ["turn.resume.json"])
 
     def test_concurrent_first_capture_cannot_silently_replace_another_id(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -354,10 +399,50 @@ class TestEventStreamSessionCapture(unittest.TestCase):
             self.assertEqual(consumed, ["text", "text", "step_finish"])
             self.assertFalse(status.log_ok)
             self.assertFalse(status.resume_ok)
+            self.assertTrue(status.session_changed)
             self.assertTrue(status.successful_terminal)
             self.assertIn("changed session ID", stderr.getvalue())
             self.assertEqual((root / "agent.log").read_text(encoding="utf-8"), "before\nafter\n")
             self.assertEqual(read_session_id(state, adapter="opencode", cwd=str(root)), "ses-one")
+
+    def test_stream_status_is_79_only_for_a_session_change(self) -> None:
+        # The shell adapters pass 79 to the phase runner, which then names the
+        # ways on; any other resume-state failure must not claim a session change.
+        thread = json.dumps({"type": "thread.started", "thread_id": "019f0000-0000-7000-8000-000000000011"})
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            state = root / "turn.resume.json"
+            bound = {"version": 1, "adapter": "codex", "cwd": os.path.realpath(root), "model": "", "effort": ""}
+            for contents, status in (
+                (json.dumps({**bound, "session_id": "019f0000-0000-7000-8000-000000000010"}), SESSION_CHANGED_RC),
+                ("not json", RESUME_STATE_ERROR_RC),
+            ):
+                with self.subTest(status=status):
+                    state.write_text(contents)
+                    result = subprocess.run(
+                        [
+                            sys.executable,
+                            "-I",
+                            "-c",
+                            "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+                            "from specular.adapters.utils.event_stream import main; raise SystemExit(main(sys.argv[1:]))",
+                            str(Path(__file__).resolve().parents[3] / "src"),
+                            "codex",
+                            str(root / "agent.activity.jsonl"),
+                            str(root / "agent.log"),
+                            str(state),
+                            str(root),
+                            "",
+                            "",
+                        ],
+                        input=thread + "\n",
+                        capture_output=True,
+                        text=True,
+                        env={k: v for k, v in os.environ.items() if k != "SPECULAR_MANUAL_RESUME"},
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(state.read_text(), contents)
 
 
 class TestTransientFailureClassification(unittest.TestCase):

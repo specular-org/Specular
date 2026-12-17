@@ -11,9 +11,10 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any, TypedDict
+from unittest import mock
 
 from specular.adapters import claude_code
-from specular.adapters.utils.resume import RESUME_STATE_FAILURE_RC
+from specular.adapters.utils.resume import SESSION_CHANGED_RC, capture_session_id
 from specular.adapters.utils.transient import TRANSIENT_FAILURE_RC
 
 from .harness import (
@@ -22,6 +23,7 @@ from .harness import (
     CLAUDE_PY,
     AdapterCase,
     AdapterRun,
+    failing_sink,
 )
 
 # Claude Code 2.1.316's final result for a real-time cyber safeguard block
@@ -213,10 +215,34 @@ class ClaudeCodeAdapter(AdapterCase):
             run_dir=base,
         )
         self.assertLess(time.monotonic() - started, 20)
-        self.assertEqual(result["returncode"], RESUME_STATE_FAILURE_RC, result["stderr"])
+        self.assertEqual(result["returncode"], SESSION_CHANGED_RC, result["stderr"])
         self.assertEqual(result["argv"][result["argv"].index("--resume") + 1], "recorded")
         self.assertIn("changed session ID from 'recorded' to 'forked'", result["stderr"])
         self.assertEqual(json.loads(state.read_text())["session_id"], "recorded")
+
+    def test_manual_resume_goes_on_in_the_new_session(self) -> None:
+        base = self.sandbox()
+        state = base / "resume.json"
+        capture_session_id(state, adapter="claude-code", session_id="recorded", cwd=str(base), effort="max")
+        fixture = "\n".join(
+            json.dumps(event)
+            for event in (
+                {"type": "system", "subtype": "init", "session_id": "forked"},
+                {"type": "result", **CLAUDE_JSON, "session_id": "forked"},
+            )
+        )
+        result = self.run_adapter(
+            self.CMD,
+            [*self.base_flags(base), f"--resume-state={state}"],
+            fake_name="claude",
+            fixture_text=fixture,
+            env_extra={"SPECULAR_MANUAL_RESUME": "1"},
+            run_dir=base,
+        )
+        self.assertEqual(result["returncode"], 0, result["stderr"])
+        self.assertEqual(result["argv"][result["argv"].index("--resume") + 1], "recorded")
+        self.assertIn("continued session forked instead of recorded", result["stderr"])
+        self.assertEqual(json.loads(state.read_text())["session_id"], "forked")
 
     def test_resume_state_binding_mismatch_fails_before_claude_launch(self) -> None:
         base = self.sandbox()
@@ -256,6 +282,62 @@ class ClaudeCodeAdapter(AdapterCase):
         )
         self.assertIn("--effort", r["argv"])
         self.assertEqual(r["argv"][r["argv"].index("--effort") + 1], "max")
+
+    def test_compatible_cli_gets_the_same_arguments(self) -> None:
+        def flags(base: Path) -> list[str]:
+            return [*self.base_flags(base), "--model=m1", "--max-budget=5"]
+
+        default = self.invoke(flags(self.sandbox()))
+        self.assertEqual(default["returncode"], 0, default["stderr"])
+        base = self.sandbox()
+        for command in ("mycli", str(base / "bin" / "mycli")):
+            with self.subTest(command=command):
+                compatible = self.run_adapter(
+                    self.CMD,
+                    flags(base),
+                    fake_name="mycli",
+                    fixture_text=self.FIXTURE,
+                    record_extra=True,
+                    env_extra={"SPECULAR_CLAUDE_COMMAND": command},
+                    run_dir=base,
+                )
+                self.assertEqual(compatible["returncode"], 0, compatible["stderr"])
+                self.assertEqual(compatible["argv"], default["argv"])
+                self.assertEqual(compatible["configdir"], f"{base}/.claude")
+
+    def test_empty_command_runs_claude(self) -> None:
+        r = self.run_adapter(
+            self.CMD,
+            self.base_flags(self.sandbox()),
+            fake_name="claude",
+            fixture_text=self.FIXTURE,
+            env_extra={"SPECULAR_CLAUDE_COMMAND": ""},
+        )
+        self.assertEqual(r["returncode"], 0, r["stderr"])
+        self.assertIn("--print", r["argv"])
+
+    def test_missing_compatible_cli_is_named(self) -> None:
+        r = self.run_adapter(
+            self.CMD,
+            self.base_flags(self.sandbox()),
+            fake_name="claude",
+            fixture_text=self.FIXTURE,
+            env_extra={"SPECULAR_CLAUDE_COMMAND": "no-such-cli"},
+        )
+        self.assertNotEqual(r["returncode"], 0)
+        self.assertIn("claude-code adapter: failed to run no-such-cli:", r["stderr"])
+        self.assertEqual(r["argv"], [])
+
+    def test_version_check_runs_only_for_claude(self) -> None:
+        for command, calls in (("", [["claude", "--version"]]), ("mycli", [])):
+            with self.subTest(command=command):
+                with (
+                    mock.patch.dict(os.environ, {"SPECULAR_CLAUDE_COMMAND": command}),
+                    mock.patch.object(subprocess, "run") as run,
+                ):
+                    run.return_value.stdout = "2.1.0 (Claude Code)"
+                    claude_code._warn_if_project_dir_name_unsupported()
+                self.assertEqual([c.args[0] for c in run.call_args_list], calls)
 
     def test_stop_gate_state_and_settings_use_worker_scope(self) -> None:
         base = self.sandbox()
@@ -1451,11 +1533,11 @@ class ClaudeCodeAdapter(AdapterCase):
         )
         self.assertEqual(r["returncode"], 0, r["stderr"])
 
-    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
     def test_readable_log_failure_does_not_drop_stream_but_fails_adapter(self) -> None:
         base = self.sandbox()
+        sink, fd = failing_sink(self)
         log = base / "out.log"
-        log.symlink_to("/dev/full")
+        log.symlink_to(sink)
         activity = base / "out.activity.jsonl"
         assistant = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "working"}]}})
         result = json.dumps({"type": "result", **CLAUDE_JSON})
@@ -1467,6 +1549,7 @@ class ClaudeCodeAdapter(AdapterCase):
             fixture_text=fixture,
             record_extra=True,
             env_extra={"SPECULAR_ACTIVITY_LOG": str(activity)},
+            pass_fds=(fd,),
         )
         self.assertEqual(r["returncode"], 1, r["stderr"])
         self.assertIn("readable log", r["stderr"])
@@ -1529,9 +1612,9 @@ class ClaudeCodeAdapter(AdapterCase):
                 )
                 self.assertEqual(r["returncode"], 75, r["stderr"])
 
-    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
     def test_failed_raw_device_is_not_reopened(self) -> None:
         base = self.sandbox()
+        sink, fd = failing_sink(self)
         log = base / "out.log"
         r = self.run_adapter(
             self.CMD,
@@ -1539,13 +1622,15 @@ class ClaudeCodeAdapter(AdapterCase):
             fake_name="claude",
             fixture_text=json.dumps({"type": "result", **CLAUDE_JSON}),
             record_extra=True,
-            env_extra={"SPECULAR_ACTIVITY_LOG": "/dev/full"},
+            env_extra={"SPECULAR_ACTIVITY_LOG": str(sink)},
             timeout=3,
+            pass_fds=(fd,),
         )
         self.assertEqual(r["returncode"], 0, r["stderr"])
         self.assertEqual(log.read_text(), "done\n")
+        # The capture must come from the stream, not from reading the failed sink back.
+        self.assertEqual(json.loads((base / "out.raw.json").read_text())["result"], "done")
 
-    @unittest.skipUnless(Path("/proc").is_dir(), "requires procfs")
     def test_postprocess_failure_preserves_cli_status(self) -> None:
         for cli_rc, expected in (("0", 1), ("9", 9), ("75", 75)):
             with self.subTest(cli_rc=cli_rc):
@@ -1554,7 +1639,7 @@ class ClaudeCodeAdapter(AdapterCase):
                 fixture = json.dumps({"type": "result", **CLAUDE_JSON})
                 r = self.run_adapter(
                     self.CMD,
-                    [self.with_prompt_file(base), "--log=/proc/specular-adapter.log"],
+                    [self.with_prompt_file(base), f"--log={self.unwritable_log(base)}"],
                     fake_name="claude",
                     fixture_text=fixture,
                     record_extra=True,

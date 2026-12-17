@@ -105,6 +105,7 @@ _VOLATILE = (
     "ADAPTER_PROVIDER_PID_FILE",
     "ADAPTER_READY_FILE",
     "ADAPTER_WAIT_SECONDS",
+    "ADAPTER_LINGER_SECONDS",
     "SPECULAR_RUN_LOCK_FD",
 )
 
@@ -127,6 +128,16 @@ class AdapterRun(TypedDict):
     agy_mcp: str
     stdin: str | None
     base: Path
+
+
+def failing_sink(case: unittest.TestCase) -> tuple[Path, int]:
+    """A path that opens for writing but fails every write, on Linux and macOS alike: the write end of
+    a pipe whose read end is closed, so writes fail with EPIPE. A child process needs the fd in pass_fds;
+    without it, opening the path fails instead of writing to it."""
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    case.addCleanup(os.close, write_fd)
+    return Path(f"/dev/fd/{write_fd}"), write_fd
 
 
 class AdapterCase(unittest.TestCase):
@@ -261,6 +272,8 @@ class AdapterCase(unittest.TestCase):
             "fi",
         ]
         lines.append(f"cat {json.dumps(str(fixture))}")
+        # Keep working after the output, as one process, so only stopping it ends the stream.
+        lines.append('if [[ -n "${ADAPTER_LINGER_SECONDS:-}" ]]; then exec sleep "$ADAPTER_LINGER_SECONDS"; fi')
         lines.append('exit "${ADAPTER_EXIT_CODE:-0}"')
         stub = bindir / name
         stub.write_text("\n".join(lines) + "\n")
@@ -287,6 +300,7 @@ class AdapterCase(unittest.TestCase):
         record_extra: bool = False,
         timeout: float | None = None,
         run_dir: Path | None = None,
+        pass_fds: tuple[int, ...] = (),
     ) -> AdapterRun:
         base = run_dir or self.sandbox()
         bindir = base / "bin"
@@ -319,7 +333,9 @@ class AdapterCase(unittest.TestCase):
             env["PATH"] = "/usr/bin:/bin"
         env.update({k: str(v) for k, v in record.items()})
         env.update(env_extra or {})
-        proc = subprocess.run(cmd + flags, cwd=str(base), env=env, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(
+            cmd + flags, cwd=str(base), env=env, capture_output=True, text=True, timeout=timeout, pass_fds=pass_fds
+        )
 
         def read(p: Path) -> str | None:
             return p.read_text() if p.exists() else None
@@ -343,6 +359,12 @@ class AdapterCase(unittest.TestCase):
             "stdin": read(record["ADAPTER_STDIN_FILE"]),
             "base": base,
         }
+
+    def unwritable_log(self, base: Path) -> Path:
+        """A log path that cannot be created, even by root: its parent is a regular file."""
+        parent = base / "not-a-directory"
+        parent.write_text("")
+        return parent / "out.log"
 
     def with_prompt_file(self, base: Path, text: str = "the prompt\n") -> str:
         p = base / "prompt.md"
@@ -423,7 +445,7 @@ class AdapterCase(unittest.TestCase):
             self.assertTrue(acquired, "provider process group did not release the run lock")
         finally:
             if adapter is not None:
-                with contextlib.suppress(ProcessLookupError):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(adapter.pid, signal.SIGKILL)
                 if adapter.poll() is None:
                     with contextlib.suppress(subprocess.TimeoutExpired):

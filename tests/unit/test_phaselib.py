@@ -4620,7 +4620,7 @@ class TestProgressReporting(PhaseCase):
                 time.sleep(0.01)
             self.assertFalse(_is_running(child_pid), "SIGTERM-ignoring descendant remained active")
         finally:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=1)

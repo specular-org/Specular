@@ -517,6 +517,10 @@ class CIPipeline(Pipeline):
         assert self.store is not None
         return self.store.current_token() is not None
 
+    def _attach_command(self) -> str:
+        assert self.ci_dir is not None
+        return resume_command(self.ci_dir, self.run_id)
+
     def _resume_command(self) -> tuple[str, str] | None:
         assert self.ci_dir is not None
         resume = resume_command(self.ci_dir, self.run_id)

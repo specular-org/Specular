@@ -373,7 +373,7 @@ def test_resume_into_a_different_session_fails(tmp_path: Path) -> None:
         _env(tmp_path, bin_dir),
         tmp_path,
     )
-    assert result.returncode == 1
+    assert result.returncode == 79
     assert "changed session ID" in result.stderr
     assert json.loads(state.read_text())["session_id"] == SESSION
 

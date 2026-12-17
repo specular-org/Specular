@@ -22,6 +22,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from specular import cli
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -168,10 +170,8 @@ class TestTimeoutWarning(CaptureExec):
             with self.subTest(flag=flag):
                 self.assertEqual(self._main(["run", flag], platform="darwin", timeout=None), "")
 
-    @unittest.skipUnless(
-        sys.platform == "darwin" and shutil.which("timeout", path="/usr/bin:/bin") is None,
-        "needs macOS without timeout in /usr/bin:/bin",
-    )
+    @pytest.mark.macos_only("warns before exec when GNU timeout is missing")
+    @unittest.skipUnless(shutil.which("timeout", path="/usr/bin:/bin") is None, "needs /usr/bin:/bin without timeout")
     def test_warning_is_written_before_exec(self) -> None:
         r = subprocess.run(
             [sys.executable, str(REPO_ROOT / "src/specular/cli.py"), "classify", "--no-such-option"],

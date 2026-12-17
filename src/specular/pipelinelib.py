@@ -56,10 +56,11 @@ from specular import (
     runtime,
 )
 from specular import quota as _quota
-from specular.adapters.utils.resume import RESUME_STATE_FAILURE_RC
+from specular.adapters.utils.resume import SESSION_CHANGED_RC
 from specular.adapters.utils.run_lock import inherited_run_lock_fds
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
+from specular.adapters.utils.switches import on as switch_on
 from specular.agent_config import (
     AgentConfigError,
     AgentRouting,
@@ -387,6 +388,20 @@ def wait_for_quota(
         agent=agent,
         model=model,
     )
+
+
+def _signal_group(pgid: int, sig: int) -> bool:
+    """Send ``sig`` to process group ``pgid``; return False once the group is gone.
+
+    macOS answers EPERM, not ESRCH, while the group's processes have exited but
+    are not reaped yet, so EPERM counts as still there, as in phaselib."""
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 class Pipeline:
@@ -3592,8 +3607,7 @@ class Pipeline:
         def forward(signum: int, _frame: Any) -> None:
             received.append((signum, time.monotonic()))
             if proc is not None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signum)
+                _signal_group(proc.pid, signum)
 
         installed: list[tuple[int, Any]] = []
         for name in ("SIGINT", "SIGTERM", "SIGHUP"):
@@ -3612,29 +3626,24 @@ class Pipeline:
                 pass_fds=pass_fds,
             )
             if received:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, received[-1][0])
+                _signal_group(proc.pid, received[-1][0])
             while True:
                 try:
                     returncode = proc.wait(timeout=0.1)
                     break
                 except subprocess.TimeoutExpired:
                     if received and time.monotonic() >= received[0][1] + PHASE_TERMINATION_GRACE_SECONDS:
-                        with contextlib.suppress(ProcessLookupError):
-                            os.killpg(proc.pid, signal.SIGKILL)
+                        _signal_group(proc.pid, signal.SIGKILL)
                         returncode = proc.wait()
                         break
             if received:
                 deadline = received[0][1] + PHASE_TERMINATION_GRACE_SECONDS
                 while time.monotonic() < deadline:
-                    try:
-                        os.killpg(proc.pid, 0)
-                    except ProcessLookupError:
+                    if not _signal_group(proc.pid, 0):
                         break
                     time.sleep(0.05)
                 else:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(proc.pid, signal.SIGKILL)
+                    _signal_group(proc.pid, signal.SIGKILL)
                 forwarded_exit = 128 + received[0][0]
         finally:
             for signum, previous in installed:
@@ -3649,13 +3658,24 @@ class Pipeline:
         # launcher would also re-run successful targets and can starve later
         # targets forever when each quota window only covers a batch prefix.
         code = 128 - returncode if returncode < 0 else returncode
-        if code == RESUME_STATE_FAILURE_RC:
+        if code == SESSION_CHANGED_RC:
             self._explain_session_change()
         raise SystemExit(code)
 
+    def _attach_command(self) -> str:
+        """The command that attaches to this run again."""
+        return f"specular run --run-id={self.run_id}"
+
     def _explain_session_change(self) -> None:
-        """Name the way out when the agent CLI cannot continue the recorded session."""
-        log("The agent CLI did not continue the recorded session, so this phase cannot be resumed.")
+        """Name the ways on when the agent CLI did not continue the recorded session."""
+        log("The agent CLI did not continue the recorded session.")
+        if self.run_id:
+            log(
+                "If the CLI opened a new session that holds the earlier conversation "
+                "(as `claude --resume --fork-session` does), go on in that session:"
+            )
+            check_off = "SPECULAR_RESUME_SESSION_CHECK=off " if switch_on("SPECULAR_RESUME_SESSION_CHECK") else ""
+            log(f"  {check_off}{self._attach_command()}")
         skips = FRESH_START_SKIPS.get(self._resource_phase_key or "")
         if (
             self.run_id
@@ -3664,7 +3684,9 @@ class Pipeline:
             and not self.ci_init
             and not self.byom_path
         ):
-            log("To restart the phase in a new agent session (files are kept; the agent's conversation is lost), run:")
+            log(
+                "Otherwise restart the phase in a new agent session (files are kept; the agent's conversation is lost):"
+            )
             log("  " + " ".join(["specular run", f"--run-id={self.run_id}", "--fresh-context", *skips]))
         log('See "Resuming a Run" in docs/Usage.md.')
 

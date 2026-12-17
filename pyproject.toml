@@ -156,3 +156,7 @@ docstring-code-format = true
 testpaths = ["tests"]
 # A hung test dumps every thread's stack instead of only hitting the CI job timeout.
 faulthandler_timeout = 300
+markers = [
+    "linux_only(reason): tests behavior that exists only on Linux, such as bubblewrap, pidfd or /proc; skipped on other platforms",
+    "macos_only(reason): tests behavior that exists only on macOS, such as the missing GNU timeout warning; skipped on other platforms",
+]

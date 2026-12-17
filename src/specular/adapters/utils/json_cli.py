@@ -19,7 +19,7 @@ from typing import Any
 
 from .event_stream import StreamStatus, stream_events
 from .policy import POLICY_BLOCKED_RC
-from .resume import capture_session_id
+from .resume import SESSION_CHANGED_RC, SessionChangedError, capture_session_id
 from .run_lock import inherited_run_lock_fds
 from .text import failure_reason, summary
 from .transient import AUTH_REFRESH_FAILURE_RC, TRANSIENT_FAILURE_RC
@@ -327,14 +327,20 @@ def run_json_cli(
                 if options.resume_state is not None:
 
                     def explicit_capture(session_id: str) -> None:
-                        capture_session_id(
-                            options.resume_state,
-                            adapter=adapter_name,
-                            session_id=session_id,
-                            cwd=os.getcwd(),
-                            model=options.model,
-                            effort=options.effort,
-                        )
+                        try:
+                            capture_session_id(
+                                options.resume_state,
+                                adapter=adapter_name,
+                                session_id=session_id,
+                                cwd=os.getcwd(),
+                                model=options.model,
+                                effort=options.effort,
+                            )
+                        except SessionChangedError:
+                            # Work in the other session can never be accepted for
+                            # this turn: stop the CLI now and keep draining it.
+                            process.terminate()
+                            raise
 
                     session_capture = explicit_capture
                 status = stream_events(
@@ -362,6 +368,8 @@ def run_json_cli(
                         usage, _opencode_database_path(inherited_env), counted_steps, counted_warning
                     )
             usage_ok = _write_usage(options.log_path.with_suffix(".usage.json"), usage)
+            if status is not None and status.session_changed:
+                return SESSION_CHANGED_RC
             if status is not None and not status.resume_ok:
                 return 1
             if native_status == RATE_LIMIT_RC:

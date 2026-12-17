@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - GitHub Copilot CLI has an opt-in usage check (`SPECULAR_COPILOT_QUOTA=on`): Specular asks the CLI for the account's Copilot quota before each phase and `specular batch` task and after a rate limit.
 - Antigravity CLI now runs with the stop gate, as Claude Code and Codex do: the agent cannot end its turn while a background job it started, such as TLC, is still running, or before the phase's deliverable is written.
 - On macOS, commands that start agents now warn when GNU `timeout` is not on `PATH` and suggest `brew install coreutils`.
+- `SPECULAR_CLAUDE_COMMAND` runs a Claude Code-compatible CLI in place of `claude` for `--agent=claude-code` and `specular setup`. See [Claude Code](docs/agents/claude-code.md#claude-code-compatible-clis).
 
 ### Changed
 
@@ -48,7 +49,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - On macOS, `codex.sh --help` and `copilot-cli.sh --help` print their usage; they exited 1 with a `sed` error and no output.
 - `specular setup` now stops at once when the `python3` on `PATH` is older than 3.10, the version Specular requires, and says so; it went on although the MCP tools it installs need 3.10. When such a `python3` is first on `PATH` anyway, as `/usr/bin/python3` 3.9 is on a stock Mac, the Claude Code adapter now starts and Codex keeps its stop gate; both failed with a `TypeError`.
 - When a run is still locked by a live phase or agent, the error now names the processes holding the lock on macOS too, such as an orphaned agent; it named them only on Linux.
-- When a resumed Claude Code conversation comes back in a different session, as with a compatible CLI that opens a new session on resume, Specular now stops the agent at once and prints the `--fresh-context` command that restarts the phase. The agent used to work through the whole turn before the phase failed with `changed session ID`, and nothing said how to continue.
+- When a resumed agent conversation comes back in a different session, as with a compatible CLI that opens a new session on resume, `specular run --run-id` now goes on in the new session and prints both session IDs; set `SPECULAR_RESUME_SESSION_CHECK=on` to stop instead. Where Specular stops, as for an automatic resume in a run started without `--run-id`, it stops a Claude Code agent at once and prints the commands that go on in the new session or restart the phase. The phase used to fail with `changed session ID` after the agent had worked through the whole turn, and nothing said how to continue.
+- Where Specular stops a resumed conversation that comes back in a different session, it now stops Codex, GitHub Copilot CLI, Cursor CLI, Kiro CLI, OpenCode, Pi and Antigravity CLI at once and prints the commands that go on, as it already did for Claude Code. The agent used to work through the whole turn in the new session before the phase failed with `changed session ID`, and nothing said how to continue.
 - On macOS without GNU coreutils on `PATH`, `wait_for_pid.sh` now waits for a background job such as TLC; it exited at once, so the stop gate could let the agent stop while the job still ran.
 
 ## [1.6.0] - 2026-12-03

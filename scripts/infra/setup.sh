@@ -199,7 +199,7 @@ setup_claude_mcp() {
   print_status "Configuring $mcp_name MCP for Claude Code (scope: $scope)..."
   set +e
   ( if [[ "$scope" == "project" ]]; then cd "$LOCAL_ROOT" || exit 1; fi
-    CLAUDE_CONFIG_DIR="$CLAUDE_USER_CONFIG_DIR" claude mcp add --transport stdio --scope "$scope" \
+    CLAUDE_CONFIG_DIR="$CLAUDE_USER_CONFIG_DIR" "$CLAUDE_COMMAND" mcp add --transport stdio --scope "$scope" \
     "$mcp_name" \
     --env "SPECULAR_ROOT=$project_root" \
     -- \
@@ -212,7 +212,7 @@ setup_claude_mcp() {
     print_success "Claude MCP configured: $mcp_name (scope: $scope)"
   else
     print_warning "Claude MCP auto-config failed. Run manually:"
-    echo "  CLAUDE_CONFIG_DIR=$CLAUDE_USER_CONFIG_DIR claude mcp add --transport stdio --scope $scope --env SPECULAR_ROOT=$project_root $mcp_name -- $python_path $server_path"
+    echo "  CLAUDE_CONFIG_DIR=$CLAUDE_USER_CONFIG_DIR $CLAUDE_COMMAND mcp add --transport stdio --scope $scope --env SPECULAR_ROOT=$project_root $mcp_name -- $python_path $server_path"
   fi
 }
 
@@ -395,6 +395,7 @@ SKILLS_SOURCE="$PROJECT_ROOT/skills"
 CODEX_PLUGIN_ROOT="$PROJECT_ROOT/.specular-codex"
 # Match the launcher's --claude-alias contract exactly: NAME uses ~/.NAME.
 CLAUDE_USER_CONFIG_DIR="$HOME/.${CLAUDE_ALIAS:-claude}"
+CLAUDE_COMMAND="${SPECULAR_CLAUDE_COMMAND:-claude}"
 COPILOT_USER_CONFIG_DIR="${COPILOT_HOME:-$HOME/.copilot}"
 AGY_MCP_CONFIG="$HOME/.gemini/config/mcp_config.json"
 # agy allows an MCP tool call 3 minutes (and a server 5 minutes to connect)
@@ -426,7 +427,7 @@ MCP_SERVERS=(
 
 # --- Claude Code ---
 print_status "Claude Code"
-if ! command_exists claude; then
+if ! command_exists "$CLAUDE_COMMAND"; then
   print_status "Claude Code CLI not found on PATH; skipping."
 elif ask_yn "Install Specular for Claude Code?"; then
   scope="$(ask_scope "Claude Code")"

@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
+from adapters.harness import failing_sink
+
 from specular import progress
 from specular.adapters.utils.event_stream import parse_events, stream_events
 from specular.adapters.utils.text import readable, summary, tool_summary
@@ -322,8 +324,8 @@ class TestProgressParsing(unittest.TestCase):
             )
             self.assertEqual(log.read_text(), "live ")
 
-    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
     def test_raw_sink_failure_drains_source_and_preserves_readable_log(self) -> None:
+        sink, _ = failing_sink(self)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             log = root / "agent.log"
@@ -340,7 +342,7 @@ class TestProgressParsing(unittest.TestCase):
 
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr):
-                status = stream_events("copilot-json", Path("/dev/full"), log, source())
+                status = stream_events("copilot-json", sink, log, source())
 
             self.assertTrue(drained)
             self.assertFalse(status.activity_ok)

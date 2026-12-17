@@ -20,6 +20,7 @@ DEFAULTS: dict[str, bool] = {
     "SPECULAR_STRICT_OUTPUTS": False,
     "SPECULAR_COPILOT_QUOTA": False,
     "SPECULAR_CURSOR_QUOTA": False,
+    "SPECULAR_RESUME_SESSION_CHECK": False,
 }
 
 

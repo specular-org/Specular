@@ -57,7 +57,8 @@ PLAIN_POLICY_DIAGNOSTIC_RC=77  # Internal event-stream candidate; never returned
 TRANSIENT_FAILURE_RC=74  # Keep in sync with src/specular/adapters/utils/transient.py.
 AUTH_REFRESH_FAILURE_RC=72  # Keep in sync with src/specular/adapters/utils/transient.py.
 PLAIN_TRANSIENT_DIAGNOSTIC_RC=78  # Internal event-stream candidate; never returned to the runner.
-RESUME_STATE_FAILURE_RC=79  # Internal event-stream integrity failure; never returned to the runner.
+SESSION_CHANGED_RC=79  # The CLI continued another session; keep in sync with src/specular/adapters/utils/resume.py.
+RESUME_STATE_ERROR_RC=80  # Internal event-stream integrity failure; never returned to the runner. Keep in sync with resume.py.
 
 for arg in "$@"; do
   case "$arg" in
@@ -490,7 +491,7 @@ run_codex() {
     esac
   fi
   if [[ -z "$RESUME_STATE" ]]; then
-    if ! session_id_file="$(mktemp "${TMPDIR:-/tmp}/specular-codex-session-XXXXXX.id")"; then
+    if ! session_id_file="$(mktemp "${TMPDIR:-/tmp}/specular-codex-session-XXXXXX")"; then
       session_id_file=""
       echo "codex adapter: usage unavailable: unable to create session ID file" >&2
     fi
@@ -562,21 +563,36 @@ sys.stdout.write(json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
   local -a pipeline_status
   local -a stream_args=(codex "$activity_log" "$log_file")
   local stream_rc
+  local cli_pid_file=""
+  local -a cli_launcher=()
   if [[ -n "$RESUME_STATE" ]]; then
     stream_args+=("$RESUME_STATE" "$RESUME_CWD" "$MODEL" "$EFFORT")
     [[ -n "$CODEX_PROFILE" ]] && stream_args+=("--codex-profile=$CODEX_PROFILE")
+    # Let the stream stop codex as soon as it reports another session.
+    if cli_pid_file="$(mktemp "${TMPDIR:-/tmp}/specular-codex-pid-XXXXXX")"; then
+      cli_launcher=(sh -c 'echo $$ > "$0"; exec "$@"' "$cli_pid_file")
+      stream_args+=("--cli-pid-file=$cli_pid_file")
+    else
+      cli_pid_file=""
+      echo "codex adapter: unable to create the PID file; a session change will not stop codex at once" >&2
+    fi
   elif [[ -n "$session_id_file" ]]; then
     stream_args+=("$session_id_file")
   fi
-  printf '%s' "$PROMPT" | "${cmd[@]}" --json - 2>&1 | python3 -I -c \
+  printf '%s' "$PROMPT" | ${cli_launcher[@]+"${cli_launcher[@]}"} "${cmd[@]}" --json - 2>&1 | python3 -I -c \
     'import sys; sys.path.insert(0, sys.argv.pop(1)); from specular.adapters.utils.event_stream import main; raise SystemExit(main(sys.argv[1:]))' \
     "$specular_src" "${stream_args[@]}"
   pipeline_status=("${PIPESTATUS[@]}")
   codex_rc="${pipeline_status[1]}"
   stream_rc="${pipeline_status[2]}"
-  if (( stream_rc == RESUME_STATE_FAILURE_RC )); then
+  [[ -n "$cli_pid_file" ]] && rm -f "$cli_pid_file"
+  if (( stream_rc == SESSION_CHANGED_RC )); then
+    # Codex continued another session; the phase runner names the ways on.
+    # This outranks a retryable native status: never resume a changed ID.
+    codex_rc="$SESSION_CHANGED_RC"
+  elif (( stream_rc == RESUME_STATE_ERROR_RC )); then
     # Session-integrity failure is fail-closed even when the native CLI also
-    # reports a retryable status. Never resume a state whose exact ID changed.
+    # reports a retryable status.
     codex_rc=1
   elif (( codex_rc == 75 || stream_rc == 75 )); then
     codex_rc=75  # Rate limiting remains the highest-priority retry outcome.
