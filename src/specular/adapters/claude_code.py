@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import IO, Any
 
 if __package__:
+    from .utils.claude_command import claude_command, runs_claude_code
     from .utils.claude_usage import invocation_usage, restored_totals, session_transcript
     from .utils.event_stream import stream_events
     from .utils.policy import (
@@ -67,6 +68,7 @@ if __package__:
         looks_transient,
     )
 else:
+    from utils.claude_command import claude_command, runs_claude_code  # type: ignore[import-not-found, no-redef]
     from utils.claude_usage import (  # type: ignore[import-not-found, no-redef]
         invocation_usage,
         restored_totals,
@@ -403,6 +405,8 @@ _PROJECT_DIR_NAME_VERSION = (2, 1, 234)
 
 
 def _warn_if_project_dir_name_unsupported() -> None:
+    if not runs_claude_code():
+        return
     try:
         out = subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=15, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
@@ -641,7 +645,7 @@ def main(argv: list[str]) -> int:
         if resume_session_id:
             with contextlib.suppress(Exception):  # accounting must never block the turn
                 restored = restored_totals(os.environ["CLAUDE_CONFIG_DIR"], resume_session_id)
-        cmd = ["claude", "--print", "--dangerously-skip-permissions", "--output-format", output_format]
+        cmd = [claude_command(), "--print", "--dangerously-skip-permissions", "--output-format", output_format]
         # Context-control phases (specular.context_control.CONTEXT_CONTROL_PHASES) get the context tools.
         if os.environ.get("SPECULAR_PHASE") in {"incremental", "main"} and os.environ.get(
             "SPECULAR_CONTEXT_MCP_CONFIG"
@@ -720,7 +724,7 @@ def main(argv: list[str]) -> int:
                     ).returncode
         except OSError as e:
             spawn_failed = True
-            error = f"claude-code adapter: failed to run claude: {e}\n"
+            error = f"claude-code adapter: failed to run {claude_command()}: {e}\n"
             for path in (capture_path, log_file) if streaming else (capture_path,):
                 with contextlib.suppress(OSError), open(path, "w") as out:
                     out.write(error)

@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any, TypedDict
+from unittest import mock
 
 from specular.adapters import claude_code
 from specular.adapters.utils.resume import SESSION_CHANGED_RC, capture_session_id
@@ -281,6 +282,62 @@ class ClaudeCodeAdapter(AdapterCase):
         )
         self.assertIn("--effort", r["argv"])
         self.assertEqual(r["argv"][r["argv"].index("--effort") + 1], "max")
+
+    def test_compatible_cli_gets_the_same_arguments(self) -> None:
+        def flags(base: Path) -> list[str]:
+            return [*self.base_flags(base), "--model=m1", "--max-budget=5"]
+
+        default = self.invoke(flags(self.sandbox()))
+        self.assertEqual(default["returncode"], 0, default["stderr"])
+        base = self.sandbox()
+        for command in ("mycli", str(base / "bin" / "mycli")):
+            with self.subTest(command=command):
+                compatible = self.run_adapter(
+                    self.CMD,
+                    flags(base),
+                    fake_name="mycli",
+                    fixture_text=self.FIXTURE,
+                    record_extra=True,
+                    env_extra={"SPECULAR_CLAUDE_COMMAND": command},
+                    run_dir=base,
+                )
+                self.assertEqual(compatible["returncode"], 0, compatible["stderr"])
+                self.assertEqual(compatible["argv"], default["argv"])
+                self.assertEqual(compatible["configdir"], f"{base}/.claude")
+
+    def test_empty_command_runs_claude(self) -> None:
+        r = self.run_adapter(
+            self.CMD,
+            self.base_flags(self.sandbox()),
+            fake_name="claude",
+            fixture_text=self.FIXTURE,
+            env_extra={"SPECULAR_CLAUDE_COMMAND": ""},
+        )
+        self.assertEqual(r["returncode"], 0, r["stderr"])
+        self.assertIn("--print", r["argv"])
+
+    def test_missing_compatible_cli_is_named(self) -> None:
+        r = self.run_adapter(
+            self.CMD,
+            self.base_flags(self.sandbox()),
+            fake_name="claude",
+            fixture_text=self.FIXTURE,
+            env_extra={"SPECULAR_CLAUDE_COMMAND": "no-such-cli"},
+        )
+        self.assertNotEqual(r["returncode"], 0)
+        self.assertIn("claude-code adapter: failed to run no-such-cli:", r["stderr"])
+        self.assertEqual(r["argv"], [])
+
+    def test_version_check_runs_only_for_claude(self) -> None:
+        for command, calls in (("", [["claude", "--version"]]), ("mycli", [])):
+            with self.subTest(command=command):
+                with (
+                    mock.patch.dict(os.environ, {"SPECULAR_CLAUDE_COMMAND": command}),
+                    mock.patch.object(subprocess, "run") as run,
+                ):
+                    run.return_value.stdout = "2.1.0 (Claude Code)"
+                    claude_code._warn_if_project_dir_name_unsupported()
+                self.assertEqual([c.args[0] for c in run.call_args_list], calls)
 
     def test_stop_gate_state_and_settings_use_worker_scope(self) -> None:
         base = self.sandbox()

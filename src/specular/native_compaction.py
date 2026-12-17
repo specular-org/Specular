@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+from specular.adapters.utils.claude_command import claude_command
 from specular.adapters.utils.claude_usage import restored_totals
 from specular.adapters.utils.sandbox import runs_sandboxed
 from specular.context_control import write_json
@@ -141,7 +142,7 @@ async def claude(state: dict[str, Any], log: Path, alias: str) -> dict[str, Any]
     restored = None
     with contextlib.suppress(Exception):
         restored = restored_totals(env["CLAUDE_CONFIG_DIR"], state["session_id"])
-    argv = ["claude", "--print", "--resume", state["session_id"], "--output-format", "stream-json", "--verbose"]
+    argv = [claude_command(), "--print", "--resume", state["session_id"], "--output-format", "stream-json", "--verbose"]
     if state.get("model"):
         argv += ["--model", state["model"]]
     if state.get("effort"):
