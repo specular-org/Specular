@@ -126,6 +126,7 @@ def prepare_environment(env: dict[str, str], log: Path, root: Path = ROOT) -> No
     tool_env.update(
         {
             "SPECULAR_ROOT": str(root),
+            "SPECULAR_PYTHON": str(python),
             "SPECULAR_TLC_TOOL_OWNER": str(log.resolve()),
             "SPECULAR_TLC_TOOL_PARENT_LOCK": str(_launcher_lock(Path(env["SPECULAR_WORK_DIR"]), log)),
         }
