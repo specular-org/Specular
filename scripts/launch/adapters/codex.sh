@@ -487,7 +487,7 @@ run_codex() {
     esac
   fi
   if [[ -z "$RESUME_STATE" ]]; then
-    if ! session_id_file="$(mktemp "${TMPDIR:-/tmp}/specular-codex-session-XXXXXX.id")"; then
+    if ! session_id_file="$(mktemp "${TMPDIR:-/tmp}/specular-codex-session-XXXXXX")"; then
       session_id_file=""
       echo "codex adapter: usage unavailable: unable to create session ID file" >&2
     fi

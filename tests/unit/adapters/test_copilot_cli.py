@@ -237,6 +237,28 @@ class CopilotAdapter(AdapterCase):
         self.assertNotIn("--session-id", resumed["argv"])
         self.assertNotIn("--continue", resumed["argv"])
 
+    def test_temporary_activity_log_name_is_unique(self) -> None:
+        # Resuming without an activity log captures the session through a temporary one. macOS
+        # mktemp replaces only trailing Xs, so a suffix would name one fixed file that a file
+        # left by an earlier or concurrent run blocks. Only macOS can fail this: GNU mktemp accepts a suffix.
+        base = self.sandbox()
+        (base / "specular-copilot-activity-XXXXXX.jsonl").write_text("")
+        state = base / "resume.json"
+        session_id = "33333333-3333-4333-8333-333333333333"
+        result = self.run_adapter(
+            self.CMD,
+            [*self.base_flags(base), f"--resume-state={state}"],
+            fake_name="copilot",
+            fixture_text=json.dumps({"type": "result", "sessionId": session_id, "exitCode": 0, "usage": {}}),
+            env_extra={
+                "COPILOT_HELP_TEXT": "--autopilot\n--output-format\n--stream\n--session-id\n--resume",
+                "TMPDIR": str(base),
+            },
+            run_dir=base,
+        )
+        self.assertEqual(result["returncode"], 0, result["stderr"])
+        self.assertEqual(json.loads(state.read_text())["session_id"], session_id)
+
     def test_result_only_transient_failure_captures_session_before_resume_status(self) -> None:
         base = self.sandbox()
         state = base / "resume.json"

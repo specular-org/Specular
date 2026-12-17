@@ -388,6 +388,20 @@ def wait_for_quota(
     )
 
 
+def _signal_group(pgid: int, sig: int) -> bool:
+    """Send ``sig`` to process group ``pgid``; return False once the group is gone.
+
+    macOS answers EPERM, not ESRCH, while the group's processes have exited but
+    are not reaped yet, so EPERM counts as still there, as in phaselib."""
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 class Pipeline:
     """Parsed configuration + the phase sequencing of the bash `main`."""
 
@@ -3551,8 +3565,7 @@ class Pipeline:
         def forward(signum: int, _frame: Any) -> None:
             received.append((signum, time.monotonic()))
             if proc is not None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, signum)
+                _signal_group(proc.pid, signum)
 
         installed: list[tuple[int, Any]] = []
         for name in ("SIGINT", "SIGTERM", "SIGHUP"):
@@ -3571,29 +3584,24 @@ class Pipeline:
                 pass_fds=pass_fds,
             )
             if received:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(proc.pid, received[-1][0])
+                _signal_group(proc.pid, received[-1][0])
             while True:
                 try:
                     returncode = proc.wait(timeout=0.1)
                     break
                 except subprocess.TimeoutExpired:
                     if received and time.monotonic() >= received[0][1] + PHASE_TERMINATION_GRACE_SECONDS:
-                        with contextlib.suppress(ProcessLookupError):
-                            os.killpg(proc.pid, signal.SIGKILL)
+                        _signal_group(proc.pid, signal.SIGKILL)
                         returncode = proc.wait()
                         break
             if received:
                 deadline = received[0][1] + PHASE_TERMINATION_GRACE_SECONDS
                 while time.monotonic() < deadline:
-                    try:
-                        os.killpg(proc.pid, 0)
-                    except ProcessLookupError:
+                    if not _signal_group(proc.pid, 0):
                         break
                     time.sleep(0.05)
                 else:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(proc.pid, signal.SIGKILL)
+                    _signal_group(proc.pid, signal.SIGKILL)
                 forwarded_exit = 128 + received[0][0]
         finally:
             for signum, previous in installed:

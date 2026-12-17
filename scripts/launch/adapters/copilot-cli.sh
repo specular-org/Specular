@@ -328,7 +328,7 @@ if [[ -n "$system_prompt_file" ]]; then
   fi
 fi
 if [[ -n "$RESUME_STATE" && -z "$ACTIVITY_LOG" ]]; then
-  if ! TEMP_ACTIVITY_LOG="$(mktemp "${TMPDIR:-/tmp}/specular-copilot-activity-XXXXXX.jsonl")"; then
+  if ! TEMP_ACTIVITY_LOG="$(mktemp "${TMPDIR:-/tmp}/specular-copilot-activity-XXXXXX")"; then
     echo "copilot-cli adapter: unable to create temporary activity log for session capture" >&2
     exit 1
   fi

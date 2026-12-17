@@ -13,6 +13,7 @@ stdlib unittest, collected natively by pytest; imports the installed package:
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -4207,6 +4208,50 @@ class TestRunLauncherExitCodes(TmpCwd):
         phase_pid = int(pid_file.read_text())
         with self.assertRaises(ProcessLookupError):
             os.kill(phase_pid, 0)
+
+    def test_sigterm_finishes_when_the_group_answers_eperm(self) -> None:
+        # macOS answers EPERM, not ESRCH, while a group's processes have exited but are not
+        # reaped yet. Simulate that for the wait and the final SIGKILL after the phase exits.
+        real_killpg = os.killpg
+
+        def macos_killpg(pgid: int, sig: int) -> None:
+            if sig in (0, signal.SIGKILL):
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            real_killpg(pgid, sig)
+
+        pid_file = self.tmp / "pid"
+        p = self._pipeline(f"trap 'exit 0' TERM\nprintf '%s\\n' $$ > \"{pid_file}\"\nwhile :; do sleep 0.05; done\n")
+        self.addCleanup(setattr, pl, "PHASE_TERMINATION_GRACE_SECONDS", pl.PHASE_TERMINATION_GRACE_SECONDS)
+        pl.PHASE_TERMINATION_GRACE_SECONDS = 0.1
+        stop = threading.Event()
+
+        def terminate() -> None:
+            deadline = time.monotonic() + 30
+            while not pid_file.is_file() or not pid_file.read_text().endswith("\n"):
+                if stop.wait(0.01) or time.monotonic() > deadline:
+                    break
+            if not stop.is_set():
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        sender = threading.Thread(target=terminate)
+        sender.start()
+        try:
+            with mock.patch.object(os, "killpg", macos_killpg), self.assertRaises(SystemExit) as ctx:
+                p._run_launcher("fake.sh", [])
+        finally:
+            stop.set()
+            sender.join()
+        self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+
+    def test_signal_group_counts_eperm_as_still_there(self) -> None:
+        for error, expected in (
+            (None, True),
+            (ProcessLookupError(errno.ESRCH, "No such process"), False),
+            (PermissionError(errno.EPERM, "Operation not permitted"), True),
+        ):
+            with self.subTest(error=error), mock.patch.object(os, "killpg", side_effect=error) as killpg:
+                self.assertIs(pl._signal_group(1234, signal.SIGKILL), expected)
+                killpg.assert_called_once_with(1234, signal.SIGKILL)
 
 
 class TestSingleTargetGuards(TmpCwd):
