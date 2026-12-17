@@ -113,6 +113,34 @@ def test_claude_inspection_uses_selected_profile(
     assert f"cd '{project}' && CLAUDE_CONFIG_DIR=" in capsys.readouterr().out
 
 
+def test_repair_removes_only_recorded_empty_backup(tools: runtime.Runtime) -> None:
+    adopt(tools)
+    directory = tools.path / "tools/tlc_tools"
+    backup = directory / ".specular-repair-empty"
+    backup.mkdir()
+    unrelated = directory / ".specular-repair-other"
+    unrelated.mkdir()
+    tools.records["tlc_tools"]["pending"] = backup.name
+    tools.save()
+    with patch.object(tools, "verify"), patch.object(jars, "smoke"):
+        tools.repair()
+    assert not backup.exists()
+    assert unrelated.exists()
+
+
+def test_recovery_preserves_linked_backup(tools: runtime.Runtime) -> None:
+    adopt(tools)
+    backup = tools.path / "tools/tlc_tools/.specular-repair-link"
+    other = tools.path / "other"
+    (other / "previous").mkdir(parents=True)
+    backup.symlink_to(other)
+    tools.records["tlc_tools"]["pending"] = backup.name
+    tools.save()
+    with patch.object(tools, "verify"), patch.object(jars, "smoke"):
+        tools.repair()
+    assert backup.is_symlink() and (other / "previous").is_dir()
+
+
 def test_java_error_includes_cause_and_path(tmp_path: Path) -> None:
     files = {name: tmp_path / "Team 🦊" / name for name in jars.RELEASES}
     failure = "java.lang.IllegalArgumentException: Error decoding percent encoded characters"
@@ -365,6 +393,7 @@ def test_interrupted_update_restores_previous_tools(tools: runtime.Runtime) -> N
         tools.repair()
         rebuild.assert_not_called()
     assert not (venv / "partial").exists()
+    assert (backup / "incomplete/partial").exists()
     assert not runtime.Runtime(tools.root).inspect()
 
 

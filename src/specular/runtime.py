@@ -334,6 +334,7 @@ class Runtime:
             if self.incompatible:
                 # A partial repair must not bless the other components on the next launch.
                 self.records = {name: {"fingerprint": "incompatible"} for name in ALL}
+            recovered: list[Path] = []
             for name in (*TOOLS, "cfa"):
                 pending = self.records.get(name, {}).get("pending")
                 if (
@@ -343,8 +344,11 @@ class Runtime:
                 ):
                     directory = self.path / "tools" / name
                     backup = directory / pending
+                    if directory.is_symlink() or directory.parent.is_symlink():
+                        raise ValueError(f"Refusing to recover tools through a linked directory: {directory}")
                     if backup.is_dir() and not backup.is_symlink():
                         self._restore(directory / ("target" if name == "cfa" else ".venv"), backup)
+                        recovered.append(backup)
                     self.records[name].pop("pending", None)
             issues = self.inspect(required, deep=True)
             old = layout.previous_runtimes(self.root)
@@ -372,6 +376,10 @@ class Runtime:
             if remaining:
                 raise ValueError(str(remaining))
             self.save()
+            for backup in recovered:
+                # Never remove saved files, even if they are from a partial install.
+                with contextlib.suppress(OSError):
+                    backup.rmdir()
             for path in old:
                 print(f"Previous runtime retained: {path}")
 
