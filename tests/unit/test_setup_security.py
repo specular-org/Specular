@@ -318,6 +318,17 @@ printf '\\n' >> "$FAKE_COMMAND_LOG"
                 self.assertEqual(commands.count(f"{command}\tmcp\tadd\t--transport\tstdio\t--scope\tuser\t"), 3)
                 self.assertIn(f"--target\t{root / 'home/.claude/skills'}", commands)
 
+    def test_custom_command_is_detected_and_used_for_project_setup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            command = root / "bin/my cli"
+            result, commands = self.run_setup(
+                root, {command.name}, "y\nlocal\n", {"SPECULAR_CLAUDE_COMMAND": str(command)}
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"Detected agent commands: {command}", result.stdout)
+            self.assertEqual(commands.count("my cli\tmcp\tadd\t--transport\tstdio\t--scope\tproject\t"), 3)
+
     def test_claude_setup_skips_when_the_configured_cli_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             result, commands = self.run_setup(Path(tmp), {"claude"}, "", {"SPECULAR_CLAUDE_COMMAND": "mycli"})

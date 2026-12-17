@@ -1726,10 +1726,8 @@ class Phase:
             for name, rc in failures:
                 print(f"  FAILED  {name}: adapter exited {rc}")
             if any(rc == 127 for _, rc in failures):
-                binary = {"claude-code": "claude", "copilot-cli": "copilot", "cursor-cli": "cursor-agent"}.get(
-                    agent, agent
-                )
-                if shutil.which(binary) is None:
+                binary = runtime.agent_command(agent)
+                if binary and shutil.which(binary) is None:
                     print(f"Cannot find '{binary}' on PATH for --agent={agent}.")
                     print("Install the agent CLI and sign in, or use --agent to select an installed agent.")
         if finalized:

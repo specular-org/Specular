@@ -17,6 +17,26 @@ from specular.adapters.utils.run_lock import inherited_run_lock_fds
 from specular.pipelinelib import Pipeline
 
 
+def test_custom_claude_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = tmp_path / "my cli"
+    command.symlink_to(sys.executable)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for value in (command.name, str(command)):
+        monkeypatch.setenv("SPECULAR_CLAUDE_COMMAND", value)
+        runtime.check_agents({"claude-code"})
+        registrations.show_claude_profile(tmp_path, "project")
+        assert f"'{value}' mcp get tracedebugger" in capsys.readouterr().out
+    monkeypatch.setenv("SPECULAR_CLAUDE_COMMAND", "")
+    with pytest.raises(ValueError, match="Cannot find claude on PATH"):
+        runtime.check_agents({"claude-code"})
+    (tmp_path / "claude").symlink_to(sys.executable)
+    monkeypatch.setenv("SPECULAR_CLAUDE_COMMAND", "missing-cli")
+    with pytest.raises(ValueError, match="Cannot find missing-cli"):
+        runtime.check_agents({"claude-code"})
+
+
 @pytest.fixture()
 def tools(tmp_path: Path) -> runtime.Runtime:
     manager = runtime.Runtime(tmp_path)

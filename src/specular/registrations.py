@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from specular import layout, skill_install
+from specular.adapters.utils.claude_command import claude_command
 
 SERVERS = {
     "tracedebugger": "trace_debugger",
@@ -94,7 +95,8 @@ def show_claude_profile(project: Path, agent: str) -> None:
         print("You do not need to copy servers to that profile for Specular runs.")
     print("Inspect the same server with:")
     prefix = f"cd {shlex.quote(str(project))} && " if agent == "project" else ""
-    print(f"  {prefix}CLAUDE_CONFIG_DIR={shlex.quote(str(profile))} claude mcp get tracedebugger")
+    command = shlex.quote(claude_command())
+    print(f"  {prefix}CLAUDE_CONFIG_DIR={shlex.quote(str(profile))} {command} mcp get tracedebugger")
 
 
 def parse(path: Path, raw: bytes) -> dict[str, Any]:

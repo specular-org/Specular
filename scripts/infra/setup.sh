@@ -212,7 +212,8 @@ setup_claude_mcp() {
     print_success "Claude MCP configured: $mcp_name (scope: $scope)"
   else
     print_warning "Claude MCP auto-config failed. Run manually:"
-    echo "  CLAUDE_CONFIG_DIR=$CLAUDE_USER_CONFIG_DIR $CLAUDE_COMMAND mcp add --transport stdio --scope $scope --env SPECULAR_ROOT=$project_root $mcp_name -- $python_path $server_path"
+    printf '  CLAUDE_CONFIG_DIR=%q %q mcp add --transport stdio --scope %q %q --env %q -- %q %q\n' \
+      "$CLAUDE_USER_CONFIG_DIR" "$CLAUDE_COMMAND" "$scope" "$mcp_name" "SPECULAR_ROOT=$project_root" "$python_path" "$server_path"
   fi
 }
 
@@ -357,8 +358,9 @@ if [[ "$PROJECT_ROOT" == */specular_cli/_runtime ]]; then
   RUNS_DIR="$(python3 -I -B "$layout" --data)/runs"
   PROJECT_ROOT="$(python3 -I -B "$layout" --path)"
 fi
+CLAUDE_COMMAND="${SPECULAR_CLAUDE_COMMAND:-claude}"
 detected=()
-for cli in claude codex copilot opencode pi agy cursor-agent kiro-cli; do
+for cli in "$CLAUDE_COMMAND" codex copilot opencode pi agy cursor-agent kiro-cli; do
   if command_exists "$cli"; then detected+=("$cli"); fi
 done
 printf 'Detected agent commands: %s\n' "${detected[*]:-none}"
@@ -395,7 +397,6 @@ SKILLS_SOURCE="$PROJECT_ROOT/skills"
 CODEX_PLUGIN_ROOT="$PROJECT_ROOT/.specular-codex"
 # Match the launcher's --claude-alias contract exactly: NAME uses ~/.NAME.
 CLAUDE_USER_CONFIG_DIR="$HOME/.${CLAUDE_ALIAS:-claude}"
-CLAUDE_COMMAND="${SPECULAR_CLAUDE_COMMAND:-claude}"
 COPILOT_USER_CONFIG_DIR="${COPILOT_HOME:-$HOME/.copilot}"
 AGY_MCP_CONFIG="$HOME/.gemini/config/mcp_config.json"
 # agy allows an MCP tool call 3 minutes (and a server 5 minutes to connect)

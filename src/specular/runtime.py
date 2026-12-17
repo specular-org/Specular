@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from specular import jars, layout
+from specular.adapters.utils.claude_command import claude_command
 from specular.adapters.utils.run_lock import RUNTIME_LOCK_FD_ENV
 from specular.cli import VERSION as VERSION
 
@@ -442,7 +443,6 @@ def setup(action: str, project: Path) -> int:
         return 130
 
 
-AGENT_COMMANDS = {"claude-code": "claude", "copilot-cli": "copilot", "cursor-cli": "cursor-agent"}
 MODEL_PHASES = {"spec_generation", "spec_validation", "specgen", "validate", "repair", "main", "incremental"}
 
 
@@ -454,14 +454,20 @@ def components(phases: set[str]) -> frozenset[str]:
     return frozenset()
 
 
+def agent_command(agent: str) -> str | None:
+    if agent == "claude-code":
+        return claude_command()
+    if agent in {"pi", "codex", "opencode", "kiro-cli", "agy"}:
+        return agent
+    # Custom adapter scripts need not have a same-named executable.
+    return {"copilot-cli": "copilot", "cursor-cli": "cursor-agent"}.get(agent)
+
+
 def check_agents(agents: set[str]) -> None:
     missing = []
     for agent in sorted(agents):
-        # Custom adapter scripts need not have a same-named executable.
-        if agent not in {*AGENT_COMMANDS, "pi", "codex", "opencode", "kiro-cli", "agy"}:
-            continue
-        binary = AGENT_COMMANDS.get(agent, agent)
-        if not shutil.which(binary):
+        binary = agent_command(agent)
+        if binary and not shutil.which(binary):
             missing.append(binary)
     if missing:
         raise ValueError(
