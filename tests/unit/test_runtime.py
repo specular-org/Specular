@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import sys
@@ -110,6 +111,36 @@ def test_claude_inspection_uses_selected_profile(
     assert f"CLAUDE_CONFIG_DIR='{tmp_path}/.work profile' claude mcp get tracedebugger" in message
     registrations.show_claude_profile(project, "project")
     assert f"cd '{project}' && CLAUDE_CONFIG_DIR=" in capsys.readouterr().out
+
+
+def test_java_error_includes_cause_and_path(tmp_path: Path) -> None:
+    files = {name: tmp_path / "Team 🦊" / name for name in jars.RELEASES}
+    failure = "java.lang.IllegalArgumentException: Error decoding percent encoded characters"
+    with (
+        patch(
+            "subprocess.run",
+            return_value=Mock(returncode=1, stdout="Error: A JNI error\n" + failure + "\n" + "frame\n" * 300),
+        ),
+        pytest.raises(ValueError) as error,
+    ):
+        jars.smoke(files)
+    assert failure in str(error.value)
+    assert str(tmp_path / "Team 🦊") in str(error.value)
+    assert len(str(error.value)) < 1700
+    files[jars.TLC] = tmp_path / "bad:path" / jars.TLC
+    with patch("subprocess.run", side_effect=AssertionError), pytest.raises(ValueError, match="classpath"):
+        jars.smoke(files)
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EFBIG, errno.EDQUOT, errno.EACCES])
+def test_failed_download_identifies_destination(tmp_path: Path, code: int) -> None:
+    with (
+        patch("urllib.request.urlopen", side_effect=OSError(code, os.strerror(code))),
+        pytest.raises((ValueError, OSError)) as error,
+    ):
+        jars.install(tmp_path)
+    assert str(tmp_path / jars.TLC) in str(error.value)
+    assert not list(tmp_path.iterdir())
 
 
 def test_missing_or_damaged_state_is_not_proof_of_readiness(tools: runtime.Runtime) -> None:

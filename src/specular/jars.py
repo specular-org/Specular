@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import http.client
 import os
 import shutil
 import subprocess
@@ -10,6 +12,8 @@ import urllib.request
 import zipfile
 import zlib
 from pathlib import Path
+
+from specular import layout
 
 TLC = "tla2tools.jar"
 COMMUNITY = "CommunityModules-deps.jar"
@@ -30,6 +34,12 @@ def valid(path: Path) -> bool:
         return False
 
 
+def _path_hint() -> str:
+    if layout.installed(Path(__file__).resolve().parents[2]):
+        return "Set SPECULAR_HOME to a simpler absolute path. Existing runs will not move."
+    return "Use a checkout with a simpler directory name."
+
+
 def smoke(files: dict[str, Path], *, cfa: Path | None = None) -> None:
     with tempfile.TemporaryDirectory(prefix="specular-check-") as temp:
         work = Path(temp)
@@ -43,7 +53,11 @@ def smoke(files: dict[str, Path], *, cfa: Path | None = None) -> None:
             args = ["tlc2.TLC", "-workers", "1", "-config", "Tiny.cfg", "Tiny.tla"]
             classpath = [files[TLC], files[COMMUNITY]]
         (work / "Tiny.tla").write_text(model)
-        cp = os.pathsep.join(str(p.absolute()) for p in classpath)
+        entries = [str(p.absolute()) for p in classpath]
+        for entry in entries:
+            if os.pathsep in entry:
+                raise ValueError(f"Java classpath separator {os.pathsep!r} in {entry}. {_path_hint()}")
+        cp = os.pathsep.join(entries)
         result = subprocess.run(
             ["java", "-Xmx256m", "-cp", cp, *args],
             cwd=work,
@@ -56,7 +70,29 @@ def smoke(files: dict[str, Path], *, cfa: Path | None = None) -> None:
         )
         ok = (work / "Result.tla").is_file() if cfa else "2 distinct states" in result.stdout
         if result.returncode or not ok:
-            raise ValueError(f"{args[0]} verification failed: {result.stdout[-700:]}")
+            output = result.stdout.strip()
+            cause = next((line for line in output.splitlines() if "Exception" in line or "Caused by:" in line), "")
+            detail = output if len(output) <= 700 else f"{cause[:350] or output[:350]}\n...\n{output[-350:]}"
+            hint = f"\n{_path_hint()}" if "Error decoding percent encoded characters" in output else ""
+            raise ValueError(f"{args[0]} verification failed. Java classpath: {cp}\n{detail}{hint}")
+
+
+def _download(url: str, staged: Path, destination: Path) -> None:
+    try:
+        with urllib.request.urlopen(url, timeout=45) as response, staged.open("wb") as output:
+            if not response.geturl().startswith("https://"):
+                raise ValueError("The download did not use HTTPS.")
+            shutil.copyfileobj(response, output)
+    except (OSError, http.client.HTTPException) as exc:
+        hints = {
+            errno.ENOSPC: "Free space on the destination filesystem.",
+            errno.EDQUOT: "Free space or increase your disk quota.",
+            errno.EFBIG: "Check your file size limit.",
+            errno.EACCES: "Check write permissions on the destination directory.",
+            errno.EROFS: "Choose a writable directory.",
+        }
+        hint = hints.get(getattr(exc, "errno", 0) or 0, "Check the network connection and retry.")
+        raise ValueError(f"Could not download {destination}: {exc}. {hint}") from exc
 
 
 def install(directory: Path, *, previous: list[Path] | None = None, refresh: set[str] | None = None) -> None:
@@ -84,10 +120,7 @@ def install(directory: Path, *, previous: list[Path] | None = None, refresh: set
                 repo, tag = release.split("/")
                 url = f"https://github.com/tlaplus/{repo}/releases/download/{tag}/{name}"
                 print(f"Downloading {name} from {url}", flush=True)
-                with urllib.request.urlopen(url, timeout=45) as response, staged.open("wb") as output:
-                    if not response.geturl().startswith("https://"):
-                        raise ValueError("The download did not use HTTPS.")
-                    shutil.copyfileobj(response, output)
+                _download(url, staged, destination)
             if not valid(staged):
                 raise ValueError(f"Invalid JAR: {name}. The original file was not changed.")
             files[name] = staged
