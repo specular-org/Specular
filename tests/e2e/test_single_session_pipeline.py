@@ -148,7 +148,19 @@ class SingleSessionCLI(unittest.TestCase):
         self.run_default_flow("fake")
 
     def test_default_flow_through_codex_runner_path(self) -> None:
-        self.run_default_flow("codex")
+        shutil.copytree(fixtures.REAL_ROOT / "skills", self.root / "skills")
+        with mock.patch.dict(os.environ, CODEX_HOME=str(self.work / ".codex")):
+            self.run_default_flow("codex")
+        self.assertIn(str(self.root / "skills/code_analysis/SKILL.md"), self.prompt(1))
+
+    def test_missing_codex_skill_never_starts_the_agent(self) -> None:
+        self.install("codex")
+        with mock.patch.dict(os.environ, CODEX_HOME=str(self.work / ".codex")):
+            result = self.run_cli("--agent=codex", "footest")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("reinstall specular-cli", result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertEqual(self.events(), [])
 
     def test_default_flow_through_claude_runner_path(self) -> None:
         self.run_default_flow("claude-code")

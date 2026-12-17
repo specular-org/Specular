@@ -566,12 +566,16 @@ class TestDryRunCommand(PhaseCase):
 
     def test_codex_prompt_materializes_exactly_one_installed_id(self) -> None:
         spec = BY_KEY["code_analysis"]
+        skills = self.root / ".agents/skills"
+        skills.mkdir(parents=True)
+        (skills / "code-analysis").symlink_to(Path(__file__).resolve().parents[2] / "skills/code_analysis")
         for plugin_enabled in (False, True):
             with (
                 self.subTest(plugin_enabled=plugin_enabled),
+                mock.patch.dict(os.environ, HOME=str(self.root), CODEX_HOME=str(self.root)),
                 mock.patch(
-                    "specular.skill_refs._codex_plugin_enabled",
-                    return_value=plugin_enabled,
+                    "specular.skill_refs.codex_plugin_status",
+                    return_value="enabled" if plugin_enabled else "absent",
                 ),
             ):
                 rc, out = self.dry_run(spec, extra=["--agent=codex"])
@@ -6315,7 +6319,7 @@ class TestModelEffortForwarding(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as d,
             mock.patch("specular.phaselib.subprocess.run", return_value=_Result()),
-            mock.patch("specular.skill_refs._codex_plugin_enabled", return_value=True),
+            mock.patch("specular.skill_refs.codex_plugin_status", return_value="enabled"),
         ):
             root = Path(d)
             prompt_file = root / "prompt.md"

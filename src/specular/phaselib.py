@@ -1973,7 +1973,10 @@ class Phase:
             step=policy_step,
             ladder=ladder,
         )
-        prompt = materialize_skill_refs(prompt, adapter)
+        try:
+            prompt = materialize_skill_refs(prompt, adapter, cwd=launch_cwd, codex_profile=self._codex_profile)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"ERROR: Cannot prepare the agent instructions for {name}: {exc}") from exc
         files["prompt"].write_text(prompt)
         print(f"[{_ts()}] Launching agent: {name}")
         if dry_run:
@@ -2251,7 +2254,12 @@ def run_agent_blocking(
     if run_cwd is not None and not run_cwd.is_absolute():
         run_cwd = (caller_cwd / run_cwd).resolve()
 
-    prompt = materialize_skill_refs(prompt, adapter)
+    try:
+        prompt = materialize_skill_refs(prompt, adapter, cwd=run_cwd, codex_profile=codex_profile)
+    except (OSError, ValueError) as exc:
+        message = f"ERROR: Cannot prepare the agent instructions: {exc}"
+        print(message, file=sys.stderr)
+        return 1, message
     prompt_file.parent.mkdir(parents=True, exist_ok=True)
     last_message_file = _last_message_path(log_file)
     resume_state = _resume_state_path(log_file)
