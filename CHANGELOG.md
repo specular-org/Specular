@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - GitHub Copilot CLI has an opt-in usage check (`SPECULAR_COPILOT_QUOTA=on`): Specular asks the CLI for the account's Copilot quota before each phase and `specular batch` task and after a rate limit.
 - Antigravity CLI now runs with the stop gate, as Claude Code and Codex do: the agent cannot end its turn while a background job it started, such as TLC, is still running, or before the phase's deliverable is written.
 - On macOS, commands that start agents now warn when GNU `timeout` is not on `PATH` and suggest `brew install coreutils`.
+- `SPECULAR_CLAUDE_COMMAND` runs a Claude Code-compatible CLI in place of `claude` for `--agent=claude-code` and `specular setup`. See [Claude Code](docs/agents/claude-code.md#claude-code-compatible-clis).
 
 ### Changed
 
