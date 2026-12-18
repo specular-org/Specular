@@ -16,6 +16,9 @@ from typing import Any
 from specular import layout, skill_install
 from specular.adapters.utils.claude_command import claude_command
 
+ROOT = Path(__file__).resolve().parents[2]
+LOCAL_SKILL_DIRS = (".agents/skills", ".claude/skills", ".github/skills")
+
 SERVERS = {
     "tracedebugger": "trace_debugger",
     "spec_analyzer": "spec_analyzer",
@@ -60,10 +63,25 @@ def skill_locations(project: Path) -> set[Path]:
         home / ".gemini/config/skills",
         Path(os.getenv("XDG_CONFIG_HOME") or home / ".config") / "opencode/skills",
         Path(os.getenv("PI_CODING_AGENT_DIR") or home / ".pi/agent") / "skills",
-        project / ".claude/skills",
-        project / ".agents/skills",
-        project / ".github/skills",
+        *(project / directory for directory in LOCAL_SKILL_DIRS),
     }
+
+
+def project_skill_links(project: Path) -> set[Path]:
+    """Return only direct links to this installation in recorded project skill directories."""
+    links: set[Path] = set()
+    for directory in LOCAL_SKILL_DIRS:
+        target = project / directory
+        if target.parent.is_symlink() or target.is_symlink() or not target.is_dir():
+            continue
+        marker = receipt(ROOT, target)
+        if marker.is_symlink() or not marker.is_file():
+            continue
+        for skill in skill_install.discover_skills(ROOT / "skills"):
+            link = target / skill.name
+            if link.is_symlink() and link.readlink() == skill.path and not skill.path.is_symlink():
+                links.add(link.relative_to(project))
+    return links
 
 
 def locations(project: Path) -> dict[str, Path]:

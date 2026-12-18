@@ -107,6 +107,13 @@ class TestSkillRefs(unittest.TestCase):
 
                     self.assertEqual(resolved, "Use **code-analysis** now.")
 
+    def test_isolated_wheel_launch_does_not_depend_on_local_links(self) -> None:
+        prompt = skill_refs.prompt_skill_ids("code-analysis")
+        with mock.patch.object(skill_refs.layout, "installed", return_value=True):
+            for agent in ("claude-code", "copilot-cli"):
+                resolved = skill_refs.materialize_skill_refs(prompt, agent, isolated=True)
+                self.assertIn("/skills/code_analysis/SKILL.md", resolved)
+
     def test_local_skill_adapters_receive_skill_file_path(self) -> None:
         prompt = f"Use {skill_refs.prompt_skill_ids('code-analysis')} now."
 

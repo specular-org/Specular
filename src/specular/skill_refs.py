@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from specular import registrations
+from specular import layout, registrations
 from specular.agent_config import codex_profile_name_error
 from specular.skill_install import discover_skills
 
@@ -193,6 +193,7 @@ def materialize_skill_refs(
     codex_plugin_enabled: bool | None = None,
     cwd: Path | None = None,
     codex_profile: str | None = None,
+    isolated: bool = False,
 ) -> str:
     """Resolve portable references to the single ID understood by an adapter."""
     if _SKILL_REF_PREFIX not in prompt:
@@ -207,7 +208,10 @@ def materialize_skill_refs(
         rules = _codex_skill_settings(projects, codex_profile)
         plugin = codex_plugin_status(project, codex_profile)
         resolved = _SKILL_REF.sub(lambda match: _codex_reference(match.group(1), projects, plugin, rules), prompt)
-    elif Path(adapter).stem in LOCAL_SKILL_ADAPTERS:
+    elif Path(adapter).stem in LOCAL_SKILL_ADAPTERS or (
+        isolated and layout.installed(SPECULAR_ROOT) and Path(adapter).stem in {"claude-code", "copilot-cli"}
+    ):
+        # Project-local links aren't present in private sources or trusted confirmation directories.
         resolved = _SKILL_REF.sub(lambda match: _local_skill_reference(match.group(1)), prompt)
     else:
         resolved = _SKILL_REF.sub("", prompt)

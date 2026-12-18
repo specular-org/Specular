@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from specular import registrations
 from specular import snapshotlib as sl
 
 
@@ -53,6 +54,43 @@ class SnapshotTests(unittest.TestCase):
         source.mkdir()
         (source / "file.txt").write_text("plain source\n")
         return source
+
+    def test_snapshot_omits_only_verified_untracked_skill_links(self) -> None:
+        bundle = self.root / "specular_cli/_runtime"
+        skill = bundle / "skills/code_analysis"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: code-analysis\n---\n")
+        with mock.patch.dict(os.environ, SPECULAR_HOME=str(self.root / "data")), mock.patch.object(
+            registrations, "ROOT", bundle
+        ):
+            for project in (self._repo(), self._plain_source()):
+                target = project / ".agents/skills"
+                target.mkdir(parents=True)
+                link = target / "code-analysis"
+                link.symlink_to(skill)
+                (target / "custom").write_text("mine")
+                run = self.root / f"run-{project.name}"
+                run.mkdir()
+                with self.assertRaises(sl.SnapshotError):
+                    sl.prepare_sources(run, {"demo": project})
+                registrations.remember(bundle, target)
+                if (project / ".git").exists():
+                    _git(project, "add", str(link))
+                    with self.assertRaises(sl.SnapshotError):
+                        sl.prepare_sources(run, {"demo": project})
+                    _git(project, "restore", "--staged", str(link))
+                    (project / ".gitignore").write_text(".agents/\n")
+                snapshot = sl.prepare_sources(run, {"demo": project})["demo"]
+                self.assertFalse((snapshot.source / link.relative_to(project)).is_symlink())
+                self.assertEqual((snapshot.source / ".agents/skills/custom").read_text(), "mine")
+                self.assertEqual(link.readlink(), skill)
+                self.assertEqual(sl.load_sources(run)["demo"].source, snapshot.source)
+                link.unlink()
+                link.symlink_to(self.root)
+                another = self.root / f"another-{project.name}"
+                another.mkdir()
+                with self.assertRaises(sl.SnapshotError):
+                    sl.prepare_sources(another, {"demo": project})
 
     def test_snapshot_git_environment_removes_only_repository_selectors(self) -> None:
         env = {

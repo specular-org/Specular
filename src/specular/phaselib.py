@@ -1918,7 +1918,9 @@ class Phase:
             ladder=ladder,
         )
         try:
-            prompt = materialize_skill_refs(prompt, adapter, cwd=launch_cwd, codex_profile=self._codex_profile)
+            prompt = materialize_skill_refs(
+                prompt, adapter, cwd=launch_cwd, codex_profile=self._codex_profile, isolated=ws.uses_private_source()
+            )
         except (OSError, ValueError) as exc:
             if claim.attempt == 1 and not dry_run and resumelib.enabled() and self.key not in CONTEXT_CONTROL_PHASES:
                 resumelib.record_blocked_launch(self.key, name, files["prompt"])
@@ -2277,7 +2279,9 @@ def run_agent_blocking(
         run_cwd = (caller_cwd / run_cwd).resolve()
 
     try:
-        prompt = materialize_skill_refs(prompt, adapter, cwd=run_cwd, codex_profile=codex_profile)
+        prompt = materialize_skill_refs(
+            prompt, adapter, cwd=run_cwd, codex_profile=codex_profile, isolated=phase_key == "bug_confirmation"
+        )
     except (OSError, ValueError) as exc:
         message = f"ERROR: Cannot prepare the agent instructions: {exc}"
         print(message, file=sys.stderr)

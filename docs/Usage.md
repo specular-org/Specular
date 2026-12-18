@@ -59,6 +59,8 @@ On the first install, setup downloads two TLA+ JARs, builds the analyzer, and cr
 It tests the JARs together on a small model. It reuses compatible tools on later runs.
 It asks which [agents](agents/README.md) to configure. For local skills, start setup in the trusted project directory.
 Some agents register MCP servers for the whole profile even with local skills.
+Private source copies and confirmation worktrees omit untracked skill links created by this installation.
+Keep those links out of Git. Specular never removes them from your project.
 The summary lists configured agents and incomplete integrations. It does not check your agent login.
 If a selected integration fails, setup continues with the other agents and returns status `3`.
 Specular keeps conflicting entries. Check which project owns the entry before you change it.

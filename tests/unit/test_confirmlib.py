@@ -5486,6 +5486,29 @@ class TestRepoIsolation(ConfirmCase):
         ).stdout
         self.assertEqual(worktrees_after, worktrees_before)
 
+    def test_local_skill_links_are_not_confirmation_inputs(self) -> None:
+        from specular import registrations
+
+        repo = self._repo()
+        cfg, ws = self._repo_cfg(repo, worktree=True)
+        before = C._repo_cache_identity(cfg)
+        skills = repo / ".claude/skills"
+        skills.mkdir(parents=True)
+        link = skills / "code-analysis"
+        link.symlink_to(C.SPECULAR_ROOT / "skills/code_analysis")
+        with mock.patch.object(registrations, "receipt", return_value=repo / "tracked.txt"):
+            self.assertEqual(before, C._repo_cache_identity(cfg))
+            f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
+            path, cleanup = C.setup_repo(cfg, f)
+            try:
+                self.assertFalse((Path(path) / link.relative_to(repo)).is_symlink())
+            finally:
+                cleanup()
+            self.assertTrue(link.is_symlink())
+            (skills / "other").symlink_to(link.readlink())
+            with self.assertRaisesRegex(C.ConfirmationFailed, "escapes"):
+                C._repo_cache_identity(cfg)
+
     def test_local_cache_ignores_own_output_but_hashes_untracked_contents(self) -> None:
         repo = self._repo()
         cfg, ws = self._repo_cfg(repo, worktree=False)

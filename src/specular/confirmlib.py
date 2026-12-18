@@ -58,7 +58,7 @@ from specular.phaselib import (
 from specular.prompts import render
 from specular.rules import rules_identity
 from specular.skill_refs import prompt_skill_ids, stable_skill_refs
-from specular.snapshotlib import SNAPSHOT_MODE_ENV, clean_git_environment
+from specular.snapshotlib import SNAPSHOT_MODE_ENV, SnapshotError, clean_git_environment, untracked_skill_links
 
 SKILLS = SPECULAR_ROOT / "skills"
 PHASE_KEY = "bug_confirmation"
@@ -1389,8 +1389,12 @@ def _copy_untracked_paths(root: Path, wt: Path, paths: list[Path]) -> None:
 
 
 def _source_pathspec(cfg: ConfirmConfig, root: Path) -> list[str]:
-    """Pathspec for every source path except this dispatcher's own output."""
+    """Use the same exclusions for confirmation worktrees and verdict cache keys."""
     pathspec = ["--", "."]
+    try:
+        pathspec.extend(f":(exclude,literal){path}" for path in sorted(untracked_skill_links(root)))
+    except SnapshotError as exc:
+        raise ConfirmationFailed(str(exc)) from exc
     try:
         output_rel = cfg.ws.work_dir(cfg.name).resolve().relative_to(root)
     except ValueError:

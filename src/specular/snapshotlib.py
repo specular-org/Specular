@@ -19,6 +19,8 @@ from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from specular import registrations
+
 SOURCE_MAP = "source-map.json"
 SNAPSHOT_MODE_ENV = "SPECULAR_SOURCE_SNAPSHOT"
 _SOURCE_MAP_VERSION = 4
@@ -140,7 +142,19 @@ def _controller_env(control: Path, source: Path, index: Path) -> dict[str, str]:
     }
 
 
-def _validate_source_tree(source: Path) -> None:
+def untracked_skill_links(root: Path) -> frozenset[Path]:
+    """Never remove a project-owned (tracked) path from an isolated copy."""
+    try:
+        links = registrations.project_skill_links(root)
+    except (OSError, ValueError) as exc:
+        raise SnapshotError(f"cannot verify local skill links in {root}: {exc}") from exc
+    if links and (root / ".git").exists() and not (root / ".git").is_symlink():
+        tracked = _git_nul_paths(["-C", str(root), "ls-files", "--cached", "-z", "--", *map(str, links)])
+        links.difference_update(map(Path, tracked))
+    return frozenset(links)
+
+
+def _validate_source_tree(source: Path, *, omit: frozenset[Path] = frozenset()) -> None:
     """Reject entries that copytree cannot isolate safely or predictably."""
     root = source.resolve()
     pending = [root]
@@ -167,6 +181,8 @@ def _validate_source_tree(source: Path) -> None:
             if path.parent == root and entry.name == ".gitmodules":
                 raise SnapshotError(f"--keep-original does not support submodules: {path}")
             if stat.S_ISLNK(mode):
+                if omit and path.relative_to(root) in omit:
+                    continue
                 try:
                     raw_target = os.readlink(path)
                     target = path.resolve(strict=False)
@@ -180,11 +196,15 @@ def _validate_source_tree(source: Path) -> None:
                 raise SnapshotError(f"--keep-original does not support special source files: {path}")
 
 
-def _copy_working_tree(original: Path, destination: Path, *, is_git: bool) -> None:
+def _copy_working_tree(original: Path, destination: Path, *, is_git: bool, omit: frozenset[Path]) -> None:
     """Copy source bytes while leaving root Git metadata to the clean clone."""
 
+    ignored: dict[Path, set[str]] = {original: {".git"}} if is_git else {}
+    for link in omit:
+        ignored.setdefault(original / link.parent, set()).add(link.name)
+
     def ignore(directory: str, _names: list[str]) -> set[str]:
-        return {".git"} if is_git and Path(directory) == original else set()
+        return ignored.get(Path(directory), set())
 
     shutil.copytree(
         original,
@@ -558,7 +578,8 @@ def prepare_sources(run_dir: Path, sources: Mapping[str, Path]) -> dict[str, Sou
                 raise SnapshotError(f"source is not a directory: {original}")
             if run_root == original or run_root.is_relative_to(original) or original.is_relative_to(run_root):
                 raise SnapshotError(f"run directory and source must not overlap: {original}")
-            _validate_source_tree(original)
+            omit = untracked_skill_links(original)
+            _validate_source_tree(original, omit=omit)
             is_git = (original / ".git").is_dir()
             if is_git:
                 top = Path(_git(["-C", str(original), "rev-parse", "--show-toplevel"])).resolve()
@@ -581,7 +602,7 @@ def prepare_sources(run_dir: Path, sources: Mapping[str, Path]) -> dict[str, Sou
             try:
                 if is_git:
                     _create_private_git(original, source_stage)
-                _copy_working_tree(original, source_stage, is_git=is_git)
+                _copy_working_tree(original, source_stage, is_git=is_git, omit=omit)
                 source_stage.replace(source)
                 _validate_source_tree(source)
                 _validate_private_git(source, is_git)
