@@ -84,12 +84,14 @@ def project_skill_links(project: Path) -> set[Path]:
     return links
 
 
-def locations(project: Path) -> dict[str, Path]:
+def locations(project: Path, *, root: Path = ROOT) -> dict[str, Path]:
     home = Path.home()
     claude = home / ("." + (os.environ.get("CLAUDE_ALIAS") or "claude"))
     claude_file = claude / ".claude.json"
-    if not claude_file.exists() and claude == home / ".claude" and (home / ".claude.json").exists():
-        claude_file = home / ".claude.json"
+    if not claude_file.exists() and claude == home / ".claude" and not receipt(root, claude_file).is_file():
+        plain = home / ".claude.json"
+        if plain.exists() or receipt(root, plain).is_file():
+            claude_file = plain
     return {
         "claude": claude_file,
         "project": project / ".mcp.json",
@@ -101,10 +103,10 @@ def locations(project: Path) -> dict[str, Path]:
     }
 
 
-def show_claude_profile(project: Path, agent: str) -> None:
+def show_claude_profile(project: Path, agent: str, *, root: Path = ROOT) -> None:
     home = Path.home()
     profile = home / ("." + (os.environ.get("CLAUDE_ALIAS") or "claude"))
-    path = locations(project)[agent]
+    path = locations(project, root=root)[agent]
     scope = "project" if agent == "project" else "user"
     print(f"Claude Code profile: {profile}\nConfiguration ({scope}): {path}")
     if profile != home / ".claude" or (
@@ -233,7 +235,7 @@ def replace(path: Path, original: bytes, replacement: bytes) -> None:
 
 def reuse(root: Path, project: Path, agent: str, name: str) -> int:
     """0: use the native add command, 10: already handled, 3: preserve a conflict."""
-    path = locations(project)[agent]
+    path = locations(project, root=root)[agent]
     current = layout.runtime_root(root)
     try:
         raw, data, servers = read(path)
@@ -244,6 +246,8 @@ def reuse(root: Path, project: Path, agent: str, name: str) -> int:
     if name not in servers:
         return 0
     entry = servers[name]
+    if agent == "codex" and isinstance(entry, dict) and entry.get("enabled") is False:
+        raise ValueError(f"Codex server '{name}' is disabled in {path}. Set enabled = true to use it.")
     if matches(entry, current, name, copilot=agent == "copilot"):
         print(f"{agent}: {name} is already configured.")
         return 10
@@ -286,8 +290,21 @@ def reuse(root: Path, project: Path, agent: str, name: str) -> int:
     return 10
 
 
+def inspect_codex_skills(project: Path, *, plugin: bool) -> bool:
+    from specular.skill_refs import codex_skill_issues
+
+    try:
+        issues = codex_skill_issues(project, plugin=plugin)
+    except (OSError, ValueError) as exc:
+        print(f"Cannot check Codex skills: {exc}")
+        return True
+    for issue in issues:
+        print(issue)
+    return bool(issues)
+
+
 def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, plugin: bool = False) -> bool:
-    path = locations(project)[agent]
+    path = locations(project, root=root)[agent]
     broken = False
     if plugin:
         from specular.skill_refs import codex_plugin_status
@@ -297,6 +314,8 @@ def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, pl
         broken = status != "enabled"
         if broken:
             print("Run 'specular setup' and select 'plugin' to configure Codex.")
+    if agent == "codex" and selected:
+        broken |= inspect_codex_skills(project, plugin=plugin)
     try:
         servers = copilot_servers(path) if agent == "copilot" and selected else read(path)[2]
     except (OSError, ValueError):
@@ -310,6 +329,10 @@ def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, pl
     old = layout.previous_runtimes(root) if SERVERS.keys() & servers.keys() else []
     for name in sorted(SERVERS.keys() & servers.keys()):
         entry = servers[name]
+        if agent == "codex" and isinstance(entry, dict) and entry.get("enabled") is False:
+            print(f"codex: {name} is disabled in {path}. Set enabled = true to use it.")
+            broken |= selected
+            continue
         if matches(entry, current, name, copilot=agent == "copilot"):
             if agent == "agy" and (type(entry.get("timeoutSeconds")) is not int or entry["timeoutSeconds"] == 0):
                 print(f"agy: {name} has a missing or invalid timeoutSeconds. Check {path} and rerun 'specular setup'.")
@@ -336,12 +359,12 @@ def diagnose(root: Path, project: Path) -> bool:
                 if not link.is_dir() or link.resolve() != skill.path:
                     print(f"Check the skill link at {link}. Run 'specular setup' for this agent.")
                     broken = True
-    for agent, path in locations(project).items():
+    for agent, path in locations(project, root=root).items():
         marker = receipt(root, path)
         selected = marker.is_file() and not marker.is_symlink()
         configured |= selected
         if selected and agent in {"claude", "project"}:
-            show_claude_profile(project, agent)
+            show_claude_profile(project, agent, root=root)
         plugin = selected and agent == "codex" and marker.read_bytes() == b"plugin\n"
         broken |= inspect_servers(root, project, agent, selected=selected, plugin=plugin)
     if not configured:

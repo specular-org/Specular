@@ -475,6 +475,8 @@ case "$codex_install" in
       IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
       setup_codex_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
     done
+    python3 -I -B "$SCRIPT_DIR/runtime_setup.py" codex-skills "$LOCAL_ROOT" ||
+      print_warning "Check the Codex skill settings above."
     record_agent codex
     ;;
   plugin)

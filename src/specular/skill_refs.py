@@ -143,6 +143,22 @@ def _codex_skill_settings(projects: list[Path], profile: str | None) -> list[dic
     return rules
 
 
+def codex_skill_issues(project: Path, *, plugin: bool) -> list[str]:
+    """Apply launch-time skill restrictions without starting a conversation."""
+    projects = _project_dirs(project.resolve())
+    rules = _codex_skill_settings(projects, None)
+    if not rules:
+        return []
+    status: PluginStatus = "enabled" if plugin else codex_plugin_status(project)
+    issues = []
+    for name in _local_skill_files():
+        try:
+            _codex_reference(name, projects, status, rules)
+        except ValueError as exc:
+            issues.append(str(exc))
+    return issues
+
+
 def _codex_reference(name: str, projects: list[Path], plugin: PluginStatus, rules: list[dict[str, object]]) -> str:
     selected = f"{CODEX_PLUGIN_NAME}:{name}" if plugin == "enabled" else name
     # A project can shadow the global link with an unrelated same-named skill.

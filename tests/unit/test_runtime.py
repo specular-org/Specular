@@ -99,6 +99,43 @@ def test_selected_conflict_is_not_success(tmp_path: Path, monkeypatch: pytest.Mo
     assert registrations.diagnose(tmp_path, tmp_path)
 
 
+def test_disabled_codex_integrations_are_not_repaired_silently(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    config = tmp_path / "config.toml"
+    skill = tmp_path / "skills/code_analysis"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: code-analysis\n---\n")
+    content = "".join(
+        f'[mcp_servers.{name}]\ncommand = "{entry["command"]}"\nargs = {json.dumps(entry["args"])}\n'
+        f'[mcp_servers.{name}.env]\nSPECULAR_ROOT = "{tmp_path}"\n'
+        for name in registrations.SERVERS
+        for entry in [registrations.expected(tmp_path, name)]
+    )
+    registrations.remember(tmp_path, config)
+    config.write_text(content)
+    with patch("specular.skill_refs.codex_plugin_status", return_value="absent"):
+        assert not registrations.diagnose(tmp_path, tmp_path)
+        disabled = content.replace("[mcp_servers.tracedebugger]", "[mcp_servers.tracedebugger]\nenabled=false")
+        config.write_text(disabled)
+        assert registrations.diagnose(tmp_path, tmp_path)
+        with pytest.raises(ValueError, match="disabled"):
+            registrations.reuse(tmp_path, tmp_path, "codex", "tracedebugger")
+        assert config.read_text() == disabled
+        config.write_text(content)
+        local = tmp_path / ".codex/config.toml"
+        local.parent.mkdir()
+        local.write_text('[[skills.config]]\nname="code-analysis"\nenabled=false\n')
+        assert registrations.diagnose(tmp_path, tmp_path)
+        local.write_text('[[skills.config]]\nname="code-analysis"\nenabled=true\n')
+        assert not registrations.diagnose(tmp_path, tmp_path)
+        link = tmp_path / ".agents/skills/code-analysis"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(skill)
+        local.write_text(f'[[skills.config]]\npath="{link / "SKILL.md"}"\nenabled=false\n')
+        assert registrations.diagnose(tmp_path, tmp_path)
+
+
 def test_plugin_checks_effective_conflicts_without_requiring_standalone_entries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -111,12 +148,14 @@ def test_plugin_checks_effective_conflicts_without_requiring_standalone_entries(
         status.return_value = "unknown"
         assert registrations.diagnose(tmp_path, tmp_path)
         status.return_value = "enabled"
+        path.write_text('[[skills.config]]\nname="specular-codex:code-analysis"\nenabled=false\n')
+        assert registrations.diagnose(tmp_path, tmp_path)
         path.write_text('[mcp_servers.tracedebugger]\ncommand = "/other/server"')
         assert registrations.diagnose(tmp_path, tmp_path)
         path.unlink()
         registrations.remember(tmp_path, path)
         assert registrations.diagnose(tmp_path, tmp_path)
-        assert status.call_count == 3
+        assert status.call_count == 4
 
 
 def test_claude_inspection_uses_selected_profile(
@@ -153,6 +192,9 @@ def test_claude_check_explains_two_existing_profiles(
     assert "do not need to copy servers" in output
     assert f"CLAUDE_CONFIG_DIR={profile} claude mcp get tracedebugger" in output
     assert plain.read_text() == "{}"
+    config.unlink()
+    assert registrations.diagnose(tmp_path, tmp_path)
+    assert str(config) in capsys.readouterr().out
 
 
 def test_repair_removes_only_recorded_empty_backup(tools: runtime.Runtime) -> None:

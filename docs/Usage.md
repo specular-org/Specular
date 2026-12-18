@@ -110,6 +110,9 @@ After publication, use `pipx upgrade specular-cli`, `uv tool upgrade specular-cl
 | `specular setup` | Checks and repairs the tools. It also lets you select agents and update their configuration. |
 
 Run the check from the project where you installed local skills.
+The check reports disabled Codex skills and servers. Specular does not enable them automatically.
+If a skill blocks a launch, correct the setting and retry with the same `--run-id`.
+Specular uses the original launch directory, even if you run the command elsewhere.
 Status `0` means the requested checks passed. On a new profile, this can mean only the tools are ready.
 Status `1` indicates a tool problem. Status `3` indicates a problem with a selected integration, such as a stale server path.
 Status `2` indicates invalid arguments. Status `130` indicates an interruption.

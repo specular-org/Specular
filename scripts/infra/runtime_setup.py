@@ -14,8 +14,10 @@ if __name__ == "__main__":
         directory, name, runtime, python, server = sys.argv[2:]
         print(registrations.copilot_status(ROOT, Path(directory), name, runtime, python, server))
         sys.exit(0)
-    if action in {"registration", "skills", "plugin", "claude-profile", "select"}:
+    if action in {"registration", "skills", "plugin", "claude-profile", "select", "codex-skills"}:
         try:
+            if action == "codex-skills":
+                sys.exit(3 if registrations.inspect_codex_skills(project, plugin=False) else 0)
             if action == "claude-profile":
                 registrations.show_claude_profile(project, sys.argv[3])
                 sys.exit(0)
