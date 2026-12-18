@@ -102,9 +102,7 @@ try:
     from packaging.requirements import Requirement
 except ImportError:
     from pip._vendor.packaging.requirements import Requirement
-if list(sys.version_info[:2]) != list(map(int, sys.argv[1:3])):
-    sys.exit("Python version changed")
-for line in sys.argv[3].splitlines():
+for line in sys.argv[1].splitlines():
     line = line.partition("#")[0].strip()
     if not line:
         continue
@@ -169,8 +167,7 @@ class Runtime:
             values = [(str(p.relative_to(source)), digest(p)) for p in inputs if p.suffix in {".xml", ".java", ".g4"}]
             values.append((jars.TLC, self.signature(jars.TLC)))
             return hashlib.sha256(json.dumps(values).encode()).hexdigest()
-        inputs_text = f"{sys.implementation.cache_tag}\n{self.requirements(name)}"
-        return hashlib.sha256(inputs_text.encode()).hexdigest()
+        return hashlib.sha256(self.requirements(name).encode()).hexdigest()
 
     def output(self, name: str) -> Path:
         if name in self.files:
@@ -191,9 +188,12 @@ class Runtime:
         if not os.access(path, os.X_OK):
             raise ValueError(f"Missing interpreter: {path}")
         venv = path.parents[1]
-        site = venv / f"lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+        # A tool runs with its venv's own Python, which need not match the CLI's.
+        sites = sorted(venv.glob("lib/*/site-packages"))
+        if not sites:
+            raise ValueError(f"Missing installed packages: {venv}")
         info = path.stat()
-        entries = sorted(p.name for p in site.iterdir() if p.name != "__pycache__")
+        entries = sorted(str(p.relative_to(venv)) for site in sites for p in site.iterdir() if p.name != "__pycache__")
         return hashlib.sha256(
             repr((info.st_ino, info.st_mtime_ns, entries, digest(venv / "pyvenv.cfg"))).encode()
         ).hexdigest()
@@ -222,8 +222,6 @@ class Runtime:
                     "-B",
                     "-c",
                     PROBE,
-                    str(sys.version_info.major),
-                    str(sys.version_info.minor),
                     self.requirements(name),
                 ],
                 self.path,

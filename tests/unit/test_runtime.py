@@ -79,6 +79,16 @@ def test_discover_and_reuse_without_subprocesses(tools: runtime.Runtime) -> None
     assert set(tools.inspect()) == {"cfa", "tlc_tools"}
 
 
+def test_tool_venv_can_use_another_python(tools: runtime.Runtime) -> None:
+    # Checkout venvs often predate the CLI's interpreter. Tools run with their own Python.
+    for name in runtime.TOOLS:
+        lib = tools.output(name).parents[1] / "lib"
+        (lib / f"python{sys.version_info.major}.{sys.version_info.minor}").rename(lib / "python3.9")
+    adopt(tools)
+    with patch("subprocess.run", side_effect=AssertionError):
+        assert not runtime.Runtime(tools.root).inspect()
+
+
 def test_old_analyzer_check_is_repeated_once_without_rebuilding(tools: runtime.Runtime) -> None:
     adopt(tools)
     del tools.records["cfa"]["check_version"]
