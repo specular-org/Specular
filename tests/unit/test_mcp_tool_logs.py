@@ -12,7 +12,10 @@ from types import ModuleType
 
 import pytest
 
-TOOLS = Path(__file__).resolve().parents[2] / "tools"
+from specular import layout
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "tools"
 LOGGERS = {
     "spec_analyzer": ("spec_analyzer/src", "spec_mcp.utils.logger"),
     "trace_debugger": ("trace_debugger/src", "tla_mcp.utils.logger"),
@@ -42,26 +45,36 @@ def restored_root_logger() -> Iterator[None]:
 
 
 @pytest.mark.parametrize("tool", LOGGERS)
-def test_logs_stay_in_the_home_directory_by_default(tool: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SPECULAR_HOME", raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    assert load(tool).default_log_dir() == str(tmp_path.resolve() / ".specular" / "logs" / tool)
-
-
-@pytest.mark.parametrize("tool", LOGGERS)
-def test_logs_follow_specular_home(tool: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = tmp_path / "data"
+def test_an_installed_runtime_logs_to_its_data_directory(
+    tool: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "user"))
-    monkeypatch.setenv("SPECULAR_HOME", str(home))
+    monkeypatch.setenv("SPECULAR_HOME", str(tmp_path / "data"))
+    bundle = tmp_path / "site-packages/specular_cli/_runtime"
+    for name in ("scripts", "skills", "src"):
+        (bundle / name).mkdir(parents=True)
+    for directory in TOOLS.iterdir():
+        if directory.is_dir():
+            (bundle / "tools" / directory.name).mkdir(parents=True)
+    runtime = layout.prepare(bundle)
+    expected = layout.data_root(bundle) / "logs" / tool
+    # The registration passes only SPECULAR_ROOT; some agents drop the rest of the environment.
+    monkeypatch.delenv("SPECULAR_HOME")
+    monkeypatch.setenv("SPECULAR_ROOT", str(runtime))
     with restored_root_logger():
         load(tool).setup_logging()
-    assert (home / "logs" / tool / "mcp_server.log").is_file()
+    assert (expected / "mcp_server.log").is_file()
     assert not (tmp_path / "user").exists()
 
 
 @pytest.mark.parametrize("tool", LOGGERS)
-def test_a_relative_specular_home_is_rejected(tool: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    for bad in ("", "relative"):
-        monkeypatch.setenv("SPECULAR_HOME", bad)
-        with pytest.raises(SystemExit, match="absolute"):
-            load(tool).default_log_dir()
+@pytest.mark.parametrize("root", [str(ROOT), None], ids=["checkout", "unset"])
+def test_other_servers_log_to_the_home_directory(
+    tool: str, root: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if root is None:
+        monkeypatch.delenv("SPECULAR_ROOT", raising=False)
+    else:
+        monkeypatch.setenv("SPECULAR_ROOT", root)
+    assert load(tool).default_log_dir() == str(tmp_path / ".specular" / "logs" / tool)

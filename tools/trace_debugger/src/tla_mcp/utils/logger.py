@@ -14,11 +14,15 @@ from pathlib import Path
 
 
 def default_log_dir() -> str:
-    """Return the log directory in the Specular data directory (SPECULAR_HOME, default ~/.specular)."""
-    home = Path(os.path.expanduser(os.environ.get("SPECULAR_HOME", "~/.specular")))
-    if not home.is_absolute():
-        raise SystemExit("SPECULAR_HOME must be an absolute path. Unset it to use ~/.specular.")
-    return str(home.resolve() / "logs" / "trace_debugger")
+    """Return the installed CLI's data directory logs, else ~/.specular/logs, for this tool."""
+    root = os.environ.get("SPECULAR_ROOT")
+    if root:
+        # An installed runtime (<data>/runtime/<key>) links src into specular_cli/_runtime.
+        source = Path(root) / "src"
+        bundle = source.resolve().parent if source.is_symlink() else None
+        if bundle is not None and bundle.name == "_runtime" and bundle.parent.name == "specular_cli":
+            return str(Path(root).parent.parent / "logs" / "trace_debugger")
+    return os.path.join(os.path.expanduser("~"), ".specular", "logs", "trace_debugger")
 
 
 def setup_logging(
