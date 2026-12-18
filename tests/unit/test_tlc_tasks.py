@@ -771,6 +771,7 @@ def test_blocking_phase_registers_tools_automatically(
         "from specular.tlc_tasks import _lock_is_held\n"
         "config=json.loads(Path(os.environ['SPECULAR_TLC_TOOL_CONFIG']).read_text())\n"
         "assert 'specular_tlc' in config['mcpServers']\n"
+        "assert os.environ['SPECULAR_ROOT']==config['mcpServers']['specular_tlc']['env']['SPECULAR_ROOT']\n"
         "lock=Path(config['mcpServers']['specular_tlc']['env']['SPECULAR_TLC_TOOL_PARENT_LOCK'])\n"
         "assert _lock_is_held(lock)\n"
         f"previous=Path({str(tmp_path / 'previous-lock')!r})\n"

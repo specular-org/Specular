@@ -98,6 +98,8 @@ def prepare_environment(env: dict[str, str], log: Path, root: Path = ROOT) -> No
         if key.startswith("SPECULAR_TLC_TOOL_"):
             del env[key]
     root = layout.runtime_root(root)
+    # Normal phases, confirmation workers and reviews must use the same tools.
+    env["SPECULAR_ROOT"] = str(root)
     python = root / "tools/tlc_tools/.venv/bin/python"
     if not python.is_file():
         print("WARNING: TLC task tools are not installed; run specular setup to enable them.", file=sys.stderr)

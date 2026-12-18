@@ -2024,7 +2024,6 @@ class Phase:
             env.pop(key, None)
         env["SPECULAR_PHASE"] = self.key
         env["SPECULAR_WORK_DIR"] = str(ws.work_dir(name))
-        env["SPECULAR_ROOT"] = str(layout.runtime_root(SPECULAR_ROOT))
         if repo_dir:
             env["SPECULAR_TARGET_REPO_DIR"] = repo_dir
         if ws.uses_private_source():
