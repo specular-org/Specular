@@ -28,6 +28,16 @@ from .usage import UsageTotals, augment_opencode_usage, augment_pi_usage, openco
 RATE_LIMIT_RC = 75  # EX_TEMPFAIL; this is the scheduler contract in specular.quota.
 
 
+def workspace_roots(env: Mapping[str, str], bundle: Path) -> list[str]:
+    """Include the actual prompt skills when writable tools live outside the bundle."""
+    runtime = env.get("SPECULAR_ROOT") or str(bundle)
+    roots = [runtime, env.get("SPECULAR_TARGET_REPO_DIR", ""), env.get("SPECULAR_WORK_DIR", "")]
+    skills = bundle / "skills"
+    if skills.is_dir() and not skills.is_relative_to(Path(runtime)):
+        roots.append(str(skills))
+    return roots
+
+
 class AdapterArgumentError(ValueError):
     """Invalid launcher-facing adapter arguments."""
 

@@ -114,6 +114,15 @@ class TestSkillRefs(unittest.TestCase):
                 resolved = skill_refs.materialize_skill_refs(prompt, agent, isolated=True)
                 self.assertIn("/skills/code_analysis/SKILL.md", resolved)
 
+    def test_installed_adapters_include_the_directory_containing_the_prompt_skill(self) -> None:
+        from specular.adapters import cursor_cli, opencode
+
+        env = {"SPECULAR_ROOT": "/different/runtime", "OPENCODE_PERMISSION": '{"external_directory":"deny"}'}
+        skills = str(skill_refs.SKILLS_ROOT.resolve())
+        opencode._allow_external_directories(env)
+        self.assertEqual(json.loads(env["OPENCODE_PERMISSION"])["external_directory"][skills + "/**"], "allow")
+        self.assertIn(skills, cursor_cli._extra_workspace_dirs(env, skill_refs.SKILLS_ROOT.parent))
+
     def test_local_skill_adapters_receive_skill_file_path(self) -> None:
         prompt = f"Use {skill_refs.prompt_skill_ids('code-analysis')} now."
 

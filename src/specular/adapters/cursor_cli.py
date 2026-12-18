@@ -34,7 +34,7 @@ from dataclasses import replace
 from pathlib import Path
 
 if __package__:
-    from .utils.json_cli import AdapterArgumentError, AdapterOptions, parse_options, run_json_cli
+    from .utils.json_cli import AdapterArgumentError, AdapterOptions, parse_options, run_json_cli, workspace_roots
     from .utils.resume import ResumeStateError, read_session_id
     from .utils.sandbox import wrap as wrap_in_sandbox
     from .utils.switches import on as switch_on
@@ -44,6 +44,7 @@ else:
         AdapterOptions,
         parse_options,
         run_json_cli,
+        workspace_roots,
     )
     from utils.resume import ResumeStateError, read_session_id  # type: ignore[import-not-found, no-redef]
     from utils.sandbox import wrap as wrap_in_sandbox  # type: ignore[import-not-found, no-redef]
@@ -160,11 +161,7 @@ def _sandbox_state_dirs(env: dict[str, str], cwd: Path, extra_dirs: list[str]) -
 
 def _extra_workspace_dirs(env: dict[str, str], cwd: Path) -> list[str]:
     """Return existing Specular/target directories outside cwd for --add-dir."""
-    candidates = [
-        env.get("SPECULAR_ROOT") or str(SPECULAR_ROOT),
-        env.get("SPECULAR_TARGET_REPO_DIR", ""),
-        env.get("SPECULAR_WORK_DIR", ""),
-    ]
+    candidates = workspace_roots(env, SPECULAR_ROOT)
     resolved_cwd = cwd.resolve()
     dirs: list[str] = []
     seen: set[Path] = {resolved_cwd}
