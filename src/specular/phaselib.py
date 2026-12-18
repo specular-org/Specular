@@ -2229,6 +2229,7 @@ def run_agent_blocking(
     resume_finding_id: str | None = None,
     manual_prompt_extra: str = "",
     resume_from: Path | None = None,
+    before_launch: Callable[[], None] | None = None,
 ) -> tuple[int, str]:
     """Run an agent turn, blocking, and return (returncode, log text).
 
@@ -2283,9 +2284,15 @@ def run_agent_blocking(
             prompt, adapter, cwd=run_cwd, codex_profile=codex_profile, isolated=phase_key == "bug_confirmation"
         )
     except (OSError, ValueError) as exc:
+        if resume_logical and resume_target and resumelib.enabled():
+            resumelib.record_blocked_launch(
+                resume_phase or phase_key, resume_target, prompt_file, caller_cwd, logical=resume_logical
+            )
         message = f"ERROR: Cannot prepare the agent instructions: {exc}"
         print(message, file=sys.stderr)
         return 1, message
+    if before_launch is not None:
+        before_launch()
     prompt_file.parent.mkdir(parents=True, exist_ok=True)
     last_message_file = _last_message_path(log_file)
     resume_state = _resume_state_path(log_file)

@@ -105,12 +105,12 @@ def test_blocked_launch_is_not_a_session_or_a_reason_to_ignore_missing_state(
     resumelib.record_blocked_launch("validation", "other", files.prompt_file, files.cwd)
     assert not resumelib.can_resume_conversations(tmp_path)
     _prepare(files)
-    assert resumelib.blocked_launch(tmp_path) is not None
+    assert len(resumelib.blocked_launches(tmp_path)) == 1
     _start_manual_resume(monkeypatch)
     with pytest.raises(resumelib.ResumeError, match="native session state is unavailable"):
         _prepare(files)
     resumelib.initialize_run(tmp_path, reset=True)
-    assert resumelib.blocked_launch(tmp_path) is None
+    assert resumelib.blocked_launches(tmp_path) == []
 
 
 def test_launch_directory_fails_closed(tmp_path: Path) -> None:

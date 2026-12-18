@@ -4217,7 +4217,13 @@ def _run_consolidate_agent(
     spec_dir.mkdir(parents=True, exist_ok=True)
     policy_state = cfg.policy_state(("consolidate",), prompt)
     fresh = policy_state.invocation_attempt == 0 and not resumelib.has_prefix(resume_logical)
-    if fresh:
+    launched = False
+
+    def prepare_output() -> None:
+        nonlocal launched
+        launched = True
+        if not fresh:
+            return
         # Do not let a fresh failed agent make stale output look fresh. An exact
         # rc75 continuation, however, may need candidates already written by its
         # still-live native session, so the replay must not delete them.
@@ -4225,6 +4231,7 @@ def _run_consolidate_agent(
         (spec_dir / _CANDIDATE_CACHE).unlink(missing_ok=True)
         for path in stale:
             path.unlink(missing_ok=True)
+
     run_cwd = _consolidate_cwd(wd, fresh=fresh)
     try:
         rc, _ = run_agent_blocking(
@@ -4247,6 +4254,7 @@ def _run_consolidate_agent(
             resume_phase=PHASE_KEY,
             resume_target=cfg.name,
             resume_kind="consolidate",
+            before_launch=prepare_output,
             manual_prompt_extra=cfg.resume_prompt_extra,
         )
     except BaseException:
@@ -4256,7 +4264,8 @@ def _run_consolidate_agent(
         raise RateLimited(f"{cfg.name} consolidate")
     cfg.clear_policy_states(("consolidate",))
     if rc != 0:
-        out.unlink(missing_ok=True)
+        if launched:
+            out.unlink(missing_ok=True)
         raise ConsolidateFailed(f"consolidate adapter exited {rc}")
 
 
@@ -5006,6 +5015,8 @@ def run_parallel_confirmation(cfg: ConfirmConfig, *, retain_rate_limited_state: 
                 log_path.write_text("")  # summary link + `tail -f` follow THIS run
                 _set_log_file(log_path)
             result = _drive_confirmation(cfg, rate_limit_replay=retain_rate_limited_state)
+            if result == 0 and not cfg.dry_run:
+                resumelib.clear_blocked_confirmation(cfg.name)
         except Exception as exc:
             try:
                 _log(f"confirmation driver crashed ({exc})")

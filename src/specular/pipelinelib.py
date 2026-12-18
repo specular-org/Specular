@@ -1845,12 +1845,12 @@ class Pipeline:
                                 "this run has no unfinished agent conversation; pass --fresh-context to start over"
                             )
                         self._manual_resume_phase = "main"
-                    elif not active and (blocked := resumelib.blocked_launch(self.run_dir)) is not None:
-                        if blocked["target"] not in self.extract_names():
+                    elif not active and (blocked := resumelib.blocked_launches(self.run_dir)):
+                        if not {entry["target"] for entry in blocked}.issubset(self.extract_names()):
                             raise resumelib.ResumeError("blocked launch does not match the saved targets")
-                        self._manual_resume_phase = blocked["phase"]
-                        launch_entries = [blocked]
-                        self._position_at_manual_resume_phase([blocked])
+                        self._manual_resume_phase = self._resume_phase(blocked)
+                        launch_entries = blocked
+                        self._position_at_manual_resume_phase(blocked)
                     elif not active:
                         if not self._can_resume_ci_post_confirmation():
                             if self.ci_init:

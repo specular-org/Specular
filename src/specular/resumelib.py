@@ -301,7 +301,9 @@ def initialize_run(run_dir: Path, *, reset: bool = False) -> None:
         else:
             _atomic_write(marker, {"version": SCHEMA_VERSION})
         if reset:
-            _clear_blocked_launch(run_dir)
+            (resume_dir(run_dir) / BLOCKED_LAUNCH).unlink(missing_ok=True)
+            for blocked in resume_dir(run_dir).glob("blocked.*.json"):
+                blocked.unlink(missing_ok=True)
             for directory in (active_dir(run_dir), completed_dir(run_dir)):
                 for path in directory.iterdir():
                     if path.name.endswith(".json") or path.is_symlink():
@@ -311,26 +313,52 @@ def initialize_run(run_dir: Path, *, reset: bool = False) -> None:
                             raise ResumeError(f"cannot abandon saved agent state {path}: {exc}") from exc
 
 
-def record_blocked_launch(phase: str, target: str, prompt_file: Path, cwd: Path) -> None:
+def _blocked_path(run_dir: Path, logical: tuple[str, ...]) -> Path:
+    return resume_dir(run_dir) / f"blocked.{_logical_id(logical)}.json"
+
+
+def record_blocked_launch(
+    phase: str, target: str, prompt_file: Path, cwd: Path, *, logical: tuple[str, ...] | None = None
+) -> None:
     """Remember where to retry a failed first prompt. No agent session exists yet."""
     run_dir = _run_dir()
     assert run_dir is not None
-    _atomic_write(
-        resume_dir(run_dir) / BLOCKED_LAUNCH,
-        {"version": SCHEMA_VERSION, "phase": phase, "target": target, "prompt_file": prompt_file.name, "cwd": str(cwd)},
-    )
+    logical = logical or ("phase", phase, target)
+    with _lock:
+        if _entry_path(run_dir, logical).exists():
+            return  # An existing session remains authoritative.
+        _atomic_write(
+            _blocked_path(run_dir, logical),
+            {
+                "version": SCHEMA_VERSION,
+                "phase": phase,
+                "target": target,
+                "logical": list(logical),
+                "prompt_file": prompt_file.name,
+                "cwd": str(cwd),
+            },
+        )
 
 
-def blocked_launch(run_dir: Path) -> dict[str, Any] | None:
-    path = resume_dir(run_dir) / BLOCKED_LAUNCH
-    if not path.exists() and not path.is_symlink():
-        return None
-    data = _read_object(path, "blocked launch")
-    if data.get("version") != SCHEMA_VERSION or not all(
-        isinstance(data.get(key), str) and data[key] for key in ("phase", "target", "prompt_file")
-    ):
-        raise ResumeError(f"invalid blocked launch in {path}")
-    return data
+def blocked_launches(run_dir: Path) -> list[dict[str, Any]]:
+    legacy = resume_dir(run_dir) / BLOCKED_LAUNCH
+    if legacy.exists() or legacy.is_symlink():
+        raise ResumeError("old blocked launch has no reliable launch directory; pass --fresh-context to start over")
+    entries = []
+    for path in sorted(resume_dir(run_dir).glob("blocked.*.json")):
+        data = _read_object(path, "blocked launch")
+        logical = data.get("logical")
+        if (
+            data.get("version") != SCHEMA_VERSION
+            or not all(isinstance(data.get(k), str) and data[k] for k in ("phase", "target", "prompt_file", "cwd"))
+            or not isinstance(logical, list)
+            or not logical
+            or not all(isinstance(part, str) and part for part in logical)
+            or path != _blocked_path(run_dir, tuple(logical))
+        ):
+            raise ResumeError(f"invalid blocked launch in {path}")
+        entries.append(data)
+    return entries
 
 
 def launch_directory(entries: list[dict[str, Any]]) -> Path | None:
@@ -340,7 +368,9 @@ def launch_directory(entries: list[dict[str, Any]]) -> Path | None:
         return None
     raw = directories[0]
     if not isinstance(raw, str) or not Path(raw).is_absolute() or any(item != raw for item in directories):
-        raise ResumeError("unfinished conversations do not share one safe launch directory; pass --fresh-context to start over")
+        raise ResumeError(
+            "unfinished conversations do not share one safe launch directory; pass --fresh-context to start over"
+        )
     path = Path(raw)
     try:
         safe = stat.S_ISDIR(path.lstat().st_mode) and path.resolve(strict=True) == path
@@ -351,11 +381,13 @@ def launch_directory(entries: list[dict[str, Any]]) -> Path | None:
     return path
 
 
-def _clear_blocked_launch(run_dir: Path) -> None:
-    try:
-        (resume_dir(run_dir) / BLOCKED_LAUNCH).unlink(missing_ok=True)
-    except OSError as exc:
-        raise ResumeError(f"cannot clear blocked launch: {exc}") from exc
+def clear_blocked_confirmation(target: str) -> None:
+    """A cache hit may finish the target without another adapter invocation."""
+    run_dir = _run_dir()
+    if run_dir is not None and enabled():
+        for entry in blocked_launches(run_dir):
+            if entry["phase"] == "bug_confirmation" and entry["target"] == target:
+                _blocked_path(run_dir, tuple(entry["logical"])).unlink(missing_ok=True)
 
 
 def require_supported_run(run_dir: Path) -> None:
@@ -714,10 +746,6 @@ def prepare_turn(
                 raise ResumeError(
                     f"native session state path already belongs to unfinished conversation {entry['logical']!r}"
                 )
-        if kind == "phase":
-            blocked = blocked_launch(run_dir)
-            if blocked and (blocked["phase"], blocked["target"]) == (phase, target):
-                _clear_blocked_launch(run_dir)
         # A native state file outlives the adapter call that created it.  For a
         # new logical turn, remove that stale binding before making the active
         # checkpoint visible.  A crash can now leave neither record, or an
@@ -735,6 +763,7 @@ def prepare_turn(
             "updated_ns": now,
         }
         _atomic_write(path, entry)
+        _blocked_path(run_dir, logical).unlink(missing_ok=True)
         return ResumeClaim(attempt=1, manual=False, resumable=False)
 
 

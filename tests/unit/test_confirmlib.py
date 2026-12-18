@@ -1126,6 +1126,50 @@ class TestDefectLedger(ConfirmCase):
 
 
 class TestDriver(ConfirmCase):
+    def test_blocked_consolidation_preserves_prior_output(self) -> None:
+        root = Path(self.tmp)
+        ws = self.seed("T", [])
+        out = ws.work_dir("T") / "spec/candidates.json"
+        before = out.read_bytes()
+        cfg = self.cfg(ws, "T", adapter=root / "codex.sh")
+        resumelib.initialize_run(root)
+        os.environ[resumelib.INVOCATION_ENV] = "first"
+        with (
+            mock.patch("specular.phaselib.materialize_skill_refs", side_effect=ValueError("disabled")),
+            self.assertRaises(C.ConsolidateFailed),
+        ):
+            C._run_consolidate_agent(cfg, "test", out, ("confirm", "T", "consolidate"))
+        self.assertEqual(out.read_bytes(), before)
+        self.assertFalse(resumelib.active_entries(root))
+        self.assertEqual(resumelib.blocked_launches(root)[0]["phase"], "bug_confirmation")
+
+    def test_blocked_confirmation_can_retry_without_a_provider_session(self) -> None:
+        root = Path(self.tmp)
+        ws = self.seed(
+            "T", [{"id": f"MC-{n}", "source": "model-checking", "title": "t", "summary": "s"} for n in (1, 2)]
+        )
+        adapter = root / "codex.sh"
+        adapter.write_text(
+            '#!/bin/sh\nfor arg do case "$arg" in --log=*) log=${arg#*=};; esac; done\n'
+            'echo "$ADAPTER_SUCCESS_TEXT" > "${log%.log}.last-message.txt"\n'
+            'echo "$ADAPTER_SUCCESS_TEXT" > "$log"\n'
+        )
+        adapter.chmod(0o755)
+        resumelib.initialize_run(root)
+        os.environ.update(CODEX_HOME=str(root), ADAPTER_SUCCESS_TEXT=_response("FALSE POSITIVE"))
+        os.environ[resumelib.INVOCATION_ENV] = "first"
+        config = root / "config.toml"
+        config.write_text('[[skills.config]]\nname="bug-confirmation"\nenabled=false\n')
+        with mock.patch("specular.skill_refs.codex_plugin_status", return_value="absent"):
+            self.assertEqual(C.run_parallel_confirmation(self.cfg(ws, "T", adapter=adapter, max_parallel=2)), 1)
+            self.assertFalse(resumelib.active_entries(root))
+            self.assertEqual(len(resumelib.blocked_launches(root)), 2)
+            config.unlink()
+            os.environ[resumelib.INVOCATION_ENV] = "second"
+            os.environ[resumelib.MANUAL_ENV] = "1"
+            self.assertEqual(C.run_parallel_confirmation(self.cfg(ws, "T", adapter=adapter)), 0)
+            self.assertFalse(resumelib.blocked_launches(root))
+
     def test_dry_run_no_candidates_returns_zero(self) -> None:
         ws = Workspace(["T"])  # no candidates.json seeded
         rc = C.run_parallel_confirmation(self.cfg(ws, "T", dry_run=True))
