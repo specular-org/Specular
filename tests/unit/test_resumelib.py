@@ -114,7 +114,7 @@ def test_blocked_launch_is_not_a_session_or_a_reason_to_ignore_missing_state(
 
 
 def test_launch_directory_fails_closed(tmp_path: Path) -> None:
-    for entries in ([{}], [{"cwd": "relative"}], [{"cwd": "/a"}, {"cwd": "/b"}]):
+    for entries in ([{"cwd": ""}], [{"cwd": "relative"}], [{"cwd": "/a"}, {"cwd": "/b"}]):
         with pytest.raises(resumelib.ResumeError, match="fresh-context"):
             resumelib.launch_directory(entries)
     path = tmp_path / "project"

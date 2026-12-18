@@ -60,8 +60,9 @@ class SnapshotTests(unittest.TestCase):
         skill = bundle / "skills/code_analysis"
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text("---\nname: code-analysis\n---\n")
-        with mock.patch.dict(os.environ, SPECULAR_HOME=str(self.root / "data")), mock.patch.object(
-            registrations, "ROOT", bundle
+        with (
+            mock.patch.dict(os.environ, SPECULAR_HOME=str(self.root / "data")),
+            mock.patch.object(registrations, "ROOT", bundle),
         ):
             for project in (self._repo(), self._plain_source()):
                 target = project / ".agents/skills"

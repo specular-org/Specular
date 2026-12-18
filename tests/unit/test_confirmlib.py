@@ -5539,7 +5539,7 @@ class TestRepoIsolation(ConfirmCase):
         skills = repo / ".claude/skills"
         skills.mkdir(parents=True)
         link = skills / "code-analysis"
-        link.symlink_to(C.SPECULAR_ROOT / "skills/code_analysis")
+        link.symlink_to(registrations.ROOT / "skills/code_analysis")
         with mock.patch.object(registrations, "receipt", return_value=repo / "tracked.txt"):
             self.assertEqual(before, C._repo_cache_identity(cfg))
             f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")

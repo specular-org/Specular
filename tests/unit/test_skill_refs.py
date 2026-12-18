@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from specular import skill_refs
+from specular import layout, skill_refs
 
 
 class TestSkillRefs(unittest.TestCase):
@@ -109,7 +109,7 @@ class TestSkillRefs(unittest.TestCase):
 
     def test_isolated_wheel_launch_does_not_depend_on_local_links(self) -> None:
         prompt = skill_refs.prompt_skill_ids("code-analysis")
-        with mock.patch.object(skill_refs.layout, "installed", return_value=True):
+        with mock.patch.object(layout, "installed", return_value=True):
             for agent in ("claude-code", "copilot-cli"):
                 resolved = skill_refs.materialize_skill_refs(prompt, agent, isolated=True)
                 self.assertIn("/skills/code_analysis/SKILL.md", resolved)
