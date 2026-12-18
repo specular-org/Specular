@@ -8,7 +8,6 @@ import os
 import signal
 import subprocess
 import time
-import unittest
 from pathlib import Path
 from typing import Any
 
@@ -83,7 +82,6 @@ class PiAdapter(AdapterCase):
     ]
     FIXTURE = "\n".join(json.dumps(record) for record in RECORDS) + "\n"
 
-    @unittest.skipUnless(hasattr(os, "killpg"), "requires POSIX process groups")
     def test_native_provider_keeps_run_lock_after_adapter_is_killed(self) -> None:
         base = self.sandbox()
         self.assert_provider_keeps_run_lock(
@@ -700,7 +698,6 @@ class PiAdapter(AdapterCase):
                 self.assertEqual(result["returncode"], 1, result["stderr"])
                 self.assertIn("toolUse", result["stderr"])
 
-    @unittest.skipUnless(hasattr(os, "killpg") and hasattr(signal, "SIGHUP"), "requires POSIX signals")
     def test_termination_signals_cleanup_temporary_files(self) -> None:
         for signum in (signal.SIGTERM, signal.SIGHUP):
             with self.subTest(signal=signal.Signals(signum).name):

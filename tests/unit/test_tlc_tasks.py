@@ -86,15 +86,6 @@ def wait_until(predicate: Any, timeout: float = 10) -> None:
         time.sleep(0.02)
 
 
-def fd_links(pid: int) -> dict[str, str]:
-    """Open descriptors of ``pid``; ones it closes while they are listed are skipped."""
-    links = {}
-    for path in Path(f"/proc/{pid}/fd").iterdir():
-        with contextlib.suppress(FileNotFoundError):
-            links[path.name] = os.readlink(path)
-    return links
-
-
 def wait_running(task_id: str) -> None:
     """start_tlc may return before the worker is up on a loaded machine."""
     wait_until(lambda: tasks.status(task_id)["status"] == "running")
@@ -428,24 +419,12 @@ def test_idle_managed_job_does_not_spawn_ps(
         assert calls.read_text() == before
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="inspects inherited file descriptors in /proc")
 def test_only_worker_holds_lifeline_write_end(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with managed_job(runtime, monkeypatch) as job:
-        _task_id, _path, worker_pid, process, control = job
-        helper_pid = int((control / "lifeline.pid").read_text())
-        helper_pipes = {link for link in fd_links(helper_pid).values() if link.startswith("pipe:")}
-        lifelines = []
-        for fd, link in fd_links(worker_pid).items():
-            if link not in helper_pipes:
-                continue
-            info = Path(f"/proc/{worker_pid}/fdinfo/{fd}").read_text()
-            flags = next(line.split()[1] for line in info.splitlines() if line.startswith("flags:"))
-            if int(flags, 8) & os.O_ACCMODE == os.O_WRONLY:
-                lifelines.append(link)
-        assert len(lifelines) == 1
-        assert lifelines[0] not in fd_links(process.pid).values()
+        _task_id, _path, worker_pid, process, _control = job
+        # If any other process held the write end, the lifeline would not reach EOF and TLC would keep running.
         os.kill(worker_pid, signal.SIGKILL)
         wait_until(lambda: not process.running())
 

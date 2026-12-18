@@ -9,7 +9,6 @@ import shlex
 import subprocess
 import sys
 import time
-import unittest
 from pathlib import Path
 from typing import Any, TypedDict
 from unittest import mock
@@ -79,7 +78,6 @@ class ClaudeCodeAdapter(AdapterCase):
     def base_flags(self, base: Path) -> list[str]:
         return [self.with_prompt_file(base), f"--log={base}/out.log"]
 
-    @unittest.skipUnless(hasattr(os, "killpg"), "requires POSIX process groups")
     def test_native_provider_keeps_run_lock_after_adapter_is_killed(self) -> None:
         for streaming in (False, True):
             with self.subTest(streaming=streaming):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -1814,7 +1813,6 @@ class TestSafety(ResourceSummaryCase):
 
         self.assertTrue(path.is_dir())
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlinks unavailable")
     def test_symlinked_findings_fragment_and_report_are_not_exposed(self) -> None:
         outside_findings = self.root / "outside-findings.md"
         outside_findings.write_text("## Findings\n\nOUTSIDE FINDING\n")
@@ -1877,7 +1875,6 @@ class TestSafety(ResourceSummaryCase):
         self.assertFalse(phase["tokens_observed"])
         self.assertTrue(phase["usage_incomplete"])
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlinks unavailable")
     def test_symlinked_usage_sidecar_is_not_followed(self) -> None:
         outside = self.root / "outside.json"
         outside.write_text(json.dumps(_normalized(session="outside", tokens=999, cached=900, cost=9.0)) + "\n")
@@ -1902,7 +1899,6 @@ class TestSafety(ResourceSummaryCase):
         self.assertFalse(phase["cost_observed"])
         self.assertTrue(phase["usage_incomplete"])
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlinks unavailable")
     def test_symlinked_usage_parent_is_rejected_without_touching_destination(self) -> None:
         outside = self.root / "outside"
         outside.mkdir()
@@ -1928,7 +1924,6 @@ class TestSafety(ResourceSummaryCase):
 
         self.assertFalse((self.work_dir / INVOCATION_DIRNAME).exists())
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlinks unavailable")
     def test_symlinked_work_directory_is_rejected_without_touching_destination(self) -> None:
         outside = self.root / "outside"
         outside.mkdir()

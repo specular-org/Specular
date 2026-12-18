@@ -400,7 +400,6 @@ class TestIndexSafety(OutputIndexCase):
             with self.subTest(invalid=invalid):
                 self.assertFalse(oi.is_safe_target_name(invalid))
 
-    @unittest.skipUnless(os.name == "posix", "invalid-byte filenames are a POSIX behavior")
     def test_invalid_utf8_filename_does_not_block_index(self) -> None:
         work_dir = self.root / ".specular-output"
         self.write(work_dir, "confirmation/MC-1/investigation.md")

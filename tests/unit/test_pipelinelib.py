@@ -4523,7 +4523,6 @@ class TestMainTeeTeardown(TmpCwd):
         log_text = (self.tmp / ".specular-output" / "pipeline.log").read_text()
         self.assertIn("injected index failure", log_text)
 
-    @unittest.skipUnless(os.name == "posix", "surrogateescaped paths are a POSIX behavior")
     def test_terminal_guide_preserves_undecodable_path_bytes(self) -> None:
         raw_cwd = os.fsencode(self.tmp) + b"/bad-\xff"
         try:
