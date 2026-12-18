@@ -3,6 +3,7 @@
 import importlib.metadata
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -115,22 +116,13 @@ def check_upgrade(runtime, project):
     assert (project / ".agents/skills/code-analysis/SKILL.md").is_file()
 
 
-def analysis_check(home, project, runtime):
+def pipeline_checks(home, project, runtime):
     # Run the packaged launcher, prompt renderer, adapter and output handling.
     # Only the external provider CLI is a fixture.
     binary = home / "bin"
     claude = binary / "claude"
-    claude.write_text(
-        """#!/bin/sh
-set -eu
-test "$SPECULAR_ROOT" = "$EXPECTED_RUNTIME"
-test -f "$SPECULAR_ROOT/skills/code_analysis/SKILL.md"
-test -f "$SPECULAR_TLC_TOOL_CONFIG"
-cat >/dev/null
-echo 'Fixture brief' > "$SPECULAR_WORK_DIR/modeling-brief.md"
-echo '{"type":"result","subtype":"success","session_id":"fixture","result":"done","usage":{"input_tokens":3,"output_tokens":1},"total_cost_usd":0}'
-"""
-    )
+    fixture = Path(__file__).resolve().with_name("fixture_claude.py")
+    claude.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, "-I", str(fixture)]) + ' "$@"\n')
     claude.chmod(0o755)
     output = home / "explicit run"
     output.mkdir()
@@ -147,6 +139,32 @@ echo '{"type":"result","subtype":"success","session_id":"fixture","result":"done
         EXPECTED_RUNTIME=str(runtime),
     )
     assert (output / "sample/.specular-output/modeling-brief.md").read_text().strip() == "Fixture brief"
+    # Test isolation on the same project that just received local skill links.
+    run("git", "init", "-q")
+    run("git", "config", "user.name", "Fixture")
+    run("git", "config", "user.email", "fixture@example.invalid")
+    Path(".gitignore").write_text(".agents/\n")
+    Path("logic.txt").write_text("original\n")
+    run("git", "add", ".gitignore", "logic.txt")
+    run("git", "commit", "-qm", "fixture")
+    options = [APP, "run", "--agent=claude-code", "--transient-resumes=0", "--policy-retries=0"]
+    env = {"EXPECTED_RUNTIME": str(runtime)}
+    run(*options, "--keep-original", "--artifact=.", "sample", timeout=120, **env)
+    latest = home / ".specular/runs/latest/sample"
+    assert (latest / ".specular-output/modeling-brief.md").is_file()
+    assert (latest / "source/logic.txt").read_text() == "original\n"
+    assert not (latest / "source/.agents/skills/code-analysis").is_symlink()
+    assert not (latest / "changes.patch").read_bytes()
+    ci = home / "persistent ci"
+    run(*options, "--ci-init", f"--ci-dir={ci}", "--artifact=.", "sample", timeout=120, **env)
+    assert (ci / "current/model/spec/base.tla").read_text() == "fixture model\n"
+    Path("logic.txt").write_text("updated\n")
+    run("git", "commit", "-qm", "update", "--", "logic.txt")
+    run(*options, "--incremental", f"--ci-dir={ci}", timeout=120, **env)
+    assert (ci / "current/model/spec/base.tla").read_text() == "updated fixture model\n"
+    assert Path(".agents/skills/code-analysis/SKILL.md").is_file()
+    assert not run("git", "diff", "HEAD")
+    print("Local setup → private run → CI initialization → incremental update passed.")
 
 
 def smoke(home):
@@ -226,7 +244,7 @@ printf '[mcp_servers.%s]\\ncommand = "%s"\\nargs = ["%s"]\\n[mcp_servers.%s.env]
         assert len(runtime.name) == 16 and runtime.name.isalnum()
         check_upgrade(runtime, project)
         tool_checks(runtime)
-        analysis_check(home, project, runtime)
+        pipeline_checks(home, project, runtime)
         print("Setup, repeat setup, local skills, MCP, SANY, CFA and TLC passed.")
 
 
