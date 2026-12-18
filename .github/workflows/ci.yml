@@ -86,19 +86,9 @@ jobs:
       - name: Install deps
         run: uv sync --locked --extra dev
       # lib/ is not in the repository; without these jars the TLC and SANY tests skip.
-      # The URLs are read from scripts/infra/setup.sh, so CI downloads what setup installs.
+      # Use the installer that setup uses, so CI downloads and checks what setup installs.
       - name: Download the TLA+ tools
-        run: |
-          tla_url=$(sed -n 's/^ *TLA_TOOLS_URL="\(.*\)"$/\1/p' scripts/infra/setup.sh)
-          cm_url=$(sed -n 's/^ *COMMUNITY_MODULES_URL="\(.*\)"$/\1/p' scripts/infra/setup.sh)
-          if [ -z "$tla_url" ] || [ -z "$cm_url" ]; then
-            echo "::error file=scripts/infra/setup.sh::TLA_TOOLS_URL or COMMUNITY_MODULES_URL not found; update the 'Download the TLA+ tools' step in ci.yml"
-            exit 1
-          fi
-          mkdir -p lib
-          curl -fsSL --retry 3 -o lib/tla2tools.jar "$tla_url"
-          curl -fsSL --retry 3 -o lib/CommunityModules-deps.jar "$cm_url"
-          /usr/bin/java -cp lib/tla2tools.jar tla2sany.SANY -help > /dev/null
+        run: uv run python scripts/infra/setup_jars.py lib
       - name: Lite shared resources match their source files
         run: uv run python scripts/infra/bundle_lite.py --check
       - name: inv_checking_tool tests
@@ -135,19 +125,9 @@ jobs:
       - name: Install deps
         run: uv sync --locked --extra dev
       # lib/ is not in the repository; without these jars the TLC and SANY tests skip.
-      # The URLs are read from scripts/infra/setup.sh, so CI downloads what setup installs.
+      # Use the installer that setup uses, so CI downloads and checks what setup installs.
       - name: Download the TLA+ tools
-        run: |
-          tla_url=$(sed -n 's/^ *TLA_TOOLS_URL="\(.*\)"$/\1/p' scripts/infra/setup.sh)
-          cm_url=$(sed -n 's/^ *COMMUNITY_MODULES_URL="\(.*\)"$/\1/p' scripts/infra/setup.sh)
-          if [ -z "$tla_url" ] || [ -z "$cm_url" ]; then
-            echo "::error file=scripts/infra/setup.sh::TLA_TOOLS_URL or COMMUNITY_MODULES_URL not found; update the 'Download the TLA+ tools' step in ci.yml"
-            exit 1
-          fi
-          mkdir -p lib
-          curl -fsSL --retry 3 -o lib/tla2tools.jar "$tla_url"
-          curl -fsSL --retry 3 -o lib/CommunityModules-deps.jar "$cm_url"
-          /usr/bin/java -cp lib/tla2tools.jar tla2sany.SANY -help > /dev/null
+        run: uv run python scripts/infra/setup_jars.py lib
       - name: Lite shared resources match their source files
         run: uv run python scripts/infra/bundle_lite.py --check
       - name: inv_checking_tool tests
