@@ -47,6 +47,8 @@ For each changed Action and each old consumer of its result, also state what use
 
 Do not weaken a still-promised property merely because the draft violates it. The later validation phase decides whether a violation is a model issue, property issue, or implementation bug.
 
+A prior property's comment may say where it comes from. Use that evidence, checked against the new revision, to judge whether the property is still promised. When you add or revise a property, say in its comment where it now comes from.
+
 ## 4. Reuse Finding Lineage
 
 For relevant prior findings, re-read the evidence rather than only the status label:
