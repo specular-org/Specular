@@ -1297,12 +1297,15 @@ def _validate_snapshot_symlink(root: Path, relative: Path) -> None:
         raise ConfirmationFailed(f"untracked repository symlink escapes the isolated worktree: {source}") from exc
 
 
-def _untracked_snapshot_paths(root: Path, raw_names: bytes, *, contained_symlinks: bool = True) -> list[Path]:
-    """Expand untracked nested checkouts into the working files to snapshot.
+def _untracked_snapshot_paths(
+    root: Path, raw_names: bytes, *, contained_symlinks: bool = True
+) -> tuple[list[Path], frozenset[Path]]:
+    """Return the working files to snapshot and the local skill links to omit.
 
     ``contained_symlinks`` rejects a symlink that points outside *root*.
     """
     paths: set[Path] = set()
+    candidates: set[Path] = set()
     pending = [(Path(), raw_names)]
     expanded: set[Path] = set()
     while pending:
@@ -1320,7 +1323,10 @@ def _untracked_snapshot_paths(root: Path, raw_names: bytes, *, contained_symlink
             relative, entry_stat = visible
             paths.add(relative)
             if stat.S_ISLNK(entry_stat.st_mode):
-                if contained_symlinks:
+                # A nested Git checkout can contain tracked links unknown to the outer index.
+                if not prefix.parts and relative.parent.name == "skills":
+                    candidates.add(relative)
+                elif contained_symlinks:
                     _validate_snapshot_symlink(root, relative)
                 continue
             if stat.S_ISREG(entry_stat.st_mode) or relative in expanded:
@@ -1329,7 +1335,15 @@ def _untracked_snapshot_paths(root: Path, raw_names: bytes, *, contained_symlink
             if nested_names is not None:
                 expanded.add(relative)
                 pending.append((relative, nested_names))
-    return sorted(paths, key=lambda path: os.fsencode(path.as_posix()))
+    try:
+        omit = untracked_skill_links(root, candidates)
+    except SnapshotError as exc:
+        raise ConfirmationFailed(str(exc)) from exc
+    if contained_symlinks:
+        for link in candidates - omit:
+            _validate_snapshot_symlink(root, link)
+    paths.difference_update(omit)
+    return sorted(paths, key=lambda path: os.fsencode(path.as_posix())), omit
 
 
 def _snapshot_path_lstat(root: Path, relative: Path) -> os.stat_result:
@@ -1392,10 +1406,6 @@ def _source_pathspec(cfg: ConfirmConfig, root: Path) -> list[str]:
     """Use the same exclusions for confirmation worktrees and verdict cache keys."""
     pathspec = ["--", "."]
     try:
-        pathspec.extend(f":(exclude,literal){path}" for path in sorted(untracked_skill_links(root)))
-    except SnapshotError as exc:
-        raise ConfirmationFailed(str(exc)) from exc
-    try:
         output_rel = cfg.ws.work_dir(cfg.name).resolve().relative_to(root)
     except ValueError:
         output_rel = None
@@ -1403,6 +1413,22 @@ def _source_pathspec(cfg: ConfirmConfig, root: Path) -> list[str]:
         rel = output_rel.as_posix()
         pathspec += [f":(exclude){rel}", f":(exclude){rel}/**"]
     return pathspec
+
+
+def _worktree_inputs(cfg: ConfirmConfig, root: Path, git_env: dict[str, str] | None) -> tuple[list[str], list[Path]]:
+    """Keep the Git status and the files we copy in sync, including in monorepos."""
+    pathspec = _source_pathspec(cfg, root)
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z", *pathspec],
+        env=git_env,
+        capture_output=True,
+    )
+    if listed.returncode:
+        detail = listed.stderr.decode(errors="replace").strip()[:200]
+        raise ConfirmationFailed(f"could not inspect repository state at {root}: {detail}")
+    paths, omit = _untracked_snapshot_paths(root, listed.stdout)
+    pathspec.extend(f":(exclude,literal){path}" for path in sorted(omit))
+    return pathspec, paths
 
 
 def _isolates_from_repository(repo: str) -> bool:
@@ -1510,7 +1536,7 @@ def _snapshot_source(cfg: ConfirmConfig, repo: str) -> str:
         # visible file counts; the kept index only spares rehashing unchanged files.
         pathspec = _source_pathspec(cfg, root)
         listed = git("ls-files", "--others", "--exclude-standard", "-z", *pathspec, index="empty-index")
-        visible = _untracked_snapshot_paths(root, listed, contained_symlinks=False)
+        visible, _ = _untracked_snapshot_paths(root, listed, contained_symlinks=False)
         wanted = {os.fsencode(path.as_posix()) for path in visible if not stat.S_ISDIR((root / path).lstat().st_mode)}
         try:
             cached = git("ls-files", "--cached", "-z")
@@ -1578,7 +1604,7 @@ def _setup_worktree(cfg: ConfirmConfig, f: Finding, repo: str) -> tuple[str, Cal
     root = Path(root_result.stdout.strip()).resolve()
     # Ignore only this dispatcher's own output. Every other tracked or
     # untracked change is copied into the isolated worktree below.
-    pathspec = _source_pathspec(cfg, root)
+    pathspec, untracked_paths = _worktree_inputs(cfg, root, git_env)
     dirty = subprocess.run(
         ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all", *pathspec],
         env=git_env,
@@ -1590,14 +1616,8 @@ def _setup_worktree(cfg: ConfirmConfig, f: Finding, repo: str) -> tuple[str, Cal
     patch = subprocess.run(
         ["git", "-C", str(root), "diff", "--binary", "HEAD", *pathspec], env=git_env, capture_output=True
     )
-    untracked = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z", *pathspec],
-        env=git_env,
-        capture_output=True,
-    )
-    if patch.returncode != 0 or untracked.returncode != 0:
+    if patch.returncode != 0:
         raise ConfirmationFailed(f"{f.id}: could not snapshot local repository changes")
-    untracked_paths = _untracked_snapshot_paths(root, untracked.stdout)
     wt = _add_worktree(cfg, f, root, git_env)
 
     try:
@@ -2453,7 +2473,7 @@ def _repo_cache_identities(cfg: ConfirmConfig) -> Iterator[dict[str, str]]:
     }
     # Bind all local state in every mode. In worktree mode this ensures the
     # cached verdict matches the dirty snapshot copied into each isolation.
-    pathspec = _source_pathspec(cfg, root)
+    pathspec, untracked_paths = _worktree_inputs(cfg, root, git_env)
 
     def git_diff(*options: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(["git", "-C", str(root), *options, "HEAD", *pathspec], env=git_env, capture_output=True)
@@ -2464,14 +2484,8 @@ def _repo_cache_identities(cfg: ConfirmConfig) -> Iterator[dict[str, str]]:
         env=git_env,
         capture_output=True,
     )
-    untracked = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "-z", *pathspec],
-        env=git_env,
-        capture_output=True,
-    )
-    if any(result.returncode != 0 for result in (diff, status, untracked)):
+    if diff.returncode != 0 or status.returncode != 0:
         raise ConfirmationFailed(f"could not inspect repository state for cache identity: {root}")
-    untracked_paths = _untracked_snapshot_paths(root, untracked.stdout)
 
     def local_identity(diff_output: bytes) -> str:
         local = hashlib.sha256(diff_output + b"\0" + status.stdout)

@@ -67,10 +67,12 @@ def skill_locations(project: Path) -> set[Path]:
     }
 
 
-def project_skill_links(project: Path) -> set[Path]:
-    """Return only direct links to this installation in recorded project skill directories."""
+def project_skill_links(project: Path, candidates: set[Path]) -> set[Path]:
+    """Check only skill directories encountered during the source scan."""
     links: set[Path] = set()
-    for directory in LOCAL_SKILL_DIRS:
+    for directory in {path.parent for path in candidates}:
+        if not any(directory.match(pattern) for pattern in LOCAL_SKILL_DIRS):
+            continue
         target = project / directory
         if target.parent.is_symlink() or target.is_symlink() or not target.is_dir():
             continue
@@ -79,8 +81,14 @@ def project_skill_links(project: Path) -> set[Path]:
             continue
         for skill in skill_install.discover_skills(ROOT / "skills"):
             link = target / skill.name
-            if link.is_symlink() and link.readlink() == skill.path and not skill.path.is_symlink():
-                links.add(link.relative_to(project))
+            relative = directory / skill.name
+            if (
+                relative in candidates
+                and link.is_symlink()
+                and link.readlink() == skill.path
+                and not skill.path.is_symlink()
+            ):
+                links.add(relative)
     return links
 
 

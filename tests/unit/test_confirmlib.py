@@ -5553,6 +5553,39 @@ class TestRepoIsolation(ConfirmCase):
             with self.assertRaisesRegex(C.ConfirmationFailed, "escapes"):
                 C._repo_cache_identity(cfg)
 
+    def test_nested_local_skills_are_not_confirmation_inputs(self) -> None:
+        from specular import registrations
+
+        repo = self._repo()
+        backend = repo / "services/backend"
+        backend.mkdir(parents=True)
+        (backend / "logic.py").write_text("pass\n")
+        self._commit(repo, "services/backend/logic.py")
+        cfg, ws = self._repo_cfg(backend, worktree=True)
+        skills = backend / ".agents/skills"
+        skills.mkdir(parents=True)
+        (skills / "custom.txt").write_text("mine")
+        before = C._repo_cache_identity(cfg)
+        link = skills / "code-analysis"
+        link.symlink_to(registrations.ROOT / "skills/code_analysis")
+        with self.assertRaisesRegex(C.ConfirmationFailed, "escapes"):
+            C._repo_cache_identity(cfg)
+        with mock.patch("specular.layout.state_dir", return_value=Path(self.tmp) / "state"):
+            registrations.remember(registrations.ROOT, skills)
+            self.assertEqual(before, C._repo_cache_identity(cfg))
+            finding = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation/MC-1")
+            path, cleanup = C.setup_repo(cfg, finding)
+            try:
+                copied = Path(path) / skills.relative_to(repo)
+                self.assertFalse((copied / link.name).is_symlink())
+                self.assertEqual((copied / "custom.txt").read_text(), "mine")
+            finally:
+                cleanup()
+            self.assertTrue(link.is_symlink())
+            (skills / "other").symlink_to(link.readlink())
+            with self.assertRaisesRegex(C.ConfirmationFailed, "escapes"):
+                C._repo_cache_identity(cfg)
+
     def test_local_cache_ignores_own_output_but_hashes_untracked_contents(self) -> None:
         repo = self._repo()
         cfg, ws = self._repo_cfg(repo, worktree=False)

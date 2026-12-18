@@ -64,8 +64,13 @@ class SnapshotTests(unittest.TestCase):
             mock.patch.dict(os.environ, SPECULAR_HOME=str(self.root / "data")),
             mock.patch.object(registrations, "ROOT", bundle),
         ):
-            for project in (self._repo(), self._plain_source()):
-                target = project / ".agents/skills"
+            for project, relative in (
+                (self._repo(), ".agents/skills"),
+                (self._repo("monorepo"), "services/backend/.claude/skills"),
+                (self._plain_source(), ".agents/skills"),
+                (self._plain_source("nested"), "app/.github/skills"),
+            ):
+                target = project / relative
                 target.mkdir(parents=True)
                 link = target / "code-analysis"
                 link.symlink_to(skill)
@@ -79,11 +84,16 @@ class SnapshotTests(unittest.TestCase):
                     _git(project, "add", str(link))
                     with self.assertRaises(sl.SnapshotError):
                         sl.prepare_sources(run, {"demo": project})
+                    # The artifact can be a service directory inside the same checkout.
+                    service = target.parents[1]
+                    if service != project:
+                        with self.assertRaises(sl.SnapshotError):
+                            sl.prepare_sources(run, {"demo": service})
                     _git(project, "restore", "--staged", str(link))
-                    (project / ".gitignore").write_text(".agents/\n")
+                    (project / ".gitignore").write_text(f"{relative}/\n")
                 snapshot = sl.prepare_sources(run, {"demo": project})["demo"]
                 self.assertFalse((snapshot.source / link.relative_to(project)).is_symlink())
-                self.assertEqual((snapshot.source / ".agents/skills/custom").read_text(), "mine")
+                self.assertEqual((snapshot.source / relative / "custom").read_text(), "mine")
                 self.assertEqual(link.readlink(), skill)
                 self.assertEqual(sl.load_sources(run)["demo"].source, snapshot.source)
                 link.unlink()
