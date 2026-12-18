@@ -1923,7 +1923,7 @@ class Phase:
             )
         except (OSError, ValueError) as exc:
             if claim.attempt == 1 and not dry_run and resumelib.enabled() and self.key not in CONTEXT_CONTROL_PHASES:
-                resumelib.record_blocked_launch(self.key, name, files["prompt"])
+                resumelib.record_blocked_launch(self.key, name, files["prompt"], launch_cwd)
             raise SystemExit(f"ERROR: Cannot prepare the agent instructions for {name}: {exc}") from exc
         return _PreparedLaunch(request, files, repo_dir, launch_cwd, claim, ladder, prompt)
 

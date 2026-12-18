@@ -102,7 +102,7 @@ def test_blocked_launch_is_not_a_session_or_a_reason_to_ignore_missing_state(
 ) -> None:
     _enable_resume(tmp_path, monkeypatch)
     files = _turn_files(tmp_path)
-    resumelib.record_blocked_launch("validation", "other", files.prompt_file)
+    resumelib.record_blocked_launch("validation", "other", files.prompt_file, files.cwd)
     assert not resumelib.can_resume_conversations(tmp_path)
     _prepare(files)
     assert resumelib.blocked_launch(tmp_path) is not None
@@ -111,6 +111,18 @@ def test_blocked_launch_is_not_a_session_or_a_reason_to_ignore_missing_state(
         _prepare(files)
     resumelib.initialize_run(tmp_path, reset=True)
     assert resumelib.blocked_launch(tmp_path) is None
+
+
+def test_launch_directory_fails_closed(tmp_path: Path) -> None:
+    for entries in ([{}], [{"cwd": "relative"}], [{"cwd": "/a"}, {"cwd": "/b"}]):
+        with pytest.raises(resumelib.ResumeError, match="fresh-context"):
+            resumelib.launch_directory(entries)
+    path = tmp_path / "project"
+    with pytest.raises(resumelib.ResumeError, match="unavailable"):
+        resumelib.launch_directory([{"cwd": str(path)}])
+    path.symlink_to(tmp_path)
+    with pytest.raises(resumelib.ResumeError, match="not safe"):
+        resumelib.launch_directory([{"cwd": str(path)}])
 
 
 def test_fresh_turn_registration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

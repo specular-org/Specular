@@ -1836,6 +1836,7 @@ class Pipeline:
                     if metadata.get("ci_init", False) != self.ci_init:
                         raise resumelib.ResumeError("CI initialization mode disagrees with run metadata")
                     active = resumelib.active_entries(self.run_dir)
+                    launch_entries = active
                     if not active and self.orchestration == "single-session":
                         from specular.single_session import has_unfinished_work
 
@@ -1848,6 +1849,7 @@ class Pipeline:
                         if blocked["target"] not in self.extract_names():
                             raise resumelib.ResumeError("blocked launch does not match the saved targets")
                         self._manual_resume_phase = blocked["phase"]
+                        launch_entries = [blocked]
                         self._position_at_manual_resume_phase([blocked])
                     elif not active:
                         if not self._can_resume_ci_post_confirmation():
@@ -1865,26 +1867,7 @@ class Pipeline:
                         self._manual_resume_phase = self._resume_phase(active)
                         self._position_at_manual_resume_phase(active)
                     if not self.keep_original:
-                        launch_cwds = {entry.get("cwd") for entry in active if entry.get("kind") in {"phase", "review"}}
-                        if launch_cwds:
-                            raw_launch_cwd = next(iter(launch_cwds))
-                            if len(launch_cwds) != 1 or not isinstance(raw_launch_cwd, str):
-                                raise resumelib.ResumeError(
-                                    "unfinished conversations do not share one safe launch directory; "
-                                    "pass --fresh-context to start over"
-                                )
-                            launch_cwd = Path(raw_launch_cwd)
-                            try:
-                                launch_info = launch_cwd.lstat()
-                            except OSError as exc:
-                                raise resumelib.ResumeError(
-                                    f"recorded agent launch directory is unavailable: {launch_cwd}"
-                                ) from exc
-                            if not stat.S_ISDIR(launch_info.st_mode):
-                                raise resumelib.ResumeError(
-                                    f"recorded agent launch directory is not safe: {launch_cwd}"
-                                )
-                            self._manual_launch_cwd = launch_cwd
+                        self._manual_launch_cwd = resumelib.launch_directory(launch_entries)
                     os.environ[resumelib.MANUAL_ENV] = "1"
             except resumelib.ResumeError as exc:
                 print(f"ERROR: {exc}", file=sys.stderr)

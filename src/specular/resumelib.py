@@ -311,13 +311,13 @@ def initialize_run(run_dir: Path, *, reset: bool = False) -> None:
                             raise ResumeError(f"cannot abandon saved agent state {path}: {exc}") from exc
 
 
-def record_blocked_launch(phase: str, target: str, prompt_file: Path) -> None:
+def record_blocked_launch(phase: str, target: str, prompt_file: Path, cwd: Path) -> None:
     """Remember where to retry a failed first prompt. No agent session exists yet."""
     run_dir = _run_dir()
     assert run_dir is not None
     _atomic_write(
         resume_dir(run_dir) / BLOCKED_LAUNCH,
-        {"version": SCHEMA_VERSION, "phase": phase, "target": target, "prompt_file": prompt_file.name},
+        {"version": SCHEMA_VERSION, "phase": phase, "target": target, "prompt_file": prompt_file.name, "cwd": str(cwd)},
     )
 
 
@@ -331,6 +331,24 @@ def blocked_launch(run_dir: Path) -> dict[str, Any] | None:
     ):
         raise ResumeError(f"invalid blocked launch in {path}")
     return data
+
+
+def launch_directory(entries: list[dict[str, Any]]) -> Path | None:
+    """Restore the dispatcher's cwd, never a confirmation worker's private directory."""
+    directories = [entry.get("cwd") for entry in entries if entry.get("kind", "phase") in {"phase", "review"}]
+    if not directories:
+        return None
+    raw = directories[0]
+    if not isinstance(raw, str) or not Path(raw).is_absolute() or any(item != raw for item in directories):
+        raise ResumeError("unfinished conversations do not share one safe launch directory; pass --fresh-context to start over")
+    path = Path(raw)
+    try:
+        safe = stat.S_ISDIR(path.lstat().st_mode) and path.resolve(strict=True) == path
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ResumeError(f"recorded agent launch directory is unavailable: {path}") from exc
+    if not safe:
+        raise ResumeError(f"recorded agent launch directory is not safe: {path}")
+    return path
 
 
 def _clear_blocked_launch(run_dir: Path) -> None:

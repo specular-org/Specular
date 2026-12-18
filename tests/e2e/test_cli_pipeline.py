@@ -531,11 +531,13 @@ echo '{"installed": []}'
 """)
         codex.chmod(0o755)
         adapter = root / "scripts/launch/adapters/codex.sh"
-        adapter.write_text('#!/bin/sh\necho brief > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
+        adapter.write_text('#!/bin/sh\npwd > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
         adapter.chmod(0o755)
         env = {"CODEX_HOME": str(work), "PATH": f"{work}:{os.environ['PATH']}"}
         args = ["run", "--run-id=blocked", "--agent=codex", *ALL_PHASE_SKIPS[1:], "--artifact=.", "footest"]
-        config = work / "config.toml"
+        config = work / ".codex/config.toml"
+        config.parent.mkdir()
+        other = self.workdir()
         for settings, error in (
             ('[[skills.config]]\nname="code-analysis"\nenabled=false', "is disabled"),
             ("[skills", "Cannot check Codex skill settings"),
@@ -546,10 +548,13 @@ echo '{"installed": []}'
             self.assertIn(error, failed.stdout + failed.stderr)
             run = self.sole_run_dir(root)
             self.assertFalse(list((run / ".specular-resume/active").iterdir()))
+        retry_args = ["run", "--run-id=blocked", *ALL_PHASE_SKIPS[1:]]
+        still_blocked = self.run_cli(root, retry_args, other, extra_env=env)
+        self.assertIn("Cannot check Codex skill settings", still_blocked.stdout + still_blocked.stderr)
         config.unlink()
-        retried = self.run_cli(root, args, work, extra_env=env)
+        retried = self.run_cli(root, retry_args, other, extra_env=env)
         self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
-        self.assertTrue((run / "footest/.specular-output/modeling-brief.md").is_file())
+        self.assertEqual((run / "footest/.specular-output/modeling-brief.md").read_text().strip(), str(work.resolve()))
         finished = self.run_cli(root, args, work, extra_env=env)
         self.assertNotEqual(finished.returncode, 0)
         self.assertIn("no unfinished agent conversation", finished.stderr)
