@@ -1,0 +1,3 @@
+# CI History
+
+The CI task names a read-only Git repository of the models earlier CI runs published for this repository: one commit per published model, oldest first. Each commit holds that run's published output directory; its message gives the run ID, the source commit, and the verdict. Each source commit is in the Git history of the new source working copy, so `git diff` between two of them shows the code change behind a model change. The newest commit is the prior output directory. Runs that did not complete published nothing and are absent. The repository is rebuilt for every run, so refer to an earlier run by its run ID, never by a commit hash.

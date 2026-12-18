@@ -12,6 +12,7 @@ For long conversations, follow the skill's context-preservation guidance. The `r
 - Old source: {{old_source}}
 - New source working copy: {{new_source}}
 - Prior Specular artifacts: {{old_model}}
+- Prior CI history (Git repository, one commit per published model, oldest first): {{history}}
 - Working artifacts, initially copied from the prior model: {{work_dir}}
 
 Treat old source and artifacts as read-only evidence. Make all changes in the new source working copy and working artifacts. Rebase the existing harness onto the new source; do not include instrumentation changes in the source update itself. Keep the stage artifacts required by the skill as you work. They record evidence, not automatic stage-completion or conversation-resume checkpoints.

@@ -389,6 +389,8 @@ class CIPipeline(Pipeline):
             )
             inputs["old_source"] = str(old_source)
             inputs["old_model"] = current["model_path"]
+            self.store.export_history(current["token"], self.run_dir / "ci-history")
+            inputs["history"] = str(self.run_dir / "ci-history")
             work = ci_init.prepare_output_directory(self.run_dir, name)
             ci_init._copy_assets(Path(current["model_path"]), work)
             ci_verdict.seed_issues(work, old_source, Path(current["model_path"]))
@@ -617,6 +619,8 @@ class CIPipeline(Pipeline):
             "usage": self._usage(),
         }
         write_json(self.run_dir / "ci-result.json", result)
+        # The history is derived from the publications for the agent; a completed run does not keep it.
+        shutil.rmtree(self.run_dir / "ci-history", ignore_errors=True)
         if self.receipt is not None:
             write_json(self.receipt, result)
         if self.resource_summary is not None:
