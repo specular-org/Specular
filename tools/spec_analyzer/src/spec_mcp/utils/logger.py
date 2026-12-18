@@ -10,25 +10,32 @@ import logging
 import logging.handlers
 import os
 import sys
+from pathlib import Path
 
-# Default log directory
-DEFAULT_LOG_DIR = os.path.join(os.path.expanduser("~"), ".specular", "logs", "spec_analyzer")
+
+def default_log_dir() -> str:
+    """Return the log directory in the Specular data directory (SPECULAR_HOME, default ~/.specular)."""
+    home = Path(os.path.expanduser(os.environ.get("SPECULAR_HOME", "~/.specular")))
+    if not home.is_absolute():
+        raise SystemExit("SPECULAR_HOME must be an absolute path. Unset it to use ~/.specular.")
+    return str(home.resolve() / "logs" / "spec_analyzer")
 
 
 def setup_logging(
-    name: str = "spec-analyzer-mcp", log_dir: str = DEFAULT_LOG_DIR, level: int = logging.INFO
+    name: str = "spec-analyzer-mcp", log_dir: str | None = None, level: int = logging.INFO
 ) -> logging.Logger:
     """Configure and return the root logger.
 
     Args:
         name: Logger name.
-        log_dir: Directory to store log files.
+        log_dir: Directory to store log files. Defaults to default_log_dir().
         level: Logging level.
 
     Returns:
         Configured logger instance.
     """
     # Create log directory
+    log_dir = log_dir or default_log_dir()
     os.makedirs(log_dir, exist_ok=True)
     log_file = os.path.join(log_dir, "mcp_server.log")
 
