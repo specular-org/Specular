@@ -277,6 +277,25 @@ class TestCompactThenRun(unittest.TestCase):
             check=False,
         )
 
+    def test_installed_compaction_before_setup(self) -> None:
+        bundle = self.root / "specular_cli/_runtime"
+        script = bundle / "tools/context_control/compact.py"
+        script.parent.mkdir(parents=True)
+        self.compactor({"status": "completed"}).rename(script)
+        with mock.patch.dict(os.environ, SPECULAR_HOME=str(self.root / "empty")):
+            command = policy_recovery.compact_command(
+                [sys.executable, "-c", "pass"],
+                adapter_name="pi",
+                resume_state=self.resume,
+                receipt=self.receipt,
+                claude_alias="",
+                usage=self.usage,
+                root=bundle,
+            )
+            result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(policy_recovery.compaction_completed(self.receipt))
+
     def test_completed_compaction_runs_the_agent_and_adds_its_usage(self) -> None:
         compactor = self.compactor(
             {

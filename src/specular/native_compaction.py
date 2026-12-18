@@ -224,7 +224,12 @@ async def pi(state: dict[str, Any], log: Path) -> dict[str, Any]:
 
 async def copilot(state: dict[str, Any], log: Path) -> dict[str, Any]:
     # Installed by tools/context_control/requirements.txt, not needed by other paths.
-    sdk = importlib.import_module("copilot")
+    try:
+        sdk = importlib.import_module("copilot")
+    except ImportError as exc:
+        raise RuntimeError(
+            "Copilot compaction requires Python 3.11+ and the Copilot SDK. Run 'specular setup --tools-only'."
+        ) from exc
     client: Any = sdk.CopilotClient(
         connection=sdk.RuntimeConnection.for_stdio(path=shutil.which("copilot") or "copilot"),
         working_directory=state["cwd"],

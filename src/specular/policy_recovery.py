@@ -239,8 +239,9 @@ def compact_command(
     root: Path,
 ) -> list[str]:
     """Wrap an adapter command so it runs only after the session is compacted."""
-    tools = layout.runtime_root(root) / "tools" / "context_control"
-    python = tools / ".venv" / "bin" / "python"
+    # Analysis-only installs have the compactor but no writable tool environment yet.
+    tools = root / "tools" / "context_control"
+    python = layout.runtime_root(root) / "tools/context_control/.venv/bin/python"
     return [
         sys.executable,
         str(Path(__file__).resolve()),
