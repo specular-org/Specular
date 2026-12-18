@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Use `specular run --checker=warpspec` to run model checks and simulations with [WarpSpec](docs/Usage.md#warpspec). TLC remains the default.
 - The GitHub Actions template can resume an unfinished Specular CI check by its saved run ID without starting a fresh check.
 - Added Kiro CLI as a supported agent (`--agent=kiro-cli`), including per-phase selection with `--agent-config`, model and effort selection, exact session resume, rate-limit and transient-failure classification, credit usage reporting, and skills and MCP servers installed by `specular setup`. See [Kiro CLI](docs/agents/kiro-cli.md).
 - The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports Antigravity CLI.
