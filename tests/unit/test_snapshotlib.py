@@ -103,6 +103,29 @@ class SnapshotTests(unittest.TestCase):
                 with self.assertRaises(sl.SnapshotError):
                     sl.prepare_sources(another, {"demo": project})
 
+    def test_unused_parent_git_marker_does_not_block_skill_links(self) -> None:
+        bundle = self.root / "specular_cli/_runtime"
+        skill = bundle / "skills/code_analysis"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: code-analysis\n---\n")
+        (self.root / "outer/.git").mkdir(parents=True)  # Git ignores an empty .git directory.
+        project = self.root / "outer/plain"
+        project.mkdir()
+        (project / "file.txt").write_text("plain source\n")
+        target = project / ".agents/skills"
+        target.mkdir(parents=True)
+        (target / "code-analysis").symlink_to(skill)
+        run = self.root / "run"
+        run.mkdir()
+        with (
+            mock.patch.dict(os.environ, SPECULAR_HOME=str(self.root / "data")),
+            mock.patch.object(registrations, "ROOT", bundle),
+        ):
+            registrations.remember(bundle, target)
+            snapshot = sl.prepare_sources(run, {"demo": project})["demo"]
+        self.assertFalse((snapshot.source / ".agents/skills/code-analysis").is_symlink())
+        self.assertEqual((snapshot.source / "file.txt").read_text(), "plain source\n")
+
     def test_snapshot_git_environment_removes_only_repository_selectors(self) -> None:
         env = {
             "GIT_DIR": "/outside/.git",

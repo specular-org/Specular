@@ -142,6 +142,20 @@ def _controller_env(control: Path, source: Path, index: Path) -> dict[str, str]:
     }
 
 
+def _inside_work_tree(directory: Path) -> bool:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "--is-inside-work-tree"],
+            env=_git_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise SnapshotError("Git is required for --keep-original") from exc
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
 def untracked_skill_links(root: Path, candidates: set[Path]) -> frozenset[Path]:
     """Never remove a project-owned (tracked) path from an isolated copy."""
     try:
@@ -157,6 +171,8 @@ def untracked_skill_links(root: Path, candidates: set[Path]) -> frozenset[Path]:
             return frozenset()
         if not marker.exists():
             continue
+        if not _inside_work_tree(root):
+            break  # Git ignores this .git (empty, unreadable or across a mount), so nothing is tracked.
         tracked = _git_nul_paths(
             ["-C", str(root), "--literal-pathspecs", "ls-files", "--cached", "-z", "--", *map(str, links)]
         )
