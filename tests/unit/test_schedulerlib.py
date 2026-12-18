@@ -564,6 +564,32 @@ class TestSetupTask(WorkerBase):
         self.assertEqual(setup_lines, [])
         self.assertFalse((root / "case-studies" / "footest").exists())
 
+    def test_fresh_context_uses_worker_arguments_and_waits_for_clone(self) -> None:
+        root = self.root('printf "%s\\n" "$@"\n')
+        s = self.sched()
+        s.run_id = "batch"
+        s.max_turns = 7
+        guidance = root / "scope with spaces.md"
+        guidance.write_text("scope")
+        s.prompt_file = str(guidance)
+        artifact = root / "case-studies/one/artifact/repo"
+        queue = root / "queue"
+        queue.write_text(f"one|org/repo|Go|r\t--fresh-context --artifact={artifact}\n")
+        s.queue_file = str(queue)
+        with (
+            patch("specular.runtime.preflight") as check,
+            patch.object(s, "setup_task", side_effect=lambda _: self.seed_repo(root, "one", "repo")),
+            patch.object(s, "main_loop", side_effect=lambda: s.run_task(0)),
+        ):
+            self.assertEqual(s.main(), 0)
+        check.assert_called_once()
+        args = Path(s.log_dir, "1-one.log").read_text().splitlines()
+        self.assertEqual(args, s.task_args(0))
+        self.assertIn("--run-id=batch-1-one", args)
+        self.assertIn("--fresh-context", args)
+        self.assertIn(f"--guidance={guidance}", args)
+        self.assertIn("--max-turns=7", args)
+
 
 class TestRunTask(WorkerBase):
     def test_success(self) -> None:

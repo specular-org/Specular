@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import zipfile
 from pathlib import Path
@@ -50,6 +51,23 @@ def archive(name: str, payload: bytes = b"ok") -> bytes:
 class Download(io.BytesIO):
     def geturl(self) -> str:
         return "https://github.com/tlaplus"
+
+
+def test_read_only_jars_need_no_staging_directory(tmp_path: Path) -> None:
+    files = {name: tmp_path / name for name in jars.RELEASES}
+    for name, path in files.items():
+        path.write_bytes(archive(name))
+    with (
+        patch("tempfile.TemporaryDirectory", side_effect=OSError(errno.EROFS, "read-only")) as stage,
+        patch.object(jars, "smoke") as smoke,
+    ):
+        jars.install(tmp_path)
+        stage.assert_not_called()
+        smoke.assert_called_once_with(files)
+        files[jars.TLC].write_bytes(b"corrupt")
+        with pytest.raises(ValueError, match="write access") as error:
+            jars.install(tmp_path)
+        assert str(tmp_path) in str(error.value)
 
 
 def test_verified_download(tmp_path: Path) -> None:

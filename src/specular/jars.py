@@ -24,6 +24,8 @@ CONTENTS = {
 }
 CFA = "tools/cfa/target/tlaplus-parser-1.0-SNAPSHOT-jar-with-dependencies.jar"
 TINY = "---- MODULE Tiny ----\nVARIABLE x\nInit == x = FALSE\nNext == x' = ~x\n====\n"
+# The analyzer skips Next, so use a named action that leaves y unassigned.
+MISSING_ASSIGNMENT = "---- MODULE Missing ----\nVARIABLES x, y\nStep == x' = ~x\n====\n"
 
 
 def valid(path: Path) -> bool:
@@ -43,38 +45,47 @@ def _path_hint() -> str:
 def smoke(files: dict[str, Path], *, cfa: Path | None = None) -> None:
     with tempfile.TemporaryDirectory(prefix="specular-check-") as temp:
         work = Path(temp)
-        model = TINY
         if cfa:
-            args = ["CFG.SANYTransformerCli", "Tiny.tla", "Result.tla"]
             classpath = [cfa, files[TLC]]
+            (work / "Tiny.tla").write_text(TINY)
+            _probe(work, classpath, ["CFG.SANYTransformerCli", "Tiny.tla", "Result.tla"])
+            (work / "Missing.tla").write_text(MISSING_ASSIGNMENT)
+            _probe(
+                work,
+                classpath,
+                ["CFG.SANYTransformerCli", "Missing.tla", "MissingOut.tla", "--algorithm", "vav"],
+                expected="[MISSING] Step branch 1: Variables not assigned: [y]",
+            )
         else:
-            model = model.replace("VARIABLE", "EXTENDS SequencesExt\nVARIABLE")
+            (work / "Tiny.tla").write_text(TINY.replace("VARIABLE", "EXTENDS SequencesExt\nVARIABLE"))
             (work / "Tiny.cfg").write_text("INIT Init\nNEXT Next\n")
             args = ["tlc2.TLC", "-workers", "1", "-config", "Tiny.cfg", "Tiny.tla"]
-            classpath = [files[TLC], files[COMMUNITY]]
-        (work / "Tiny.tla").write_text(model)
-        entries = [str(p.absolute()) for p in classpath]
-        for entry in entries:
-            if os.pathsep in entry:
-                raise ValueError(f"Java classpath separator {os.pathsep!r} in {entry}. {_path_hint()}")
-        cp = os.pathsep.join(entries)
-        result = subprocess.run(
-            ["java", "-Xmx256m", "-cp", cp, *args],
-            cwd=work,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=30,
-            text=True,
-            errors="replace",
-        )
-        ok = (work / "Result.tla").is_file() if cfa else "2 distinct states" in result.stdout
-        if result.returncode or not ok:
-            output = result.stdout.strip()
-            cause = next((line for line in output.splitlines() if "Exception" in line or "Caused by:" in line), "")
-            detail = output if len(output) <= 700 else f"{cause[:350] or output[:350]}\n...\n{output[-350:]}"
-            hint = f"\n{_path_hint()}" if "Error decoding percent encoded characters" in output else ""
-            raise ValueError(f"{args[0]} verification failed. Java classpath: {cp}\n{detail}{hint}")
+            _probe(work, [files[TLC], files[COMMUNITY]], args, expected="2 distinct states")
+
+
+def _probe(work: Path, classpath: list[Path], args: list[str], *, expected: str | None = None) -> None:
+    entries = [str(p.absolute()) for p in classpath]
+    for entry in entries:
+        if os.pathsep in entry:
+            raise ValueError(f"Java classpath separator {os.pathsep!r} in {entry}. {_path_hint()}")
+    cp = os.pathsep.join(entries)
+    result = subprocess.run(
+        ["java", "-Xmx256m", "-cp", cp, *args],
+        cwd=work,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        timeout=30,
+        text=True,
+        errors="replace",
+    )
+    ok = expected in result.stdout if expected else (work / "Result.tla").is_file()
+    if result.returncode or not ok:
+        output = result.stdout.strip()
+        cause = next((line for line in output.splitlines() if "Exception" in line or "Caused by:" in line), "")
+        detail = output if len(output) <= 700 else f"{cause[:350] or output[:350]}\n...\n{output[-350:]}"
+        hint = f"\n{_path_hint()}" if "Error decoding percent encoded characters" in output else ""
+        raise ValueError(f"{' '.join(args)} verification failed. Java classpath: {cp}\n{detail}{hint}")
 
 
 def _download(url: str, staged: Path, destination: Path) -> None:
@@ -98,15 +109,23 @@ def _download(url: str, staged: Path, destination: Path) -> None:
 def install(directory: Path, *, previous: list[Path] | None = None, refresh: set[str] | None = None) -> None:
     if directory.is_symlink():
         raise ValueError(f"Refusing to change a linked tool directory: {directory}")
-    directory.mkdir(parents=True, exist_ok=True)
     refresh = refresh or set()
-    with tempfile.TemporaryDirectory(dir=directory) as raw:
-        files = {}
+    files = {name: directory / name for name in RELEASES if name not in refresh and valid(directory / name)}
+    if len(files) == len(RELEASES):
+        smoke(files)
+        return
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        staging = tempfile.TemporaryDirectory(dir=directory)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EROFS, errno.EPERM):
+            raise ValueError(f"Cannot repair TLA+ tools in {directory}. Run setup with write access.") from exc
+        raise
+    with staging as raw:
         for name, release in RELEASES.items():
-            destination = directory / name
-            if name not in refresh and valid(destination):
-                files[name] = destination
+            if name in files:
                 continue
+            destination = directory / name
             if destination.is_symlink() or (destination.exists() and not destination.is_file()):
                 raise ValueError(f"Refusing to replace {destination}")
             staged = Path(raw) / name

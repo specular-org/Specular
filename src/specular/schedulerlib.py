@@ -476,34 +476,27 @@ class Scheduler:
         name = self.task_targets[idx].split("|")[0]
         return f"{self.run_id}-{idx + 1}-" + re.sub(r"[^A-Za-z0-9._-]", "_", name)
 
+    def task_args(self, idx: int) -> list[str]:
+        """Use the same options for runtime preflight and the isolated worker."""
+        args = [
+            f"--claude-alias={self.claude_alias}",
+            f"--run-id={self.task_run_id(idx)}",
+            *self.task_flags[idx].split(),
+        ]
+        if self.max_turns > 0:
+            args.append(f"--max-turns={self.max_turns}")
+        if self.prompt_file:
+            args.append(f"--guidance={self.prompt_file}")
+        args.append(self.task_targets[idx])
+        return args
+
     def run_task(self, idx: int) -> None:
-        target = self.task_targets[idx]
-        flags = self.task_flags[idx]
-        name = target.split("|")[0]
+        name = self.task_targets[idx].split("|")[0]
         task_log = f"{self.log_dir}/{idx + 1}-{name}.log"
 
         self.log(f"START #{idx + 1} {name}")
         self._write_status(idx, "running")
-
-        # Every task runs in an isolated per-task workspace: runs/<run-id>/.
-        # load_queue rejects isolation flags before dispatch, so this generated
-        # ID cannot be overridden. One run dir per TASK (not per scheduler run):
-        # the run-scoped artifacts (pipeline.log, run.json,
-        # pipeline-summary.md) would otherwise collide across workers.
-        task_run_id = self.task_run_id(idx)
-        cmd = [
-            "bash",
-            f"{SPECULAR_ROOT}/scripts/launch/launch_pipeline.sh",
-            f"--claude-alias={self.claude_alias}",
-            f"--run-id={task_run_id}",
-        ]
-        if flags:
-            cmd += flags.split()  # bash `read -ra` word-splitting: no quote handling
-        if self.max_turns > 0:
-            cmd.append(f"--max-turns={self.max_turns}")
-        if self.prompt_file:
-            cmd.append(f"--guidance={self.prompt_file}")
-        cmd.append(target)
+        cmd = ["bash", f"{SPECULAR_ROOT}/scripts/launch/launch_pipeline.sh", *self.task_args(idx)]
 
         if self.dry_run:
             self.log("DRY-RUN: " + " ".join(cmd))
@@ -534,7 +527,8 @@ class Scheduler:
             # truncates agent.log can read the previous attempt's API error and
             # misclassify a real failure as transient — costs at most the
             # remaining bounded backoffs.
-            agent_log = f"{layout.data_root(SPECULAR_ROOT)}/runs/{task_run_id}/{name}/.specular-output/agent.log"
+            run_dir = layout.data_root(SPECULAR_ROOT) / "runs" / self.task_run_id(idx)
+            agent_log = f"{run_dir}/{name}/.specular-output/agent.log"
             if os.path.isfile(agent_log) and _grep(agent_log, "API Error:"):
                 is_transient = True
 
@@ -640,9 +634,9 @@ class Scheduler:
 
                 phases: set[str] = set()
                 agents: set[str] = set()
-                for target, flags in zip(self.task_targets, self.task_flags, strict=True):
+                for idx in range(len(self.task_targets)):
                     pipeline = Pipeline()
-                    rc = pipeline.parse_args([*flags.split(), target])
+                    rc = pipeline.parse_options(self.task_args(idx))
                     if rc is not None:
                         return rc
                     if not pipeline.dry_run:

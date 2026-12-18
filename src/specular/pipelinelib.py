@@ -511,8 +511,22 @@ class Pipeline:
 
     # ── argument parsing (runs before the tee starts, like the bash top level) ──
     def parse_args(self, argv: list[str]) -> int | None:
-        """Returns an exit code for the pre-tee exits (--help / unknown option),
-        None to proceed."""
+        rc = self.parse_options(argv)
+        if rc is not None:
+            return rc
+        if self._artifact_given:
+            # Batch setup may have just cloned the artifact. Resolve it before any chdir.
+            normalized_artifact = _normalize_artifact_dir(self.artifact)
+            if normalized_artifact is None:
+                print(f"ERROR: --artifact must be an existing directory: {self.artifact}", file=sys.stderr)
+                return 1
+            self.artifact = normalized_artifact
+        if self.orchestration == "single-session":
+            self._apply_single_session_prompt_defaults()
+        return None
+
+    def parse_options(self, argv: list[str]) -> int | None:
+        """Resolve options for preflight without changing the worker environment or requiring its clone."""
         self.argv = list(argv)  # recorded verbatim in run.json
         for arg in argv:
             if arg == "--dry-run":
@@ -738,15 +752,6 @@ class Pipeline:
         if self.keep_original and not self.isolate:
             print("ERROR: --keep-original conflicts with --no-isolate", file=sys.stderr)
             return 1
-        if self._artifact_given:
-            normalized_artifact = _normalize_artifact_dir(self.artifact)
-            if normalized_artifact is None:
-                print(f"ERROR: --artifact must be an existing directory: {self.artifact}", file=sys.stderr)
-                return 1
-            # The legacy single-target flow may chdir before launching phases.
-            # Stabilize a relative CLI path while it still refers to the caller's cwd.
-            self.artifact = normalized_artifact
-
         memory_limit = self.tlc_memory_limit
         if memory_limit is None:
             memory_limit = os.environ.get(MEMORY_LIMIT_ENV) or None
@@ -841,7 +846,6 @@ class Pipeline:
         if conflicts:
             return f"--orchestration=single-session does not support {'; '.join(conflicts)} yet; use --orchestration=phased"
         self.orchestration = "single-session"
-        self._apply_single_session_prompt_defaults()
         return None
 
     @staticmethod

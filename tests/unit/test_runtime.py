@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from specular import jars, layout, registrations, runtime
+from specular import jars, layout, registrations, runtime, skill_refs
 from specular.adapters.utils.run_lock import inherited_run_lock_fds
 from specular.pipelinelib import Pipeline
 
@@ -79,6 +79,42 @@ def test_discover_and_reuse_without_subprocesses(tools: runtime.Runtime) -> None
     assert set(tools.inspect()) == {"cfa", "tlc_tools"}
 
 
+def test_old_analyzer_check_is_repeated_once_without_rebuilding(tools: runtime.Runtime) -> None:
+    adopt(tools)
+    del tools.records["cfa"]["check_version"]
+    tools.save()
+    tools = runtime.Runtime(tools.root)
+    with patch.object(jars, "smoke", side_effect=ValueError("unsupported vav")):
+        assert tools.inspect() == {"cfa": "unsupported vav"}
+        assert "check_version" not in tools.records["cfa"]
+    with patch.object(jars, "smoke") as smoke:
+        assert not tools.inspect()
+        smoke.assert_called_once_with(tools.files, cfa=tools.output("cfa"))
+    tools.save()
+    with patch("subprocess.run", side_effect=AssertionError):
+        assert not runtime.Runtime(tools.root).inspect()
+
+
+@pytest.mark.parametrize(
+    ("status", "output"),
+    [
+        (1, "Invalid algorithm: vav"),
+        (0, "No issues found."),
+        (0, "[MISSING] Step branch 1: Variables not assigned: [x]"),
+    ],
+)
+def test_formatting_alone_is_not_a_working_analyzer(tmp_path: Path, status: int, output: str) -> None:
+    def java(args: list[str], *, cwd: Path, **kwargs: object) -> Mock:
+        if "--algorithm" not in args:
+            (cwd / "Result.tla").write_text("formatted")
+            return Mock(returncode=0, stdout="")
+        assert args[-2:] == ["--algorithm", "vav"]
+        return Mock(returncode=status, stdout=output)
+
+    with patch("subprocess.run", side_effect=java), pytest.raises(ValueError, match="vav"):
+        jars.smoke({jars.TLC: tmp_path / jars.TLC}, cfa=tmp_path / jars.CFA)
+
+
 def test_selected_conflict_is_not_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
@@ -134,6 +170,26 @@ def test_disabled_codex_integrations_are_not_repaired_silently(tmp_path: Path, m
         link.symlink_to(skill)
         local.write_text(f'[[skills.config]]\npath="{link / "SKILL.md"}"\nenabled=false\n')
         assert registrations.diagnose(tmp_path, tmp_path)
+
+
+def test_disabled_standalone_path_does_not_disable_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    link = tmp_path / ".agents/skills/code-analysis"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(skill_refs.SKILLS_ROOT / "code_analysis")
+    config = tmp_path / "config.toml"
+    config.write_text(f'[[skills.config]]\npath="{link / "SKILL.md"}"\nenabled=false\n')
+    registrations.remember(tmp_path, config, plugin=True)
+    prompt = skill_refs.prompt_skill_ids("code-analysis")
+    with patch.object(skill_refs, "codex_plugin_status", return_value="enabled"):
+        assert not registrations.diagnose(tmp_path, tmp_path)
+        assert "$specular-codex:code-analysis" in skill_refs.materialize_skill_refs(prompt, "codex", cwd=tmp_path)
+    with (
+        patch.object(skill_refs, "codex_plugin_status", return_value="absent"),
+        pytest.raises(ValueError, match="disabled"),
+    ):
+        skill_refs.materialize_skill_refs(prompt, "codex", cwd=tmp_path)
 
 
 def test_plugin_checks_effective_conflicts_without_requiring_standalone_entries(

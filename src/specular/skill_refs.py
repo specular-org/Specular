@@ -161,15 +161,18 @@ def codex_skill_issues(project: Path, *, plugin: bool) -> list[str]:
 
 def _codex_reference(name: str, projects: list[Path], plugin: PluginStatus, rules: list[dict[str, object]]) -> str:
     selected = f"{CODEX_PLUGIN_NAME}:{name}" if plugin == "enabled" else name
-    # A project can shadow the global link with an unrelated same-named skill.
-    candidates = [directory / ".agents/skills" / name / "SKILL.md" for directory in [*projects, Path.home()]]
-    registered = next((path for path in candidates if path.is_file()), None)
-    bundled = _local_skill_file(name) if plugin != "enabled" else None
+    registered = bundled = None
+    if plugin != "enabled":
+        # A project can shadow the global link, but neither link selects a plugin skill.
+        candidates = [directory / ".agents/skills" / name / "SKILL.md" for directory in [*projects, Path.home()]]
+        registered = next((path for path in candidates if path.is_file()), None)
+        bundled = _local_skill_file(name)
     enabled = True
     for rule in rules:
         path = rule.get("path")
         if rule.get("name") in (name, selected) or (
-            isinstance(path, str)
+            bundled is not None
+            and isinstance(path, str)
             and Path(path).is_absolute()
             and (Path(path) == registered or Path(path).resolve() == bundled)
         ):

@@ -1125,6 +1125,31 @@ echo '{"installed": []}'
         self.assertIn("# beta Results", (work / "beta" / ".specular-output" / "index.md").read_text())
 
     # ── batch (scheduler) dry-run ────────────────────────────────────────────
+    def test_batch_preflight_keeps_single_session_defaults_out_of_phased_jobs(self) -> None:
+        for first, second in (("phased", "single-session"), ("single-session", "phased")):
+            with self.subTest(first=first):
+                root, work = self.specroot(case_dirs=()), self.workdir()
+                queue = work / "mixed.queue"
+                # Only the workers dry-run. The scheduler must check the queue and launch both.
+                with queue.open("w") as stream:
+                    for mode in (first, second):
+                        (root / "case-studies" / mode / "artifact/repo/.git").mkdir(parents=True)
+                        stream.write(f"{mode}|org/repo|Go|ref\t--agent=codex --dry-run --orchestration={mode}\n")
+                result = self.run_cli(
+                    root,
+                    ["batch", "--queue", str(queue), "--workers", "2"],
+                    cwd=work,
+                    stub_sleep=True,
+                    extra_env={"SPECULAR_RULES": "", "SPECULAR_NOTES": ""},
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for mode in (first, second):
+                    (config,) = (root / "runs").glob(f"*-{mode}/.specular-resume/config.json")
+                    saved = json.loads(config.read_text())["configuration"]
+                    expected = mode == "single-session"
+                    self.assertEqual(saved.get("rules", False), expected)
+                    self.assertEqual(saved.get("notes", False), expected)
+
     def test_batch_dry_run_over_queue(self) -> None:
         # `specular batch` -> scheduler.sh -> schedulerlib.py. Dry-run logs the
         # per-task clone + pipeline command and never executes them (no network,

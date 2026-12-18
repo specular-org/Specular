@@ -29,6 +29,7 @@ TOOLS = ("trace_debugger", "spec_analyzer", "inv_checking_tool", "context_contro
 ALL = frozenset((*TOOLS, *jars.RELEASES, "cfa"))
 SCHEMA = 1
 RUNTIME_VERSION = 1
+CFA_CHECK_VERSION = 2  # Version 1 only tested formatting, not variable assignment validation.
 ERRORS = (OSError, ValueError, subprocess.SubprocessError)
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -204,6 +205,8 @@ class Runtime:
 
     def record(self, name: str, fingerprint: str, signature: str) -> None:
         self.records[name] = {"fingerprint": fingerprint, "signature": signature}
+        if name == "cfa":
+            self.records[name]["check_version"] = CFA_CHECK_VERSION
         if name not in TOOLS:
             self.records[name]["stamp"] = self.stamp(self.output(name))
         if name == jars.TLC and (java := shutil.which("java")):
@@ -255,7 +258,8 @@ class Runtime:
                 if old.get("fingerprint") not in (None, fingerprint):
                     raise ValueError("Requirements changed")
                 signature = self.signature(name, deep=deep)
-                if deep or old.get("signature") != signature or not old.get("fingerprint"):
+                outdated_check = name == "cfa" and old.get("check_version") != CFA_CHECK_VERSION
+                if deep or outdated_check or old.get("signature") != signature or not old.get("fingerprint"):
                     self.verify(name)
                     if name in self.files:
                         verify_pair = True
