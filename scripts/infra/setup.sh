@@ -330,7 +330,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LOCAL_ROOT="$PROJECT_ROOT"
 RUNS_DIR="$PROJECT_ROOT/runs"
-layout=""
 source "$SCRIPT_DIR/copilot_mcp.sh"
 
 print_status "Specular setup: prerequisites"

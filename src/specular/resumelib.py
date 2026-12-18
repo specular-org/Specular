@@ -34,7 +34,6 @@ from .context_control import CONTEXT_CONTROL_PHASES
 
 RESUME_DIRNAME = ".specular-resume"
 CONFIG_FILENAME = "config.json"
-BLOCKED_LAUNCH = "blocked-launch.json"
 ACTIVE_DIRNAME = "active"
 COMPLETED_DIRNAME = "completed"
 SCHEMA_VERSION = 1
@@ -301,7 +300,6 @@ def initialize_run(run_dir: Path, *, reset: bool = False) -> None:
         else:
             _atomic_write(marker, {"version": SCHEMA_VERSION})
         if reset:
-            (resume_dir(run_dir) / BLOCKED_LAUNCH).unlink(missing_ok=True)
             for blocked in resume_dir(run_dir).glob("blocked.*.json"):
                 blocked.unlink(missing_ok=True)
             for directory in (active_dir(run_dir), completed_dir(run_dir)):
@@ -341,9 +339,6 @@ def record_blocked_launch(
 
 
 def blocked_launches(run_dir: Path) -> list[dict[str, Any]]:
-    legacy = resume_dir(run_dir) / BLOCKED_LAUNCH
-    if legacy.exists() or legacy.is_symlink():
-        raise ResumeError("old blocked launch has no reliable launch directory; pass --fresh-context to start over")
     entries = []
     for path in sorted(resume_dir(run_dir).glob("blocked.*.json")):
         data = _read_object(path, "blocked launch")
