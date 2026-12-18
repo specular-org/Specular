@@ -64,6 +64,7 @@ Private source copies and confirmation worktrees omit untracked skill links crea
 Keep those links out of Git. Specular never removes them from your project.
 The summary lists configured agents and incomplete integrations. It does not check your agent login.
 If a selected integration fails, setup continues with the other agents and returns status `3`.
+If a server is registered from a Specular checkout, setup shows its old and new locations and asks in a terminal whether to update it.
 Specular keeps conflicting entries. Check which project owns the entry before you change it.
 Then run `specular setup` again.
 
@@ -77,6 +78,7 @@ For development, use `python -m pip install -e .` or `uv tool install -e .`.
 Editable installs and the `./specular` launcher use the checkout for tools, local skills, and output.
 Keep the checkout in place. If you used an earlier editable install, remove that tool environment before you switch.
 Use `uv tool list` or `python -m pip show specular` to identify it first.
+After you switch, run `specular setup` in a terminal; it offers to update the MCP servers registered from the checkout.
 
 ### Tool and data directories
 
