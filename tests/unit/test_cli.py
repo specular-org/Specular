@@ -92,7 +92,7 @@ class TestHelp(CaptureExec):
 
     def test_version(self) -> None:
         rc, out, err = self._main(["--version"])
-        self.assertEqual((rc, out, err), (0, "specular 1.6.0\n", ""))
+        self.assertEqual((rc, out, err), (0, "specular 1.7.0\n", ""))
         self.assertEqual(self.execs, [])
 
 
@@ -216,4 +216,4 @@ class TestShim(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "specular 1.6.0\n", ""))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "specular 1.7.0\n", ""))

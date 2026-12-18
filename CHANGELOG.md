@@ -6,8 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-18
+
 ### Added
 
+- Specular is now published on PyPI as `specular-cli`. Install it with `pipx install specular-cli` and run `specular setup`; the installed CLI does not need a checkout. The PyPI project named `specular` is unrelated. See [Install](docs/Usage.md#install).
+- The installed CLI keeps runs, logs and tools under `~/.specular`. Set `SPECULAR_HOME` to an absolute path to use another directory. Editable installs and the `./specular` launcher keep using the checkout. See [Tool and data directories](docs/Usage.md#tool-and-data-directories).
+- `specular setup --check` checks the tools and the agent settings Specular knows about without changing them. `specular setup --tools-only` installs or repairs only the tools, without changing agent profiles or skills. See [Upgrades and repairs](docs/Usage.md#upgrades-and-repairs).
+- Before a run, Specular checks the selected agents and the tools that the requested phases need. In a terminal, it offers to repair missing tools and then continues; in CI or with redirected input, it stops before the agent starts and asks you to run `specular setup --tools-only`.
 - The GitHub Actions template can resume an unfinished Specular CI check by its saved run ID without starting a fresh check.
 - Added Kiro CLI as a supported agent (`--agent=kiro-cli`), including per-phase selection with `--agent-config`, model and effort selection, exact session resume, rate-limit and transient-failure classification, credit usage reporting, and skills and MCP servers installed by `specular setup`. See [Kiro CLI](docs/agents/kiro-cli.md).
 - The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports Antigravity CLI.
@@ -21,10 +27,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The Python distribution is now named `specular-cli`; it was `specular`. If you installed an earlier version with `uv tool install -e .`, remove it with `uv tool uninstall specular` before you install 1.7.0.
+- `specular setup` now shows the tool directory, the project for local skills and the detected agent commands, and in a terminal asks before it changes anything. It reuses compatible TLA+ JARs and tool environments, installs local skills into the directory where you start it (an editable install still uses the checkout), lists the configured agents and incomplete integrations at the end, and exits with status `3` when a selected agent integration fails. It no longer needs `curl` or `wget`.
 - On/off settings (`SPECULAR_SANDBOX`, `SPECULAR_STOP_GATE`, `SPECULAR_PROGRESS`, `SPECULAR_RULES`, `SPECULAR_NOTES`, `SPECULAR_DELEGATION`, `SPECULAR_STRICT_OUTPUTS`, `SPECULAR_COPILOT_QUOTA` and `SPECULAR_CURSOR_QUOTA`) now accept only `on` or `off`, in any letter case. Any other value, such as `1` or `true`, stops the run with an error that names the setting. Each setting used to accept its own set of values and ignore the rest without a warning, so `SPECULAR_SANDBOX=1` ran agents outside the sandbox. If you set `SPECULAR_CURSOR_QUOTA=1`, as 1.6.0 documented, change it to `SPECULAR_CURSOR_QUOTA=on`.
 - `specular batch` now requires `--queue`. Without it, the command used to run `scripts/exp/tasks.queue`, a queue of Raft repositories kept in the checkout; that file is removed.
-- `specular setup` now asks whether to install the Antigravity CLI skills globally, into `~/.gemini/config/skills`, or locally, into the checkout's `.agents/skills`. It used to install them only locally, so `agy` started outside the checkout did not find them.
+- `specular setup` now asks whether to install the Antigravity CLI skills globally, into `~/.gemini/config/skills`, or locally, into the project's `.agents/skills`. It used to install them only locally, so `agy` started outside the checkout did not find them.
 - With `--agent-config`, Specular now warns when the profiles use more than one agent and `SPECULAR_MODEL` or `SPECULAR_EFFORT` is used for a profile that sets no `model` or `effort`. The warning names the variable, its value and those profiles. The value was used without notice, so a model name meant for one agent could reach another.
+- The validation phase now fails with `validation incomplete (workflow_complete=false)` when the agent ends it before the required checks are done, instead of passing partial findings to bug confirmation. `spec/bug-report.md` lists the unfinished checks, and `specular run --run-id` resumes the phase.
+- When a bug-confirmation worker writes its evidence but no valid `VERDICT:` line, Specular now asks the same session once for the verdict line and keeps the evidence.
+- In incremental CI, the agent now writes properties for what users must not lose at changed code, such as latency, availability, progress and data, and treats a violation that leaves users worse off than the previous version as a bug candidate unless the update's purpose requires it.
 
 ### Fixed
 
@@ -52,6 +63,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - When a resumed agent conversation comes back in a different session, as with a compatible CLI that opens a new session on resume, `specular run --run-id` now goes on in the new session and prints both session IDs; set `SPECULAR_RESUME_SESSION_CHECK=on` to stop instead. Where Specular stops, as for an automatic resume in a run started without `--run-id`, it stops a Claude Code agent at once and prints the commands that go on in the new session or restart the phase. The phase used to fail with `changed session ID` after the agent had worked through the whole turn, and nothing said how to continue.
 - Where Specular stops a resumed conversation that comes back in a different session, it now stops Codex, GitHub Copilot CLI, Cursor CLI, Kiro CLI, OpenCode, Pi and Antigravity CLI at once and prints the commands that go on, as it already did for Claude Code. The agent used to work through the whole turn in the new session before the phase failed with `changed session ID`, and nothing said how to continue.
 - On macOS without GNU coreutils on `PATH`, `wait_for_pid.sh` now waits for a background job such as TLC; it exited at once, so the stop gate could let the agent stop while the job still ran.
+- `--effort=default`, or `default` in an agent's effort variable such as `CODEX_EFFORT`, now passes no effort to every agent, as it already did for Claude Code; the other agents received the literal value `default`.
+- On macOS, stopping a run with SIGTERM no longer ends it with a `PermissionError` traceback and exit status 1; it exits with status 143, as on Linux.
+- On macOS, a GitHub Copilot CLI agent that resumes its session with `SPECULAR_PROGRESS=off` no longer fails with `mktemp: ... File exists` while another such agent runs, or after one left its temporary file behind.
+
+See the [v1.7.0 release notes](docs/releases/v1.7.0.md) for upgrade steps.
 
 ## [1.6.0] - 2026-12-03
 
@@ -221,7 +237,9 @@ See the [v0.2.0 release notes](https://github.com/specular-org/Specular/releases
 - Added initial support for Claude Code, Codex, and Copilot CLI.
 - Added the trace-debugger MCP tooling and curated methodology for validating model fidelity before interpreting model-checking results.
 
-[Unreleased]: https://github.com/specular-org/Specular/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/specular-org/Specular/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/specular-org/Specular/compare/v1.6.0...v1.7.0
+[1.6.0]: https://github.com/specular-org/Specular/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/specular-org/Specular/compare/v1.2.0...v1.5.0
 [1.2.0]: https://github.com/specular-org/Specular/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/specular-org/Specular/compare/v1.0.0...v1.1.0

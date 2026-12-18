@@ -34,7 +34,7 @@ Browse the [case-study archive](https://github.com/specular-org/specular-case-st
 
 ## Prerequisites
 
-- Python 3.10+ with pip
+- Python 3.10+ with pip, and [pipx](https://pipx.pypa.io/) to install Specular
 - Git and Bash
 - Java 21+ with Maven
 - GitHub CLI `gh`
@@ -56,20 +56,19 @@ We have also tested Cursor CLI and GitHub Copilot CLI. Other strong coding agent
 ## Setup
 
 The distribution name is **`specular-cli`**. The PyPI package named `specular` is a different project.
-Until the first release, install from a checkout.
 
 ```bash
-git clone https://github.com/specular-org/Specular.git
-pipx install ./Specular
+pipx install specular-cli
 specular setup
 ```
 
-The CLI no longer needs the checkout. If your shell cannot find `specular`, run `pipx ensurepath` and open a new terminal.
+If your shell cannot find `specular`, run `pipx ensurepath` and open a new terminal.
 In a terminal, setup asks before it downloads and builds tools under `~/.specular/`.
 For project-local skills, run setup from the project directory.
 After an upgrade, use `specular setup --check` to check your tools and agent configuration.
 To repair only the tools, run `specular setup --tools-only`. This does not configure your agent.
 If setup returns status `3`, check the [agent configuration](docs/Usage.md#upgrades-and-repairs).
+To use unreleased changes, clone the repository and run `pipx install ./Specular` instead.
 See [installation and upgrades](docs/Usage.md#install) for pip, uv, and editable installs.
 
 <details>

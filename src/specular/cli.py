@@ -24,7 +24,7 @@ from specular import rename_check
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 
 PROG = "specular"
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 
 SPECULAR_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = SPECULAR_ROOT / "scripts"

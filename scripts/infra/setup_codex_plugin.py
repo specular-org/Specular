@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 PLUGIN_NAME = "specular-codex"
-PLUGIN_VERSION = "1.6.0"
+PLUGIN_VERSION = "1.7.0"
 MARKETPLACE_NAME = "specular"
 
 

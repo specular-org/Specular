@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "specular-cli"
-version = "1.6.0"
+version = "1.7.0"
 description = "Specular: a framework for finding deep bugs in system code using TLA+."
 readme = "docs/PyPI.md"
 requires-python = ">=3.10"

@@ -35,20 +35,21 @@ Model checking can take a lot of memory and disk; see [TLC Resources](#tlc-resou
 ### Install
 
 Use **`specular-cli`**, not the unrelated PyPI package `specular`.
-Before the first release, install from the project directory:
 
 ```bash
-git clone https://github.com/specular-org/Specular.git
-cd Specular
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install .
+pipx install specular-cli
 specular --version
 specular setup
 ```
 
-You can also use `pipx install .` or `uv tool install .`. After publication, replace the final `.` with `specular-cli`.
-For example, use `python -m pip install specular-cli` in a virtual environment.
+You can also use `uv tool install specular-cli`, or `python -m pip install specular-cli` in a virtual environment.
+To use unreleased changes, install from a checkout instead:
+
+```bash
+git clone https://github.com/specular-org/Specular.git
+pipx install ./Specular
+```
+
 Installation does not run setup, download Java tools, or change agent profiles.
 
 Setup checks the prerequisites and shows the tool directory, local project directory, and detected agent commands.
@@ -101,7 +102,7 @@ Then run `specular setup` to prepare the tools and update your agent integration
 ### Upgrades and repairs
 
 Finish active runs before you change the CLI installation.
-After publication, use `pipx upgrade specular-cli`, `uv tool upgrade specular-cli`, or `python -m pip install --upgrade specular-cli` with the original installer.
+To upgrade, use `pipx upgrade specular-cli`, `uv tool upgrade specular-cli`, or `python -m pip install --upgrade specular-cli` with the original installer.
 
 | Command | What it does |
 |---|---|
@@ -133,7 +134,7 @@ Tool repair does not rewrite saved runs or convert old session formats.
 
 ### Removal
 
-To remove the CLI, use `python -m pip uninstall specular-cli`.
+To remove the CLI, use `pipx uninstall specular-cli`, `uv tool uninstall specular-cli`, or `python -m pip uninstall specular-cli`, matching how you installed it.
 The uninstaller leaves run data, tools, agent configuration, and skill links in place.
 Remove obsolete registrations and links in the agent before you remove its tool directory.
 Keep `~/.specular/runs` and your CI directories if you need the results.
