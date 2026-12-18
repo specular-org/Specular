@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -362,6 +363,8 @@ class ClaudeCodeAdapter(AdapterCase):
         self.assertFalse((gate_scope / ".stop-gate" / "blocks").exists())
         settings = gate_scope / ".stop-gate" / "claude-settings.json"
         self.assertTrue(settings.is_file())
+        hook = json.loads(settings.read_text())["hooks"]["Stop"][0]["hooks"][0]
+        self.assertTrue(Path(shlex.split(hook["command"])[0]).is_absolute())
         self.assertEqual(r["argv"][r["argv"].index("--settings") + 1], str(settings))
 
     def test_invalid_switch_value_stops_before_claude_runs(self) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import stat
 import sys
 import time
@@ -47,6 +48,34 @@ class CodexAdapter(AdapterCase):
 
     def base_flags(self, base: Path) -> list[str]:
         return [self.with_prompt_file(base), f"--log={base}/out.log", "--max-turns=0"]
+
+    def test_stop_hook_uses_the_selected_python(self) -> None:
+        base = self.sandbox()
+        python = base / "the user's python"
+        python.symlink_to(sys.executable)
+        cli = base / "codex"
+        cli.write_text(
+            "#!/bin/sh\ncp .codex/hooks.json captured.json\n"
+            """echo '{"type":"turn.completed","usage":{}}'\n"""
+        )
+        cli.chmod(0o755)
+        result = self.run_adapter(
+            self.CMD,
+            self.base_flags(base),
+            fake_name="codex",
+            fixture_text="",
+            run_dir=base,
+            with_fake=False,
+            env_extra={
+                "PATH": f"{base}:/usr/bin:/bin",
+                "SPECULAR_PYTHON": str(python),
+                "SPECULAR_WORK_DIR": str(base),
+                "SPECULAR_PHASE": "code_analysis",
+            },
+        )
+        hook = json.loads((base / "captured.json").read_text())["hooks"]["Stop"][0]["hooks"][0]
+        self.assertEqual(shlex.split(hook["command"])[0], str(python), result["stderr"])
+        self.assertFalse((base / ".codex/hooks.json").exists())
 
     def test_failed_cli_reports_the_last_log_lines_on_stderr(self) -> None:
         # Not logged in, an unknown model and similar failures otherwise reach only the phase log.

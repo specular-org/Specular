@@ -674,20 +674,23 @@ if [[ -n "${SPECULAR_PHASE:-}" && -n "${SPECULAR_WORK_DIR:-}" \
   HOOKS_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
   HOOKS_FILE="$HOOKS_ROOT/.codex/hooks.json"
   HOOKS_PREEXISTED=false
-  [[ -e "$HOOKS_FILE" ]] && HOOKS_PREEXISTED=true
+  [[ -e "$HOOKS_FILE" || -L "$HOOKS_FILE" ]] && HOOKS_PREEXISTED=true
   {
     python3 "$GATE_PY" reset "$GATE_WORK_DIR" &&   # fresh fuse per agent run
     if ! $HOOKS_PREEXISTED; then
       mkdir -p "$HOOKS_ROOT/.codex" &&
-      printf '{\n  "hooks": {\n    "Stop": [\n      { "hooks": [ { "type": "command", "command": "python3 %s codex", "timeout": 60 } ] }\n    ]\n  }\n}\n' \
-        "'$GATE_PY'" > "$HOOKS_FILE"
+      python3 -I -c '
+import json, shlex, sys
+command = shlex.join([sys.executable, "-I", sys.argv[1], "codex"])
+hook = {"type": "command", "command": command, "timeout": 60}
+with open(sys.argv[2], "x") as stream:
+    json.dump({"hooks": {"Stop": [{"hooks": [hook]}]}}, stream)
+' "$GATE_PY" "$HOOKS_FILE" &&
+      trap 'rm -f "$HOOKS_FILE" 2>/dev/null; rmdir "$HOOKS_ROOT/.codex" 2>/dev/null || true' EXIT
     elif ! grep -q "stop_gate.py" "$HOOKS_FILE" 2>/dev/null; then
       echo "codex adapter: $HOOKS_FILE exists without the stop gate; leaving it untouched (gate disarmed for this run)" >&2
     fi
   } || echo "codex adapter: stop-gate setup failed; continuing without the gate" >&2
-  if ! $HOOKS_PREEXISTED && [[ -e "$HOOKS_FILE" ]]; then
-    trap 'rm -f "$HOOKS_FILE" 2>/dev/null; rmdir "$HOOKS_ROOT/.codex" 2>/dev/null || true' EXIT
-  fi
 fi
 
 # Launch scripts already background the adapter process when they pass

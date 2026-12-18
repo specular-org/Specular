@@ -610,7 +610,8 @@ def main(argv: list[str]) -> int:
                 # Fresh fuse per agent run — via the gate's own CLI (like
                 # codex.sh) so the state-file list has exactly one owner.
                 subprocess.run([sys.executable, gate, "reset", gate_work_dir], check=False)
-                hook = {"type": "command", "command": f"python3 {shlex.quote(gate)} claude", "timeout": 60}
+                command = shlex.join([sys.executable, "-I", gate, "claude"])
+                hook = {"type": "command", "command": command, "timeout": 60}
                 settings_path = os.path.join(state_dir, "claude-settings.json")
                 with open(settings_path, "w") as sf:
                     json.dump({**claude_settings, "hooks": {"Stop": [{"hooks": [hook]}]}}, sf, indent=2)
