@@ -511,6 +511,131 @@ def test_copilot_migration_requires_an_unrestricted_user_entry(tmp_path: Path, m
         assert registrations.copilot_status(*args) == "match:user"
 
 
+def make_checkout(path: Path) -> Path:
+    (path / "src/specular").mkdir(parents=True)
+    (path / "src/specular/__init__.py").touch()
+    (path / "scripts/infra").mkdir(parents=True)
+    (path / "scripts/infra/setup.sh").touch()
+    return path
+
+
+def codex_entry(root: Path, name: str) -> str:
+    """The layout that `codex mcp add` writes."""
+    entry = registrations.expected(root, name)
+    return (
+        f'[mcp_servers.{name}]\ncommand = "{entry["command"]}"\nargs = {json.dumps(entry["args"])}\n\n'
+        f'[mcp_servers.{name}.env]\nSPECULAR_ROOT = "{root}"\nCUSTOM = "keep"\n'
+    )
+
+
+@pytest.mark.parametrize("removed", [False, True])
+@pytest.mark.parametrize("agent", ["claude", "project", "cursor", "kiro", "agy", "copilot", "codex"])
+def test_setup_offers_to_update_checkout_registrations(
+    tmp_path: Path, agent: str, removed: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for variable in ("CLAUDE_ALIAS", "COPILOT_HOME", "CODEX_HOME", "SPECULAR_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "specular_cli/_runtime"
+    (root / "src").mkdir(parents=True)
+    current = layout.runtime_root(root)
+    checkout = tmp_path / "Specular"
+    if not removed:
+        make_checkout(checkout)
+    name = "spec_analyzer"
+    path = registrations.locations(tmp_path)[agent]
+    path.parent.mkdir(exist_ok=True, parents=True)
+    if agent == "codex":
+        path.write_text(codex_entry(checkout, name))
+    else:
+        entry = {"type": "stdio", **registrations.expected(checkout, name)}
+        entry["env"]["CUSTOM"] = "keep"
+        path.write_text(json.dumps({"mcpServers": {name: entry}, "other": True}))
+    original = path.read_bytes()
+    assert registrations.diagnose(root, tmp_path)
+    assert f"{agent}: {name} uses {checkout}. Run 'specular setup' to update it." in capsys.readouterr().out
+    with patch.object(sys.stdin, "isatty", return_value=False), pytest.raises(ValueError, match="interactively"):
+        registrations.reuse(root, tmp_path, agent, name)
+    assert path.read_bytes() == original
+    for answer in ("n", "y"):
+        with (
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch.object(sys.stdout, "isatty", return_value=True),
+            patch("builtins.input", Mock(return_value=answer)),
+            pytest.raises(ValueError, match="interactively") if answer == "n" else contextlib.nullcontext(),
+        ):
+            assert registrations.reuse(root, tmp_path, agent, name) == 10
+        assert f"{agent}: {name} uses {checkout}.\nNew location: {current}\n" in capsys.readouterr().out
+        if answer == "n":
+            assert path.read_bytes() == original
+    if agent == "codex":
+        assert path.read_text() == codex_entry(current, name)
+    else:
+        updated = registrations.read(path)[1]
+        assert updated["other"] is True
+        assert updated["mcpServers"][name] == {
+            "type": "stdio",
+            **registrations.expected(current, name),
+            "env": {"SPECULAR_ROOT": str(current), "CUSTOM": "keep"},
+        }
+    assert registrations.reuse(root, tmp_path, agent, name) == 10
+    assert not registrations.diagnose(root, tmp_path)
+
+
+def test_foreign_registrations_still_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for variable in ("CLAUDE_ALIAS", "COPILOT_HOME", "CODEX_HOME", "SPECULAR_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = tmp_path / "specular_cli/_runtime"
+    (root / "src").mkdir(parents=True)
+    checkout = make_checkout(tmp_path / "Specular")
+    other = tmp_path / "other"
+    other.mkdir()
+    mirror = layout.runtime_root(root).with_name("0" * 16)
+    mirror.mkdir(parents=True)
+    (mirror / "src").symlink_to(checkout / "src")
+    (mirror / "scripts").symlink_to(checkout / "scripts")
+    name = "tracedebugger"
+    custom = registrations.expected(checkout, name)
+    custom["command"] = "/usr/bin/python3"
+    path = registrations.locations(tmp_path)["claude"]
+    path.parent.mkdir()
+    bundle = tmp_path / "removed/specular_cli/_runtime"
+    for entry in (*(registrations.expected(location, name) for location in (other, mirror, bundle)), custom):
+        path.write_text(json.dumps({"mcpServers": {name: entry}}))
+        original = path.read_bytes()
+        with pytest.raises(ValueError, match="conflict"):
+            registrations.reuse(root, tmp_path, "claude", name)
+        assert path.read_bytes() == original
+        assert not registrations.diagnose(root, tmp_path)
+        assert "uses a different configuration" in capsys.readouterr().out
+    # A checkout only updates registrations of the installed CLI.
+    path.write_text(json.dumps({"mcpServers": {name: registrations.expected(checkout, name)}}))
+    with pytest.raises(ValueError, match="conflict"):
+        registrations.reuse(tmp_path, tmp_path, "claude", name)
+
+
+def test_copilot_checkout_entry_is_stale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPECULAR_HOME", str(tmp_path / "data"))
+    root = tmp_path / "specular_cli/_runtime"
+    name = "inv_checking_tool"
+    checkout = make_checkout(tmp_path / "Specular")
+    entry = {"type": "local", **registrations.expected(checkout, name), "tools": ["*"], "source": "user"}
+    current = registrations.expected(layout.runtime_root(root), name)
+    args = (root, tmp_path, name, current["env"]["SPECULAR_ROOT"], current["command"], current["args"][0])
+    with patch.object(registrations, "copilot_servers", return_value={name: entry}):
+        assert registrations.copilot_status(*args) == "stale"
+        entry["source"] = "organization"
+        assert registrations.copilot_status(*args) == "conflict:organization"
+        entry["source"] = "user"
+        entry["env"] = {"SPECULA_ROOT": str(checkout)}
+        assert registrations.copilot_status(*args) == "stale"
+        (checkout / "scripts/infra/setup.sh").unlink()
+        assert registrations.copilot_status(*args) == "conflict:user"
+
+
 def test_only_selected_integrations_must_exist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("CLAUDE_ALIAS", raising=False)

@@ -185,6 +185,32 @@ def matches(entry: object, root: Path, name: str, *, copilot: bool = False) -> b
     return _matches(entry, str(root), wanted["command"], wanted["args"][0], copilot=copilot)
 
 
+def checkout(path: Path) -> bool:
+    """A Specular source checkout, or a removed location whose registration no longer works."""
+    if layout.installed(path):
+        return False
+    try:
+        # Runtime directories of installed CLIs link src and scripts to their bundle.
+        return not path.exists() or (
+            not (path / "src").is_symlink()
+            and (path / "src/specular/__init__.py").is_file()
+            and (path / "scripts/infra/setup.sh").is_file()
+        )
+    except OSError:
+        return False
+
+
+def previous(root: Path, entry: object, name: str, *, copilot: bool) -> Path | None:
+    """Find the earlier runtime or checkout that an entry uses, if setup may update it."""
+    candidates = layout.previous_runtimes(root)
+    env = entry.get("env") if isinstance(entry, dict) else None
+    if layout.installed(root) and isinstance(env, dict):
+        value = env.get("SPECULAR_ROOT") or (env.get("SPECULA_ROOT") if copilot else None)
+        if isinstance(value, str) and os.path.isabs(value) and checkout(Path(value)):
+            candidates = [*candidates, Path(value)]
+    return next((p for p in candidates if matches(entry, p, name, copilot=copilot)), None)
+
+
 def copilot_servers(path: Path) -> dict[str, Any]:
     """Ask Copilot to normalize JSONC and combine its configuration sources outside any project."""
     if path.is_symlink() or (path.exists() and (not path.is_file() or not os.access(path, os.R_OK))):
@@ -222,7 +248,7 @@ def copilot_status(root: Path, directory: Path, name: str, runtime: str, python:
     source = str(entry.get("source") or "unknown").replace(":", "-").replace("\n", "-")
     if _matches(entry, runtime, python, server, copilot=True):
         return f"match:{source}"
-    if source == "user" and any(matches(entry, old, name, copilot=True) for old in layout.previous_runtimes(root)):
+    if source == "user" and previous(root, entry, name, copilot=True) is not None:
         return "stale"
     return f"conflict:{source}"
 
@@ -259,7 +285,7 @@ def reuse(root: Path, project: Path, agent: str, name: str) -> int:
     if matches(entry, current, name, copilot=agent == "copilot"):
         print(f"{agent}: {name} is already configured.")
         return 10
-    old = next((p for p in layout.previous_runtimes(root) if matches(entry, p, name, copilot=agent == "copilot")), None)
+    old = previous(root, entry, name, copilot=agent == "copilot")
     if old is None:
         raise ValueError(f"{path} has a different '{name}' entry. Resolve the conflict manually.")
     print(f"{agent}: {name} uses {old}.\nNew location: {current}")
@@ -281,7 +307,7 @@ def reuse(root: Path, project: Path, agent: str, name: str) -> int:
             if line.lstrip().startswith("["):
                 active = line.strip() in {f"[mcp_servers.{name}]", f"[mcp_servers.{name}.env]"}
             elif active and line.partition("=")[0].strip() in {"command", "args", "SPECULAR_ROOT"}:
-                lines[index] = line.replace(str(old), str(current))
+                lines[index] = line.replace(str(old), str(current), 1)
         replacement = "".join(lines).encode()
     else:
         replacement = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
@@ -334,7 +360,6 @@ def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, pl
             print(f"{agent}: {name} is missing. Run 'specular setup' to register it.")
             broken = True
     current = layout.runtime_root(root)
-    old = layout.previous_runtimes(root) if SERVERS.keys() & servers.keys() else []
     for name in sorted(SERVERS.keys() & servers.keys()):
         entry = servers[name]
         if agent == "codex" and isinstance(entry, dict) and entry.get("enabled") is False:
@@ -347,8 +372,8 @@ def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, pl
                 broken |= selected
                 continue
             print(f"{agent}: {name} configured")
-        elif any(matches(entry, p, name, copilot=agent == "copilot") for p in old):
-            print(f"{agent}: {name} uses an old runtime. Run 'specular setup' to update it.")
+        elif (old := previous(root, entry, name, copilot=agent == "copilot")) is not None:
+            print(f"{agent}: {name} uses {old}. Run 'specular setup' to update it.")
             broken = True
         else:
             print(f"{agent}: {name} uses a different configuration. Cannot verify it. Check {path}.")
