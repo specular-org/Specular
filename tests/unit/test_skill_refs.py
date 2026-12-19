@@ -68,7 +68,7 @@ class TestSkillRefs(unittest.TestCase):
                 resolved = skill_refs.materialize_skill_refs(prompt, "codex", cwd=nested, codex_profile="work")
                 self.assertIn("$code-analysis", resolved)
                 self.assertIn("work", run.call_args.args[0])
-                self.assertEqual(run.call_args.kwargs["cwd"], str(nested))
+                self.assertEqual(run.call_args.kwargs["cwd"], str(nested.resolve()))
                 link.unlink()
                 link.symlink_to(project / "missing")
                 self.assertIn("SKILL.md", skill_refs.materialize_skill_refs(prompt, "codex", cwd=nested))
