@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from specular import delegation, notes, output_contract, phaselib, progress, quota, rules
-from specular.adapters.utils import sandbox, switches
+from specular.adapters.utils import pricing, sandbox, switches
 
 ROOT = Path(__file__).resolve().parents[2]
 INVALID = ["1", "0", "true", "false", "yes", "no", "enabled", " on", "off "]
@@ -87,6 +87,7 @@ READERS: list[tuple[str, Callable[[], object]]] = [
     ("SPECULAR_STRICT_OUTPUTS", output_contract.strict),
     ("SPECULAR_COPILOT_QUOTA", lambda: quota.check_for_agent("copilot-cli")),
     ("SPECULAR_CURSOR_QUOTA", lambda: quota.check_for_agent("cursor-cli")),
+    ("SPECULAR_PRICING_AUTO_UPDATE", pricing.load_prices),
 ]
 
 

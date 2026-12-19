@@ -117,13 +117,14 @@ def quota_check(usage_json: str, short: str, long: str) -> str | None:
 
 def claude_quota(query: QuotaQuery) -> QuotaStatus:
     """Claude Code's subscription windows, read through usage.sh."""
-    script = Path(query.usage_script)
+    script = Path(query.usage_script).absolute()
     if not script.is_file():
         return QuotaStatus(error="unavailable")
     env = dict(os.environ)
     env["CLAUDE_ALIAS"] = query.claude_alias
     try:
-        result = subprocess.run(["bash", str(script)], env=env, capture_output=True)
+        # Run from Specular's own directory, never the caller's, which can be the audited repository.
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True, cwd=script.parent)
     except OSError:
         return QuotaStatus(error="fetch")
     if result.returncode != 0:

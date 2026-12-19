@@ -800,7 +800,7 @@ class CodexAdapter(AdapterCase):
             [*self.base_flags(base), "--model=gpt-5.5", f"--resume-state={state}"],
             fake_name="codex",
             fixture_text=fixture,
-            env_extra={"SPECULAR_PRICING_AUTO_UPDATE": "0", "SPECULAR_HOME": str(base / "offline")},
+            env_extra={"SPECULAR_PRICING_AUTO_UPDATE": "off"},
             run_dir=base,
         )
         self.assertEqual(result["returncode"], 0, result["stderr"])
@@ -844,8 +844,7 @@ class CodexAdapter(AdapterCase):
                     fixture_text=fixture,
                     env_extra={
                         "CODEX_HOME": str(self.codex_home_with_profile(base)),
-                        "SPECULAR_HOME": str(base / "offline"),
-                        "SPECULAR_PRICING_AUTO_UPDATE": "0",
+                        "SPECULAR_PRICING_AUTO_UPDATE": "off",
                     },
                     run_dir=base,
                 )

@@ -21,6 +21,7 @@ DEFAULTS: dict[str, bool] = {
     "SPECULAR_COPILOT_QUOTA": False,
     "SPECULAR_CURSOR_QUOTA": False,
     "SPECULAR_RESUME_SESSION_CHECK": False,
+    "SPECULAR_PRICING_AUTO_UPDATE": True,
 }
 
 

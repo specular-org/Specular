@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
+    inputs:
+      accept:
+        description: Publish rate changes that need review. Check them against the OpenAI pricing page first.
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -25,10 +30,19 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      issues: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      REVIEW_TITLE: Codex price data needs review
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Validate rates and publish only a changed pricing.json
+        id: publish
         shell: bash
+        env:
+          ACCEPT: ${{ inputs.accept && '--accept' || '' }}
         run: |
           set -euo pipefail
           ref=refs/heads/codex-pricing
@@ -40,7 +54,17 @@ jobs:
             parents=(-p "$(git rev-parse FETCH_HEAD)")
             git show FETCH_HEAD:pricing.json > "$file"
           fi
-          python3 -I scripts/update_pricing.py "$file"
+          # Prices that need review or an unreachable pricing page are not workflow failures.
+          status=0
+          python3 -I scripts/update_pricing.py ${ACCEPT:+"$ACCEPT"} "$file" 2> "$RUNNER_TEMP/reason" || status=$?
+          cat "$RUNNER_TEMP/reason" >&2
+          case "$status" in
+            0) ;;
+            3) echo "outcome=review" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            4) echo "::warning::The OpenAI pricing page could not be read. The next run tries again."; exit 0 ;;
+            *) exit "$status" ;;
+          esac
+          echo "outcome=current" >> "$GITHUB_OUTPUT"
 
           # Construct a single-file tree without checking out or running the data branch.
           blob=$(git hash-object -w "$file")
@@ -53,3 +77,34 @@ jobs:
           commit=$(git commit-tree "$tree" "${parents[@]}" -m 'Refresh Codex API price data' \
             -m 'Signed-off-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>')
           git push origin "$commit:$ref"
+
+      - name: Ask a maintainer to review the rates
+        if: steps.publish.outputs.outcome == 'review'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::warning::$REVIEW_TITLE. See the job summary."
+          {
+            echo "The daily check did not publish new Codex price data: $(cat "$RUNNER_TEMP/reason")"
+            echo
+            echo "Clients keep using the last published data."
+            echo
+            echo "- If OpenAI changed these rates, check them against https://developers.openai.com/api/docs/pricing, then run [Refresh Codex pricing]($GITHUB_SERVER_URL/$GH_REPO/actions/workflows/pricing.yml) on main with **accept** selected."
+            echo "- If the pricing page changed its layout, update \`scripts/update_pricing.py\`."
+            echo
+            echo "Run: $RUN_URL"
+          } > "$RUNNER_TEMP/body.md"
+          cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
+          open=$(gh issue list --state open --search "\"$REVIEW_TITLE\" in:title author:app/github-actions" --json number --jq '.[0].number // empty')
+          if [[ -z "$open" ]]; then
+            gh issue create --title "$REVIEW_TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi
+
+      - name: Close a resolved review request
+        if: steps.publish.outputs.outcome == 'current'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for number in $(gh issue list --state open --search "\"$REVIEW_TITLE\" in:title author:app/github-actions" --json number --jq '.[].number'); do
+            gh issue close "$number" --comment "$RUN_URL published current price data."
+          done

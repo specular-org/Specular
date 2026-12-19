@@ -16,8 +16,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from specular import layout
+
+from .switches import on
+
 SOURCE = "https://developers.openai.com/api/docs/pricing.md"
 BUNDLED = Path(__file__).with_name("pricing.json")
+ROOT = Path(__file__).resolve().parents[4]
 PRICE_PATH = "/specular-org/Specular/codex-pricing/pricing.json"
 MAX_SIZE = 128 * 1024
 DAY = 24 * 60 * 60
@@ -80,13 +85,20 @@ def _cached(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def cache_dir() -> Path | None:
+    """``pricing/`` in Specular's data directory, or None when ``SPECULAR_HOME`` is not absolute."""
+    try:
+        return layout.data_root(ROOT) / "pricing"
+    except SystemExit:
+        return None
+
+
 def load_prices() -> dict[str, Any] | None:
     """Make at most one refresh attempt per day, including after a network error."""
     table = _cached(BUNDLED)
-    home = Path(os.path.expanduser(os.environ.get("SPECULAR_HOME", "~/.specular")))
-    if not home.is_absolute():
+    directory = cache_dir()
+    if directory is None:
         return table
-    directory = home / "pricing"
     path = directory / "pricing.json"
     try:
         if directory.is_symlink() or path.is_symlink():
@@ -94,7 +106,7 @@ def load_prices() -> dict[str, Any] | None:
         cached = _cached(path)
         if cached and (not table or cached["as_of"] >= table["as_of"]):
             table = cached
-        if os.environ.get("SPECULAR_PRICING_AUTO_UPDATE", "1") != "1":
+        if not on("SPECULAR_PRICING_AUTO_UPDATE"):
             return table
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         # A nonblocking lock lets parallel workers use the previous snapshot.

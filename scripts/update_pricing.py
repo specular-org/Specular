@@ -1,4 +1,9 @@
-"""Generate the Standard text rate snapshot from OpenAI's pricing page."""
+"""Generate the Standard text rate snapshot from OpenAI's pricing page.
+
+Exit status 3 means the new rates need a maintainer's review and were not
+written; 4 means the pricing page could not be read. Both leave the output as
+it was.
+"""
 
 import argparse
 import json
@@ -22,6 +27,8 @@ SHORT = [
 ]
 TIERED = SHORT + [s.replace("Short", "Long") for s in SHORT[1:]]
 FLAT = ["Model", "Input", "Output", "Cached input"]
+NEEDS_REVIEW = 3
+SOURCE_UNAVAILABLE = 4
 
 
 def cells(line: str) -> list[str]:
@@ -80,53 +87,62 @@ def generate(markdown: str, day: str) -> bytes:
                     if len(row) != 7:
                         raise ValueError("Incomplete Codex price row")
                     add(row[1:], None)
-    raw = (
-        json.dumps(
-            {"schema": "standard-usd-per-million-v1", "as_of": day, "source": SOURCE, "models": models},
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n"
-    )
-    parse_table(raw.encode())
-    return raw.encode()
+    return render({"schema": "standard-usd-per-million-v1", "as_of": day, "source": SOURCE, "models": models})
+
+
+def render(table: dict[str, Any]) -> bytes:
+    raw = (json.dumps(table, indent=2, sort_keys=True) + "\n").encode()
+    parse_table(raw)
+    return raw
 
 
 def check_change(previous: dict[str, Any], new: dict[str, Any]) -> None:
     for name, old in previous["models"].items():
-        rates = new["models"].get(name)
-        if not rates or rates["limit"] != old["limit"]:
-            raise ValueError(f"Review removal or context change for {name}")
+        rates = new["models"][name]
+        if rates["limit"] != old["limit"]:
+            raise ValueError(f"Review context change for {name}")
         for field in ("input", "output", "cached"):
             a, b = old[field], rates[field]
             if a != b and (a is None or b is None or not a / 2 <= b <= a * 2):
                 raise ValueError(f"Review {field} rate change for {name}")
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--source-file", type=Path, help="Local copy of pricing.md for offline checks")
+    parser.add_argument("--accept", action="store_true", help="Write rate changes that would otherwise need review")
     args = parser.parse_args()
     if args.source_file:
-        markdown = args.source_file.read_text(encoding="utf-8")
+        page = args.source_file.read_bytes()
     else:
-        with urllib.request.urlopen(SOURCE, timeout=20) as response:
-            markdown = response.read().decode()
-    raw = generate(markdown, datetime.now(timezone.utc).date().isoformat())
-    current = parse_table(raw)
+        try:
+            with urllib.request.urlopen(SOURCE, timeout=20) as response:
+                page = response.read()
+        except OSError as exc:
+            print(f"Cannot read {SOURCE}: {exc}", file=sys.stderr)
+            return SOURCE_UNAVAILABLE
     previous = args.output if args.output.exists() else BUNDLED
-    if previous.exists():
-        old = parse_table(previous.read_bytes())
-        if old["models"] == current["models"]:
-            if previous != args.output:
-                args.output.write_bytes(previous.read_bytes())
-            print("Prices unchanged")
-            return
-        check_change(old, current)
-    args.output.write_bytes(raw)
+    old = parse_table(previous.read_bytes()) if previous.exists() else None
+    try:
+        current = parse_table(generate(page.decode(), datetime.now(timezone.utc).date().isoformat()))
+        if old:
+            # Keep the last known rates of models the page no longer lists.
+            current["models"] = old["models"] | current["models"]
+            if old["models"] == current["models"]:
+                if previous != args.output:
+                    args.output.write_bytes(previous.read_bytes())
+                print("Prices unchanged")
+                return 0
+            if not args.accept:
+                check_change(old, current)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return NEEDS_REVIEW
+    args.output.write_bytes(render(current))
     print(f"Updated prices for {len(current['models'])} models")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

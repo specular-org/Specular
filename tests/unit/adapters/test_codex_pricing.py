@@ -12,6 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from scripts import update_pricing
 from scripts.update_pricing import check_change, generate
 from specular.adapters.utils import pricing
 from specular.adapters.utils.codex_usage import counters
@@ -42,8 +43,9 @@ def offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     bundled = tmp_path / "bundled.json"
     bundled.write_bytes(generate(PAGE, "2026-01-01"))
     monkeypatch.setattr(pricing, "BUNDLED", bundled)
+    monkeypatch.setattr(pricing, "ROOT", tmp_path / "specular_cli" / "_runtime")
     monkeypatch.setenv("SPECULAR_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("SPECULAR_PRICING_AUTO_UPDATE", "1")
+    monkeypatch.setenv("SPECULAR_PRICING_AUTO_UPDATE", "on")
     return tmp_path / "home/pricing/pricing.json"
 
 
@@ -57,7 +59,7 @@ def test_reject_incomplete_or_inconsistent_usage() -> None:
 
 
 def test_price_requires_an_unambiguous_rate(offline: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("SPECULAR_PRICING_AUTO_UPDATE", "0")
+    monkeypatch.setenv("SPECULAR_PRICING_AUTO_UPDATE", "off")
     with patch.object(pricing, "_download") as fetch:
         price, version = pricing.estimate("gpt-example", COUNTS)
         assert price == pytest.approx((90 * 2 + 30 * 0.2 + 20 * 5) / 1e6)
@@ -71,6 +73,21 @@ def test_price_requires_an_unambiguous_rate(offline: Path, monkeypatch: pytest.M
         assert pricing.estimate("gpt-flat", dict(COUNTS, cached_input_tokens=0, input_tokens=300000))[0] == 0.30008
         fetch.assert_not_called()
         assert not offline.parent.exists()
+
+
+def test_cache_lives_in_the_data_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pricing, "ROOT", tmp_path / "checkout")
+    monkeypatch.setenv("SPECULAR_HOME", str(tmp_path / "home"))
+    assert pricing.cache_dir() == tmp_path / "checkout" / "pricing"
+    monkeypatch.setattr(pricing, "ROOT", tmp_path / "specular_cli" / "_runtime")
+    assert pricing.cache_dir() == (tmp_path / "home").resolve() / "pricing"
+    monkeypatch.delenv("SPECULAR_HOME")
+    assert pricing.cache_dir() == Path("~/.specular").expanduser().resolve() / "pricing"
+    monkeypatch.setenv("SPECULAR_HOME", "relative")
+    assert pricing.cache_dir() is None
+    with patch.object(pricing, "_download") as fetch:
+        assert pricing.load_prices() == pricing.parse_table(pricing.BUNDLED.read_bytes())
+        fetch.assert_not_called()
 
 
 def test_daily_refresh_new_model_and_error_fallback(offline: Path) -> None:
@@ -134,9 +151,51 @@ def test_publisher_requires_review_for_layout_changes_and_anomalies() -> None:
         with pytest.raises(ValueError):
             generate(page, "2026-01-01")
     old = pricing.parse_table(generate(PAGE, "2026-01-01"))
-    for page in (PAGE.replace("$0.20", "$1"), PAGE.replace("gpt-flat", "gpt-new")):
+    for page in (PAGE.replace("$0.20", "$1"), PAGE.replace("272,000", "400,000")):
         with pytest.raises(ValueError):
             check_change(old, pricing.parse_table(generate(page, "2026-01-02")))
+
+
+def _update(tmp_path: Path, page: str, *flags: str) -> tuple[int, Path]:
+    source = tmp_path / "pricing.md"
+    source.write_text(page, encoding="utf-8")
+    output = tmp_path / "published.json"
+    argv = ["update_pricing.py", "--source-file", str(source), *flags, str(output)]
+    with patch.object(sys, "argv", argv):
+        return update_pricing.main(), output
+
+
+def test_publisher_keeps_removed_models_and_waits_for_review(tmp_path: Path) -> None:
+    published = generate(PAGE, "2026-01-01")
+    (tmp_path / "published.json").write_bytes(published)
+
+    assert _update(tmp_path, PAGE) == (0, tmp_path / "published.json")
+    assert (tmp_path / "published.json").read_bytes() == published
+
+    older = generate(PAGE.replace("| gpt-flat |", "| gpt-old | $3 | $6 | $1 |\n| gpt-flat |", 1), "2026-01-01")
+    (tmp_path / "published.json").write_bytes(older)
+    status, output = _update(tmp_path, PAGE)
+    assert status == 0
+    assert output.read_bytes() == older
+
+    for page in (PAGE.replace("$0.20", "$1"), PAGE.replace("### Standard", "### Other")):
+        output.write_bytes(published)
+        assert _update(tmp_path, page)[0] == update_pricing.NEEDS_REVIEW
+        assert output.read_bytes() == published
+
+    assert _update(tmp_path, PAGE.replace("$0.20", "$1"), "--accept")[0] == 0
+    assert json.loads(output.read_bytes())["models"]["gpt-example"]["cached"] == 1
+    assert _update(tmp_path, PAGE.replace("### Standard", "### Other"), "--accept")[0] == update_pricing.NEEDS_REVIEW
+
+
+def test_publisher_reports_an_unreachable_page(tmp_path: Path) -> None:
+    output = tmp_path / "published.json"
+    with (
+        patch.object(sys, "argv", ["update_pricing.py", str(output)]),
+        patch("urllib.request.urlopen", side_effect=OSError("offline")),
+    ):
+        assert update_pricing.main() == update_pricing.SOURCE_UNAVAILABLE
+    assert not output.exists()
 
 
 def test_standard_codex_category_is_separate_from_faster_rates() -> None:

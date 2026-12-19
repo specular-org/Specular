@@ -37,6 +37,6 @@ Specular cannot read the Codex quota, so it waits one hour after a rate limit.
 
 ### Pricing updates
 
-Specular ships a price table. When estimating cost it checks for updates at most once per 24 hours, with no background process. The only request fetches a fixed [pricing.json](https://raw.githubusercontent.com/specular-org/Specular/codex-pricing/pricing.json) from GitHub. It sends no project, session or model data. The cache lives in `$SPECULAR_HOME/pricing/` (default `~/.specular/pricing/`). If the download or validation fails, the last usable snapshot stays in effect.
+Specular ships a price table. When estimating cost it checks for updates at most once per 24 hours, with no background process. The only request fetches a fixed [pricing.json](https://raw.githubusercontent.com/specular-org/Specular/codex-pricing/pricing.json) from GitHub. It sends no project, session or model data. The cache lives in `pricing/` in Specular's [data directory](../Usage.md#tool-and-data-directories): `~/.specular/pricing/` for the installed CLI, or `pricing/` in the checkout. If the download or validation fails, the last usable snapshot stays in effect.
 
-Set `SPECULAR_PRICING_AUTO_UPDATE=0` to use only cached or bundled data. This setting does not affect provider access.
+Set `SPECULAR_PRICING_AUTO_UPDATE=off` to use only cached or bundled data. This setting does not affect provider access.
