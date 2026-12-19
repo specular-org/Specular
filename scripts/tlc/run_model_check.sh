@@ -23,6 +23,8 @@ DEADLOCK_CHECK=false
 CONTINUE_ON_ERROR=false
 CDOT_MODE=false
 JSON_DUMPTRACE=""
+TLC_BACKEND="${SPECULAR_TLC_BACKEND:-tlc}"
+IRONTLA_GPU="${SPECULAR_IRONTLA_GPU:-auto}"
 
 # Help function
 usage() {
@@ -45,6 +47,9 @@ usage() {
     echo "  SPECULAR_TLC_MEMORY_LIMIT=SIZE  Aggregate heap + off-heap bound"
     echo "                                  (default: auto, 80% available at first TLC start)"
     echo "  SPECULAR_TLC_WORKER_LIMIT=NUM   Optional aggregate worker bound"
+    echo "  SPECULAR_TLC_BACKEND=tlc|irontla  Model checker backend (default: tlc)"
+    echo "  SPECULAR_IRONTLA_BIN=PATH       Override irontla binary path"
+    echo "  SPECULAR_IRONTLA_GPU=auto|on|off  GPU mode for irontla (default: auto)"
     echo ""
     echo "Model Checking Options:"
     echo "  -d NUM     Max depth (default: 0, no limit)"
@@ -111,6 +116,16 @@ if [ -z "$LOG_FILE" ]; then
     fi
 fi
 
+if [ "$TLC_BACKEND" != "tlc" ] && [ "$TLC_BACKEND" != "irontla" ]; then
+    echo "Error: SPECULAR_TLC_BACKEND must be 'tlc' or 'irontla' (got: '$TLC_BACKEND')." >&2
+    exit 1
+fi
+
+if [ "$TLC_BACKEND" = "irontla" ] && [ -n "$JSON_DUMPTRACE" ]; then
+    echo "Error: -j (-dumptrace) is not supported with SPECULAR_TLC_BACKEND=irontla; use tlc." >&2
+    exit 1
+fi
+
 # Resolve one runtime root for every bundled TLC dependency. A relocated
 # wrapper may be reached through a symlink, while SPECULAR_ROOT points at the
 # installed Specular tree that owns the jars, guard, and worker probe.
@@ -124,13 +139,37 @@ if [ ! -f "$RUNTIME_ROOT/lib/tla2tools.jar" ] \
         echo "Error: cannot resolve SPECULAR_ROOT: $SPECULAR_ROOT"
         exit 1
     }
+elif [ "$TLC_BACKEND" = "irontla" ] \
+    && [ ! -x "$RUNTIME_ROOT/lib/irontla" ] \
+    && [ -n "${SPECULAR_ROOT:-}" ] \
+    && [ -d "$SPECULAR_ROOT" ]; then
+    RUNTIME_ROOT="$(cd "$SPECULAR_ROOT" && pwd)" || {
+        echo "Error: cannot resolve SPECULAR_ROOT: $SPECULAR_ROOT"
+        exit 1
+    }
 fi
-JAR_PATH="$RUNTIME_ROOT/lib/tla2tools.jar"
-COMMUNITY_MODULES="$RUNTIME_ROOT/lib/CommunityModules-deps.jar"
 
-if [ ! -f "$JAR_PATH" ]; then
-    echo "Error: tla2tools.jar not found at $JAR_PATH"
-    exit 1
+IRONTLA_BIN=""
+if [ "$TLC_BACKEND" = "irontla" ]; then
+    if [ -n "${SPECULAR_IRONTLA_BIN:-}" ]; then
+        IRONTLA_BIN="$SPECULAR_IRONTLA_BIN"
+    elif [ -x "$RUNTIME_ROOT/lib/irontla" ]; then
+        IRONTLA_BIN="$RUNTIME_ROOT/lib/irontla"
+    elif command -v irontla >/dev/null 2>&1; then
+        IRONTLA_BIN="$(command -v irontla)"
+    fi
+    if [ -z "$IRONTLA_BIN" ] || [ ! -x "$IRONTLA_BIN" ]; then
+        echo "Error: irontla binary not found. Install via scripts/tlc/install_irontla.sh or set SPECULAR_IRONTLA_BIN." >&2
+        exit 1
+    fi
+else
+    JAR_PATH="$RUNTIME_ROOT/lib/tla2tools.jar"
+    COMMUNITY_MODULES="$RUNTIME_ROOT/lib/CommunityModules-deps.jar"
+
+    if [ ! -f "$JAR_PATH" ]; then
+        echo "Error: tla2tools.jar not found at $JAR_PATH"
+        exit 1
+    fi
 fi
 
 RESOURCE_GUARD="$RUNTIME_ROOT/src/specular/tlc_resources.py"
@@ -161,7 +200,11 @@ fi
 # TLC resolves -workers auto once, at JVM startup. Resolve it with the same JVM
 # API for accounting, but continue passing "auto" to TLC itself.
 if [ "$WORKERS" = "auto" ]; then
-    RESOLVED_WORKERS="$(java "$RUNTIME_ROOT/scripts/tlc/PrintAvailableProcessors.java" 2>/dev/null)"
+    if [ "$TLC_BACKEND" = "irontla" ]; then
+        RESOLVED_WORKERS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || python3 -c 'import os; print(os.cpu_count() or 1)' 2>/dev/null)"
+    else
+        RESOLVED_WORKERS="$(java "$RUNTIME_ROOT/scripts/tlc/PrintAvailableProcessors.java" 2>/dev/null)"
+    fi
 else
     RESOLVED_WORKERS="$WORKERS"
 fi
@@ -218,27 +261,44 @@ fi
 echo "Log File:        $LOG_FILE"
 echo -e "${GREEN}================================${NC}"
 
-# Build TLC command with advanced JVM options
-TLC_CMD=(
-    java
-    -XX:+UseParallelGC
-    -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet
-    "-XX:MaxDirectMemorySize=${OFFHEAP_MEMORY}"
-    "-Xmx${MEMORY}"
-    "-Xms${MEMORY}"
-)
+# Build checker command
+if [ "$TLC_BACKEND" = "irontla" ]; then
+    TLC_CMD=("$IRONTLA_BIN")
+    case "$IRONTLA_GPU" in
+        on|1|true)   TLC_CMD+=(--gpu) ;;
+        off|0|false) TLC_CMD+=(--no-gpu) ;;
+        auto|"")     ;;
+        *)
+            echo "Error: SPECULAR_IRONTLA_GPU must be 'auto', 'on', or 'off' (got: '$IRONTLA_GPU')." >&2
+            exit 1
+            ;;
+    esac
+    if [ -n "${SPECULAR_IRONTLA_FLAGS:-}" ]; then
+        # shellcheck disable=SC2206
+        TLC_CMD+=(${SPECULAR_IRONTLA_FLAGS})
+    fi
+else
+    TLC_CMD=(
+        java
+        -XX:+UseParallelGC
+        -Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet
+        "-XX:MaxDirectMemorySize=${OFFHEAP_MEMORY}"
+        "-Xmx${MEMORY}"
+        "-Xms${MEMORY}"
+    )
 
-# Add cdot support if enabled
-if [ "$CDOT_MODE" = true ]; then
-    TLC_CMD+=(-Dtlc2.tool.impl.Tool.cdot=true)
-fi
+    # Add cdot support if enabled
+    if [ "$CDOT_MODE" = true ]; then
+        TLC_CMD+=(-Dtlc2.tool.impl.Tool.cdot=true)
+    fi
 
-# Add classpath
-CP="$JAR_PATH"
-if [ -f "$COMMUNITY_MODULES" ]; then
-    CP="$COMMUNITY_MODULES:$CP"
+    # Add classpath
+    CP="$JAR_PATH"
+    if [ -f "$COMMUNITY_MODULES" ]; then
+        CP="$COMMUNITY_MODULES:$CP"
+    fi
+    TLC_CMD+=(-cp "$CP" tlc2.TLC)
 fi
-TLC_CMD+=(-cp "$CP" tlc2.TLC)
 
 # Add config file
 TLC_CMD+=(-config "$CONFIG_FILE")
@@ -275,7 +335,7 @@ if [ "$SIMULATE_MODE" = true ]; then
     fi
 else
     # Model checking mode
-    if [ $CHECKPOINT_MINUTES -gt 0 ]; then
+    if [ "$TLC_BACKEND" != "irontla" ] && [ $CHECKPOINT_MINUTES -gt 0 ]; then
         TLC_CMD+=(-checkpoint "$CHECKPOINT_MINUTES")
     fi
 

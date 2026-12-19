@@ -65,12 +65,19 @@ function validate {
     fi
     mkdir -p "${statedir}"
 
+    local cmd
+    if [ "${SPECULAR_TLC_BACKEND:-tlc}" = "irontla" ]; then
+        cmd=("${SPECULAR_IRONTLA_BIN}" -config "${config}" "${spec}" -lncheck final -metadir "${statedir}")
+    else
+        cmd=(java -XX:+UseParallelGC -cp "${tooldir}/tla2tools.jar:${tooldir}/CommunityModules-deps.jar" tlc2.TLC -config "${config}" "${spec}" -lncheck final -metadir "${statedir}" -fpmem 0.9)
+    fi
+
     set -o pipefail
     if [ "${log_to_file}" = "true" ]; then
-        env JSON="${trace}" java -XX:+UseParallelGC -cp "${tooldir}/tla2tools.jar:${tooldir}/CommunityModules-deps.jar" tlc2.TLC -config "${config}" "${spec}" -lncheck final -metadir "${statedir}" -fpmem 0.9 2>&1 | tee "${log}" | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
+        env JSON="${trace}" "${cmd[@]}" 2>&1 | tee "${log}" | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
         local tlc_status=${PIPESTATUS[0]}
     else
-        env JSON="${trace}" java -XX:+UseParallelGC -cp "${tooldir}/tla2tools.jar:${tooldir}/CommunityModules-deps.jar" tlc2.TLC -config "${config}" "${spec}" -lncheck final -metadir "${statedir}" -fpmem 0.9 2>&1 | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
+        env JSON="${trace}" "${cmd[@]}" 2>&1 | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
         local tlc_status=${PIPESTATUS[0]}
     fi
 
@@ -145,7 +152,26 @@ fi
 echo "spec: ${SPEC}"
 echo "config: ${CONFIG}"
 
-install_tlaplus
+TLC_BACKEND="${SPECULAR_TLC_BACKEND:-tlc}"
+if [ "$TLC_BACKEND" = "irontla" ]; then
+    IRONTLA_BIN="${SPECULAR_IRONTLA_BIN:-}"
+    if [ -z "$IRONTLA_BIN" ] && [ -x "${TOOLDIR}/irontla" ]; then
+        IRONTLA_BIN="${TOOLDIR}/irontla"
+    elif [ -z "$IRONTLA_BIN" ] && command -v irontla >/dev/null 2>&1; then
+        IRONTLA_BIN="$(command -v irontla)"
+    fi
+    if [ -z "$IRONTLA_BIN" ] || [ ! -x "$IRONTLA_BIN" ]; then
+        echo "Error: irontla binary not found. Install via scripts/tlc/install_irontla.sh or set SPECULAR_IRONTLA_BIN." >&2
+        exit 1
+    fi
+    export SPECULAR_TLC_BACKEND="irontla"
+    export SPECULAR_IRONTLA_BIN="$IRONTLA_BIN"
+elif [ "$TLC_BACKEND" = "tlc" ]; then
+    install_tlaplus
+else
+    echo "Error: SPECULAR_TLC_BACKEND must be 'tlc' or 'irontla' (got: '$TLC_BACKEND')." >&2
+    exit 1
+fi
 
 total=${#trace_files[@]}
 SECONDS=0
