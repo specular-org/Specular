@@ -5809,26 +5809,23 @@ class TestRepoIsolation(ConfirmCase):
         repo = self._repo()
         cfg, ws = self._repo_cfg(repo, worktree=True)
         f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
-        setup = C.setup_repo
+        setup = C._setup_worktree
 
-        def changed(config: C.ConfirmConfig, finding: C.Finding) -> tuple[str, Callable[[], None]]:
-            result = setup(config, finding)
+        def changed(*args: Any, **kwargs: Any) -> tuple[str, Callable[[], None]]:
+            result = setup(*args, **kwargs)
             (repo / "tracked.txt").write_text("changed during setup\n")
             return result
 
         with (
-            mock.patch.object(C, "setup_repo", side_effect=changed),
-            mock.patch.object(
-                C,
-                "run_agent_blocking",
-                return_value=(0, "Need to patch source to reproduce.\nWORKTREE: REQUEST\n"),
-            ) as agent,
+            mock.patch.object(C, "_setup_worktree", side_effect=changed),
+            mock.patch.object(C, "run_agent_blocking") as agent,
         ):
             outcome = C.run_finding_safe(cfg, f)
-        self.assertEqual(agent.call_count, 1)
+        agent.assert_not_called()
         self.assertEqual(outcome.status, C.INCOMPLETE)
         self.assertFalse((f.fdir / "verdict.json").exists())
         self.assertFalse((f.fdir / "worktree").exists())
+        self.assertFalse(C._shared_worktree_base(cfg).exists())
 
     def test_resume_checkpoint_preserves_original_input_identity(self) -> None:
         repo = self._repo()
@@ -5920,14 +5917,10 @@ class TestRepoIsolation(ConfirmCase):
         f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
         with (
             mock.patch.object(C, "_setup_worktree", side_effect=PermissionError("denied")),
-            mock.patch.object(
-                C,
-                "run_agent_blocking",
-                return_value=(0, "Need writable checkout.\nWORKTREE: REQUEST\n"),
-            ) as run_agent,
+            mock.patch.object(C, "run_agent_blocking") as run_agent,
         ):
             outcome = C.run_finding_safe(cfg, f)
-        self.assertEqual(run_agent.call_count, 1)
+        run_agent.assert_not_called()
         self.assertEqual((outcome.status, outcome.failure_code), (C.INCOMPLETE, 1))
         self.assertIn("worktree isolation failed: denied", (f.fdir / "error.txt").read_text())
         self.assertFalse((f.fdir / "verdict.json").exists())
@@ -5994,12 +5987,14 @@ class TestRepoIsolation(ConfirmCase):
             outcome = C.run_finding_safe(cfg, f)
         self.assertEqual(outcome.status, "NEEDS MORE INFO")
         [(initial_tree, initial_prompt), (tree, prompt)] = seen
-        self.assertEqual(initial_tree.resolve(), repo.resolve())
+        self.assertTrue(C._is_shared_worktree_path(cfg, initial_tree))
+        self.assertIn("Specular snapshot of the source", initial_prompt)
         self.assertIn(C.WORKTREE_REQUEST, initial_prompt)
         self.assertTrue(tree.is_relative_to(f.fdir.absolute()))
         self.assertIn("Specular snapshot of the source", prompt)
         self.assertEqual(source.read_text(), "original\n")
         self.assertFalse((repo / ".git").exists())
+        self.assertFalse(initial_tree.exists())
 
     def test_source_outside_a_commit_gets_isolated_snapshot_worktrees(self) -> None:
         for layout in ("plain", "uncommitted", "ignored", "ignored-parent"):
@@ -6211,7 +6206,7 @@ class TestRepoIsolation(ConfirmCase):
         finally:
             cleanup()
 
-    def test_read_only_finding_stays_on_source_checkout_without_creating_worktree(self) -> None:
+    def test_read_only_finding_uses_shared_worktree_without_per_finding_worktree(self) -> None:
         repo = self._repo()
         worktrees_before = self._worktree_list(repo)
         cfg, ws = self._repo_cfg(repo, worktree=True)
@@ -6226,9 +6221,10 @@ class TestRepoIsolation(ConfirmCase):
             outcome = C.run_finding_safe(cfg, f)
         self.assertEqual(outcome.status, "ENV_LIMITED")
         [(seen_repo, prompt)] = seen
-        self.assertEqual(seen_repo.resolve(), repo.resolve())
+        self.assertTrue(C._is_shared_worktree_path(cfg, seen_repo))
         self.assertIn(C.WORKTREE_REQUEST, prompt)
         self.assertFalse((f.fdir / "worktree").exists())
+        self.assertFalse(seen_repo.exists())
         self.assertEqual(self._worktree_list(repo), worktrees_before)
 
     def test_worktree_created_on_demand_and_resumes_native_session(self) -> None:
@@ -6261,7 +6257,7 @@ class TestRepoIsolation(ConfirmCase):
         first_prompt, first_resume, first_repo = calls[0]
         second_prompt, second_resume, second_repo = calls[1]
         self.assertIsNone(first_resume)
-        self.assertEqual(first_repo.resolve(), repo.resolve())
+        self.assertTrue(C._is_shared_worktree_path(cfg, first_repo))
         self.assertIn(C.WORKTREE_REQUEST, first_prompt)
         self.assertEqual(second_resume, f.fdir / "turn01_A.resume.json")
         self.assertTrue(second_repo.is_relative_to(f.fdir.absolute()))
@@ -6269,6 +6265,7 @@ class TestRepoIsolation(ConfirmCase):
         self.assertNotIn("Previous read-only turn log:", second_prompt)
         self.assertEqual((repo / "tracked.txt").read_text(), "base\n")
         self.assertEqual((second_repo / "tracked.txt").read_text(), "patched in worktree\n")
+        self.assertFalse(first_repo.exists())
 
     def test_worktree_continuation_without_native_session_includes_fallback_context(self) -> None:
         repo = self._repo()
@@ -6386,8 +6383,8 @@ class TestRepoIsolation(ConfirmCase):
             outcome = C.run_finding_safe(cfg, f)
         self.assertEqual(outcome.status, "ENV_LIMITED")
         self.assertEqual(len(repos_seen), 3)
-        self.assertEqual(repos_seen[0].resolve(), repo.resolve())
-        self.assertEqual(repos_seen[1].resolve(), repo.resolve())
+        self.assertTrue(C._is_shared_worktree_path(cfg, repos_seen[0]))
+        self.assertEqual(repos_seen[1].resolve(), repos_seen[0].resolve())
         self.assertTrue(repos_seen[2].is_relative_to(f.fdir.absolute()))
 
     def test_repeated_worktree_request_after_provisioning_fails_without_looping(self) -> None:
@@ -6435,6 +6432,210 @@ class TestRepoIsolation(ConfirmCase):
                 f.fdir / "turn01_A-worktree.resume.json",
             ],
         )
+
+    def test_parallel_findings_share_one_read_only_worktree_and_clean_it_up(self) -> None:
+        ws = self.seed(
+            "T",
+            [
+                {"id": "MC-1", "source": "model-checking", "title": "read-only", "summary": "s1"},
+                {"id": "MC-2", "source": "model-checking", "title": "needs-write", "summary": "s2"},
+            ],
+        )
+        repo = _git_repo(Path(self.tmp) / "repo")
+        cfg = C.ConfirmConfig(
+            name="T",
+            ws=ws,
+            adapter=Path("/x"),
+            repo_dir=str(repo),
+            worktree=True,
+            max_parallel=2,
+        )
+        seen: dict[str, list[Path]] = {"MC-1": [], "MC-2": []}
+
+        def agent(
+            _adapter: Path, _prompt: str, _prompt_file: Path, log_file: Path, **_kwargs: object
+        ) -> tuple[int, str]:
+            fid = log_file.parent.name
+            tree = Path(cfg._finding_leases[fid].repo_for_agent)
+            seen[fid].append(tree)
+            if fid == "MC-2" and len(seen[fid]) == 1:
+                return 0, "Need writable checkout.\nWORKTREE: REQUEST\n"
+            if fid == "MC-2":
+                (tree / "tracked.txt").write_text("mc2 mutation\n")
+            return 0, _response("ENV_LIMITED")
+
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+
+        self.assertEqual(len(seen["MC-1"]), 1)
+        self.assertEqual(len(seen["MC-2"]), 2)
+        self.assertEqual(seen["MC-1"][0].resolve(), seen["MC-2"][0].resolve())
+        self.assertTrue(C._is_shared_worktree_path(cfg, seen["MC-1"][0]))
+        self.assertFalse(seen["MC-1"][0].exists())
+        self.assertFalse((ws.work_dir("T") / "confirmation" / "MC-1" / "worktree").exists())
+        self.assertTrue((ws.work_dir("T") / "confirmation" / "MC-2" / "worktree").is_dir())
+        self.assertEqual(
+            (ws.work_dir("T") / "confirmation" / "MC-2" / "worktree" / "tracked.txt").read_text(), "mc2 mutation\n"
+        )
+        self.assertEqual((repo / "tracked.txt").read_text(), "base\n")
+
+    def test_user_edits_during_phase4_do_not_break_on_demand_worktree(self) -> None:
+        repo = self._repo()
+        (repo / "local.txt").write_text("original untracked\n")
+        cfg, ws = self._repo_cfg(repo, worktree=True)
+        f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
+        original_fp = C._verdict_fingerprint(cfg, f)
+        observed: list[tuple[str, str]] = []
+
+        def agent(_adapter: Path, _prompt: str, *_args: object, **_kwargs: object) -> tuple[int, str]:
+            tree = Path(cfg._finding_leases[f.id].repo_for_agent)
+            observed.append(((tree / "tracked.txt").read_text(), (tree / "local.txt").read_text()))
+            if len(observed) == 1:
+                # User edits and commits in their own checkout while confirmation is running.
+                (repo / "tracked.txt").write_text("user edit\n")
+                self._commit(repo, "tracked.txt")
+                (repo / "local.txt").write_text("user untracked edit\n")
+                return 0, "Need writable checkout.\nWORKTREE: REQUEST\n"
+            (tree / "tracked.txt").write_text("agent patch\n")
+            return 0, _response("ENV_LIMITED")
+
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            outcome = C.run_finding_safe(cfg, f)
+
+        self.assertEqual(outcome.status, "ENV_LIMITED")
+        self.assertEqual(observed, [("base\n", "original untracked\n"), ("base\n", "original untracked\n")])
+        self.assertEqual(json.loads((f.fdir / "verdict.json").read_text())["fingerprint"], original_fp)
+        # Later run sees the user's edits and misses the cache.
+        self.assertIsNone(C._load_verdict(f, cfg))
+        self.assertEqual((repo / "tracked.txt").read_text(), "user edit\n")
+
+    def test_user_edits_to_non_git_source_do_not_break_on_demand_snapshot_worktree(self) -> None:
+        repo = Path(self.tmp) / "plain-edit"
+        repo.mkdir()
+        (repo / "source.c").write_text("v1\n")
+        cfg, ws = self._repo_cfg(repo, worktree=True)
+        f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
+        seen: list[str] = []
+
+        def agent(_adapter: Path, _prompt: str, *_args: object, **_kwargs: object) -> tuple[int, str]:
+            tree = Path(cfg._finding_leases[f.id].repo_for_agent)
+            seen.append((tree / "source.c").read_text())
+            if len(seen) == 1:
+                (repo / "source.c").write_text("v2 by user\n")
+                return 0, "WORKTREE: REQUEST\n"
+            (tree / "source.c").write_text("patched\n")
+            return 0, _response("ENV_LIMITED")
+
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            outcome = C.run_finding_safe(cfg, f)
+
+        self.assertEqual(outcome.status, "ENV_LIMITED")
+        self.assertEqual(seen, ["v1\n", "v1\n"])
+        self.assertEqual((repo / "source.c").read_text(), "v2 by user\n")
+
+    def test_stale_worktree_log_is_ignored_when_rerun_stays_read_only(self) -> None:
+        repo = self._repo()
+        cfg, ws = self._repo_cfg(repo, worktree=True)
+        cfg.debate = True
+        cfg.rounds = 1
+        f = C.Finding({"id": "MC-1", "source": "model-checking"}, ws.work_dir("T") / "confirmation" / "MC-1")
+        f.fdir.mkdir(parents=True)
+        stale_log = f.fdir / "turn01_A-worktree.log"
+        stale_log.write_text("stale worktree log from an older run\n")
+        stale_resume = f.fdir / "turn01_A-worktree.resume.json"
+        stale_resume.write_text('{"session": "stale"}\n')
+
+        def agent(
+            _adapter: Path,
+            _prompt: str,
+            _prompt_file: Path,
+            log_file: Path,
+            **_kwargs: object,
+        ) -> tuple[int, str]:
+            text = _response("ENV_LIMITED")
+            log_file.write_text(text)
+            return 0, text
+
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            outcome = C.run_finding_safe(cfg, f)
+
+        self.assertEqual(outcome.status, "ENV_LIMITED")
+        debate_text = (f.fdir / "debate.md").read_text()
+        self.assertIn("turn01_A.log", debate_text)
+        self.assertNotIn("turn01_A-worktree.log", debate_text)
+
+    def test_manual_resume_on_shared_worktree_then_escalates_on_demand(self) -> None:
+        ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
+        root = Path(self.tmp)
+        repo = _git_repo(root / "repo")
+        adapter = root / "shared-wt-resume.sh"
+        adapter.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "prompt= log= resume=\n"
+            'for arg do case "$arg" in\n'
+            "  --prompt-file=*) prompt=${arg#*=} ;;\n"
+            "  --log=*) log=${arg#*=} ;;\n"
+            "  --resume-state=*) resume=${arg#*=} ;;\n"
+            "esac; done\n"
+            'case "$(basename "$prompt")" in\n'
+            "  turn01_A.prompt.md)\n"
+            '    printf x >> "$CAPTURE/a-count"\n'
+            '    attempt=$(wc -c < "$CAPTURE/a-count" | tr -d " ")\n'
+            '    if [ "$attempt" -eq 1 ]; then\n'
+            "      repo=$(sed -n 's/^- Source repo (build\\/run here): //p' \"$prompt\" | head -n 1)\n"
+            '      printf \'%s\\n\' "$repo" > "$CAPTURE/shared-repo"\n'
+            '      printf s1 > "$resume"\n'
+            '      printf "rate limited\\n" > "$log"\n'
+            "      exit 75\n"
+            "    fi\n"
+            '    test "$(cat "$resume")" = s1\n'
+            '    printf "Need writable checkout.\\nWORKTREE: REQUEST\\n" > "$log"\n'
+            "    ;;\n"
+            "  turn01_A-worktree.prompt.md)\n"
+            '    test "$(cat "$resume")" = s1\n'
+            "    repo=$(sed -n 's/^- Source repo (build\\/run here): //p' \"$prompt\" | head -n 1)\n"
+            '    printf \'%s\\n\' "$repo" > "$CAPTURE/wt-repo"\n'
+            '    printf patched > "$repo/tracked.txt"\n'
+            '    printf \'%s\\n\' "$ADAPTER_SUCCESS_TEXT" > "$log"\n'
+            "    ;;\n"
+            "  *) exit 97 ;;\n"
+            "esac\n"
+        )
+        adapter.chmod(0o755)
+        resumelib.initialize_run(root)
+        resumelib.save_configuration(root, {"agent": adapter.stem})
+        cfg = C.ConfirmConfig(name="T", ws=ws, adapter=adapter, repo_dir=str(repo), worktree=True, max_parallel=1)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CAPTURE": str(root),
+                "ADAPTER_SUCCESS_TEXT": _response("ENV_LIMITED"),
+                resumelib.INVOCATION_ENV: "invocation-1",
+            },
+            clear=False,
+        ):
+            os.environ.pop(resumelib.MANUAL_ENV, None)
+            os.environ.pop(resumelib.FRESH_ENV, None)
+            self.assertEqual(C.run_parallel_confirmation(cfg), 75)
+            shared_repo = Path((root / "shared-repo").read_text().strip())
+            self.assertTrue(shared_repo.is_dir())
+
+            os.environ[resumelib.INVOCATION_ENV] = "invocation-2"
+            _start_new_process(self)
+            os.environ[resumelib.MANUAL_ENV] = "1"
+            resumed_cfg = C.ConfirmConfig(
+                name="T", ws=ws, adapter=adapter, repo_dir=str(repo), worktree=True, max_parallel=1
+            )
+            self.assertEqual(C.run_parallel_confirmation(resumed_cfg), 0)
+
+        wt_repo = Path((root / "wt-repo").read_text().strip())
+        self.assertEqual((root / "a-count").read_text(), "xx")
+        self.assertNotEqual(wt_repo.resolve(), shared_repo.resolve())
+        self.assertFalse(shared_repo.exists())
+        self.assertTrue(wt_repo.is_dir())
+        self.assertEqual((wt_repo / "tracked.txt").read_text(), "patched")
+        self.assertEqual((repo / "tracked.txt").read_text(), "base\n")
 
 
 if __name__ == "__main__":
