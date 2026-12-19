@@ -1416,15 +1416,16 @@ class Pipeline:
             self.claude_alias = alias
 
         stored_agy_project = raw.get("agy_project")
-        if stored_agy_project is not None and not isinstance(stored_agy_project, str):
+        if "agy_project" in raw and not isinstance(stored_agy_project, str):
             raise resumelib.ResumeError("invalid stored agy_project")
-        if self._agy_project_given:
-            if not allow_overrides and (self.agy_project or None) != stored_agy_project:
-                raise resumelib.ResumeError(
-                    f"this run uses Antigravity project {stored_agy_project!r}; pass --fresh-context to change it"
-                )
-        elif stored_agy_project is not None:
-            self.agy_project = stored_agy_project
+        if self._uses_agy():
+            if self._agy_project_given:
+                if not allow_overrides and self.agy_project != (stored_agy_project or ""):
+                    raise resumelib.ResumeError(
+                        f"this run uses Antigravity project {stored_agy_project!r}; pass --fresh-context to change it"
+                    )
+            elif stored_agy_project is not None:
+                self.agy_project = stored_agy_project
 
         confirmation_mode_overridden = self._confirm_legacy_given or self._confirm_debate_given
         for field, given, attr in (
@@ -2003,6 +2004,8 @@ class Pipeline:
         resource_rc = self._restore_run_resource_config()
         if resource_rc is not None:
             return fail(resource_rc)
+        # Save and launch with the same project, even when the saved choice is the CLI default.
+        self.agy_project = self._resolved_agy_project()
         self._write_run_meta()
         if self.fresh_context or not (self._attached_existing_run or ambient_existing_run):
             try:
@@ -2255,14 +2258,22 @@ class Pipeline:
     def _uses_agy(self) -> bool:
         if self.agent_routing is None and self._restored_routes is None:
             return self.agent == "agy"
-        return any(selection.agent == "agy" for selection in self._route_selections().values())
+        return any(
+            self._agent_selection(phase, fallback=fallback).agent == "agy"
+            for phase, fallback in self._route_specs().values()
+        )
 
     def _resolved_agy_project(self) -> str | None:
+        # None means no agy route. An empty string explicitly selects the CLI default.
+        if not self._uses_agy():
+            return None
         if self.agy_project is not None:
-            return self.agy_project or None
-        if self._uses_agy():
-            return os.environ.get("AGY_PROJECT") or None
-        return None
+            return self.agy_project
+        return os.environ.get("AGY_PROJECT", "")
+
+    def _agy_project_args(self, selection: AgentSelection) -> list[str]:
+        project = self._resolved_agy_project() if selection.agent == "agy" else None
+        return [f"--agy-project={project}"] if project is not None else []
 
     # ── utilities ──
     def extract_names(self) -> list[str]:
@@ -3625,7 +3636,7 @@ class Pipeline:
             f"--transient-resumes={self.transient_resumes}",
             f"--agent={selection.agent}",
             f"--claude-alias={self.claude_alias}",
-            *([f"--agy-project={self.agy_project}"] if self.agy_project is not None else []),
+            *self._agy_project_args(selection),
             *self._model_effort_args(selection),
         ]
         if with_artifact and self._artifact_given and not self.keep_original:
@@ -3827,7 +3838,7 @@ class Pipeline:
             phase,
             f"--agent={selection.agent}",
             f"--claude-alias={self.claude_alias}",
-            *([f"--agy-project={self.agy_project}"] if self.agy_project is not None else []),
+            *self._agy_project_args(selection),
             f"--policy-retries={self.policy_retries}",
             f"--transient-resumes={self.transient_resumes}",
             *self._model_effort_args(selection),

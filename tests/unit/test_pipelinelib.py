@@ -2131,6 +2131,33 @@ class TestAgentRouting(TmpCwd):
             self.assertNotIn("agy_project", codex_meta)
             self.assertNotIn("agy_project", codex_meta["resume_configuration"])
 
+    def test_agy_default_project_is_preserved_on_resume(self) -> None:
+        for original_args, original_env in [(["--agy-project="], "ignored"), ([], "")]:
+            with self.subTest(original_args=original_args):
+                original = pl.Pipeline()
+                with mock.patch.dict(os.environ, {"AGY_PROJECT": original_env}):
+                    self.assertIsNone(original.parse_args(["--agent=agy", *original_args, "t"]))
+                    saved = original._resume_configuration_document()
+                self.assertEqual(saved.get("agy_project"), "")
+
+                with mock.patch.dict(os.environ, {"AGY_PROJECT": "different"}):
+                    restored = pl.Pipeline()
+                    self.assertIsNone(restored.parse_args(["--run-id=run-proj"]))
+                    restored._restore_resume_configuration(saved)
+                    self.assertIn("--agy-project=", restored._phase_args(["t"], phase="confirm"))
+
+    def test_legacy_resume_without_agy_project_keeps_environment_fallback(self) -> None:
+        original = pl.Pipeline()
+        self.assertIsNone(original.parse_args(["--agent=agy", "t"]))
+        saved = original._resume_configuration_document()
+        saved.pop("agy_project", None)
+
+        with mock.patch.dict(os.environ, {"AGY_PROJECT": "legacy-fallback"}):
+            restored = pl.Pipeline()
+            self.assertIsNone(restored.parse_args(["--run-id=run-proj"]))
+            restored._restore_resume_configuration(saved)
+            self.assertEqual(restored._resolved_agy_project(), "legacy-fallback")
+
 
 class TestPhaseParallelArgs(TmpCwd):
     def capture_main(self, p: pl.Pipeline) -> dict[str, list[str]]:

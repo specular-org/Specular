@@ -241,7 +241,8 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-abc",
     assert stdin_msg2["message"]["content"].count("NEVER SKIP CHECKS") == 1
 
 
-def test_agy_adapter_project_flag_env_reset_and_resume(tmp_path: Path) -> None:
+@pytest.mark.parametrize("resume_project", ["my-proj", ""])
+def test_agy_adapter_project_flag_env_reset_and_resume(tmp_path: Path, resume_project: str) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     capture = tmp_path / "capture.json"
@@ -287,11 +288,11 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-proj"
         [
             str(ADAPTER_SH),
             "--prompt=cont",
-            "--agy-project=my-proj",
+            f"--agy-project={resume_project}",
             f"--log={log_path}",
             f"--resume-state={resume_state}",
         ],
-        env=base_env,
+        env={**base_env, "AGY_PROJECT": "different-project"},
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -301,6 +302,7 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-proj"
     rec2 = json.loads(capture.read_text(encoding="utf-8"))
     assert "--conversation" in rec2["argv"]
     assert "--project" not in rec2["argv"]
+    assert rec2["agy_project_env"] is None
 
     # AGY_PROJECT env var is used when --agy-project is omitted and stripped from child env.
     env_proj = {**base_env, "AGY_PROJECT": "env-proj"}
