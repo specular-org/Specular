@@ -99,6 +99,8 @@ _LEGACY_DIFF_ABBREVS = range(7, 13)
 _CANDIDATE_CACHE = ".candidates-cache.json"
 
 _VERDICT_RE = re.compile(r"^\s*VERDICT:\s*(.+?)\s*$", re.MULTILINE)
+WORKTREE_REQUEST = "WORKTREE: REQUEST"
+_WORKTREE_REQUEST_RE = re.compile(r"^\s*WORKTREE:\s*REQUEST\s*$", re.IGNORECASE)
 _MIN_EVIDENCE_CHARS = 20
 _rr_lock = threading.RLock()
 _print_lock = threading.Lock()
@@ -171,6 +173,14 @@ def parse_verdict(text: str) -> str | None:
     return raw if raw in CANON else None
 
 
+def parse_worktree_request(text: str) -> bool:
+    """Whether the agent ended its response with a plain-text ``WORKTREE: REQUEST`` line."""
+    for line in reversed((text or "").splitlines()):
+        if line.strip():
+            return _WORKTREE_REQUEST_RE.fullmatch(line) is not None
+    return False
+
+
 @dataclass
 class Finding:
     data: dict[str, Any]
@@ -204,6 +214,16 @@ class _RepairTurn:
 
 
 @dataclass
+class _WorktreeContinuation:
+    """Resume a turn in a newly provisioned isolated worktree after a write request."""
+
+    turn: int
+    role: str
+    prompt_digest: str
+    repo: str
+
+
+@dataclass
 class _VerdictFix:
     """Keep the original response while its session corrects only the verdict line."""
 
@@ -212,6 +232,7 @@ class _VerdictFix:
     prompt_digest: str
     original: str
     evidence: dict[str, str]
+    session_role: str = ""
 
 
 @dataclass
@@ -237,12 +258,15 @@ class _FindingLease:
     source_repo: str = ""
     fingerprint: str = ""
     state_path: Path | None = None
+    has_worktree: bool = False
     initialized: bool = False
     repair_retry_used: bool = False
     completed_turns: dict[tuple[int, str], _CompletedTurn] = field(default_factory=dict)
     turn_cwds: dict[tuple[int, str], Path] = field(default_factory=dict)
+    turn_repos: dict[tuple[int, str], str] = field(default_factory=dict)
     repair_turns: dict[tuple[int, str], _RepairTurn] = field(default_factory=dict)
     no_correction_drafts: dict[tuple[int, str], str] = field(default_factory=dict)
+    worktree_continuation: _WorktreeContinuation | None = None
     verdict_fix: _VerdictFix | None = None
     issue_fix: _IssueFix | None = None
     _run_lock: Any = field(default_factory=threading.RLock, repr=False, compare=False)
@@ -268,10 +292,11 @@ def _lease_atomic_write(path: Path, value: dict[str, Any]) -> None:
 
 
 def _turn_result_file(cfg: ConfirmConfig, f: Finding, turn_no: int, role: str, text: str) -> Path:
-    log = f.fdir / f"turn{turn_no:02d}_{role}.log"
-    result = log.with_name(f"{log.stem}.last-message.txt") if cfg.adapter.stem == "codex" else log
-    if result.is_file() and result.read_text(errors="replace") == text:
-        return result
+    for candidate_role in (f"{role}-worktree", role):
+        log = f.fdir / f"turn{turn_no:02d}_{candidate_role}.log"
+        result = log.with_name(f"{log.stem}.last-message.txt") if cfg.adapter.stem == "codex" else log
+        if result.is_file() and result.read_text(errors="replace") == text:
+            return result
     # Unit embedders may replace the adapter primitive without creating its
     # normal result file. Keep one uniform durable result in that case.
     result = f.fdir / f"turn{turn_no:02d}_{role}.accepted.txt"
@@ -321,13 +346,16 @@ def _persist_lease(cfg: ConfirmConfig, f: Finding, lease: _FindingLease) -> None
         "fingerprint": lease.fingerprint,
         "source_repo": lease.source_repo or (str(Path(cfg.repo_dir).absolute()) if cfg.repo_dir else ""),
         "repo_for_agent": lease.repo_for_agent,
-        "worktree": bool(cfg.worktree and cfg.repo_dir),
+        "worktree": lease.has_worktree,
         "initialized": lease.initialized,
         "repair_retry_used": lease.repair_retry_used,
         "completed_turns": completed,
         "turn_cwds": [
             {"turn": turn, "role": role, "path": str(path.absolute())}
             for (turn, role), path in sorted(lease.turn_cwds.items())
+        ],
+        "turn_repos": [
+            {"turn": turn, "role": role, "repo": repo} for (turn, role), repo in sorted(lease.turn_repos.items())
         ],
         "repair_turns": repair_turns,
         "no_correction_drafts": [
@@ -338,6 +366,9 @@ def _persist_lease(cfg: ConfirmConfig, f: Finding, lease: _FindingLease) -> None
             }
             for (previous_turn, previous_role), draft_digest in sorted(lease.no_correction_drafts.items())
         ],
+        "worktree_continuation": (
+            asdict(lease.worktree_continuation) if lease.worktree_continuation is not None else None
+        ),
         "verdict_fix": asdict(lease.verdict_fix) if lease.verdict_fix is not None else None,
         "issue_fix": (
             None
@@ -395,7 +426,7 @@ def _load_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
     current_source = str(Path(cfg.repo_dir).absolute()) if cfg.repo_dir else ""
     if source_repo != current_source:
         raise ConfirmationFailed(f"{f.id}: retained source repository no longer matches")
-    if retained_worktree != bool(cfg.worktree and cfg.repo_dir):
+    if retained_worktree and not bool(cfg.worktree and cfg.repo_dir):
         raise ConfirmationFailed(f"{f.id}: retained worktree mode no longer matches")
     if retained_worktree:
         repo_path = _safe_retained_path(Path(repo_for_agent), f.fdir.absolute(), "worktree")
@@ -427,20 +458,42 @@ def _load_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
         source_repo=source_repo,
         fingerprint=fingerprint,
         state_path=path,
+        has_worktree=retained_worktree,
     )
     lease.initialized = initialized
     lease.repair_retry_used = repair_retry_used
     raw_cwds = value.get("turn_cwds", [])
+    raw_turn_repos = value.get("turn_repos", [])
     raw_completed = value.get("completed_turns", [])
     raw_repairs = value.get("repair_turns", [])
     raw_no_corrections = value.get("no_correction_drafts")
     if (
         not isinstance(raw_cwds, list)
+        or not isinstance(raw_turn_repos, list)
         or not isinstance(raw_completed, list)
         or not isinstance(raw_repairs, list)
         or not isinstance(raw_no_corrections, list)
     ):
         raise ConfirmationFailed(f"{f.id}: invalid Phase 4 resume checkpoint lists")
+    valid_turn_repos = {source_repo, repo_for_agent}
+    for item in raw_turn_repos:
+        if not isinstance(item, dict):
+            raise ConfirmationFailed(f"{f.id}: invalid retained turn repo")
+        turn = item.get("turn")
+        role = item.get("role")
+        raw_repo = item.get("repo")
+        if (
+            not isinstance(turn, int)
+            or isinstance(turn, bool)
+            or turn < 1
+            or role not in {"A", "B", "A-repair"}
+            or not isinstance(raw_repo, str)
+            or raw_repo not in valid_turn_repos
+        ):
+            raise ConfirmationFailed(f"{f.id}: invalid retained turn repo")
+        if (turn, role) in lease.turn_repos:
+            raise ConfirmationFailed(f"{f.id}: duplicate retained turn repo")
+        lease.turn_repos[(turn, role)] = raw_repo
     for item in raw_cwds:
         if not isinstance(item, dict):
             raise ConfirmationFailed(f"{f.id}: invalid retained turn cwd")
@@ -569,11 +622,31 @@ def _load_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
             verdict,
             disabled,
         )
+    raw_wt = value.get("worktree_continuation")
+    if raw_wt is not None:
+        if not isinstance(raw_wt, dict):
+            raise ConfirmationFailed(f"{f.id}: invalid worktree continuation checkpoint")
+        wt_turn, wt_role = raw_wt.get("turn"), raw_wt.get("role")
+        if (
+            type(wt_turn) is not int
+            or wt_turn < 1
+            or wt_role not in ("A", "B")
+            or (wt_turn, wt_role) not in lease.turn_cwds
+            or (wt_turn, wt_role) in lease.completed_turns
+            or not isinstance(raw_wt.get("prompt_digest"), str)
+            or raw_wt.get("repo") != lease.repo_for_agent
+            or not lease.has_worktree
+            or value.get("verdict_fix") is not None
+            or value.get("issue_fix") is not None
+        ):
+            raise ConfirmationFailed(f"{f.id}: invalid worktree continuation checkpoint")
+        lease.worktree_continuation = _WorktreeContinuation(wt_turn, wt_role, raw_wt["prompt_digest"], raw_wt["repo"])
     raw_fix = value.get("verdict_fix")
     if raw_fix is not None:
         if not isinstance(raw_fix, dict):
             raise ConfirmationFailed(f"{f.id}: invalid verdict correction checkpoint")
         turn, role = raw_fix.get("turn"), raw_fix.get("role")
+        session_role = raw_fix.get("session_role", "")
         if (
             type(turn) is not int
             or role not in ("A", "B")
@@ -581,11 +654,15 @@ def _load_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
             or (turn, role) in lease.completed_turns
             or not isinstance(raw_fix.get("prompt_digest"), str)
             or not isinstance(raw_fix.get("original"), str)
+            or not isinstance(session_role, str)
+            or session_role not in ("", role, f"{role}-worktree")
             or not _valid_evidence_snapshot(f, raw_fix.get("evidence"))
             or value.get("issue_fix") is not None
         ):
             raise ConfirmationFailed(f"{f.id}: invalid verdict correction checkpoint")
-        lease.verdict_fix = _VerdictFix(turn, role, raw_fix["prompt_digest"], raw_fix["original"], raw_fix["evidence"])
+        lease.verdict_fix = _VerdictFix(
+            turn, role, raw_fix["prompt_digest"], raw_fix["original"], raw_fix["evidence"], session_role
+        )
     raw_issue_fix = value.get("issue_fix")
     if raw_issue_fix is not None:
         worker_turn = raw_issue_fix.get("worker_turn") if isinstance(raw_issue_fix, dict) else None
@@ -759,8 +836,10 @@ class ConfirmConfig:
                 return
             lease.completed_turns.clear()
             lease.turn_cwds.clear()
+            lease.turn_repos.clear()
             lease.repair_turns.clear()
             lease.no_correction_drafts.clear()
+            lease.worktree_continuation = None
             lease.verdict_fix = None
             lease.issue_fix = None
             if not retain_worktree:
@@ -802,17 +881,41 @@ class Outcome:
 # ── prompt builders ──────────────────────────────────────────────────────────
 
 
-def _context(cfg: ConfirmConfig, f: Finding, repo_for_agent: str) -> str:
-    wd = cfg.ws.work_dir(cfg.name).absolute()
+def _is_isolated_worktree(f: Finding, repo: Path) -> bool:
+    """Whether *repo* is a per-finding isolated worktree under ``f.fdir``."""
+    try:
+        return repo.resolve().is_relative_to(f.fdir.resolve())
+    except OSError:
+        return False
+
+
+def _repo_context_value(cfg: ConfirmConfig, f: Finding, repo_for_agent: str) -> str:
     repo = repo_for_agent
-    if repo and _is_snapshot_worktree(cfg, Path(repo)):
+    if not repo:
+        return repo
+    if _is_snapshot_worktree(cfg, Path(repo)):
         # Part of the value, not the template, so verdicts cached under the
         # current prompt files stay valid.
-        repo += (
+        return repo + (
             "\n  - This checkout comes from a Specular snapshot of the source. Its Git history"
             " contains only that snapshot, not the project's history; look for earlier reports"
             " and fixes in the issue tracker."
         )
+    if cfg.worktree and not _is_isolated_worktree(f, Path(repo)):
+        return repo + (
+            "\n  - This checkout is the shared source tree (read-only): do not edit files or run"
+            " builds that write into it. Stay here for read-only investigation and external repro"
+            " scripts. If you need to edit source files or run an in-tree build/test, end your"
+            f" response with a single plain-text line `{WORKTREE_REQUEST}` (without a `VERDICT:`"
+            " line) and the dispatcher will create an isolated writable worktree and continue your"
+            " session."
+        )
+    return repo
+
+
+def _context(cfg: ConfirmConfig, f: Finding, repo_for_agent: str) -> str:
+    wd = cfg.ws.work_dir(cfg.name).absolute()
+    repo = _repo_context_value(cfg, f, repo_for_agent)
     return render(
         "confirmation/context",
         finding_json=json.dumps(f.data, indent=2, ensure_ascii=False),
@@ -861,6 +964,31 @@ def prompt_reproduce(cfg: ConfirmConfig, f: Finding, repo: str) -> str:
         )
         + _worker_notes(cfg, f)
         + cfg.prompt_extra
+    )
+
+
+def prompt_worktree_ready(
+    cfg: ConfirmConfig,
+    f: Finding,
+    repo: str,
+    *,
+    resumed: bool,
+    previous_log: Path,
+) -> str:
+    fallback_context = ""
+    if not resumed:
+        fallback_context = (
+            f"\nPrevious read-only turn log: {previous_log.absolute()}\n\n"
+            + _context(cfg, f, repo)
+            + _worker_notes(cfg, f)
+            + cfg.prompt_extra
+        )
+    return render(
+        "confirmation/worktree-ready",
+        finding_id=f.id,
+        repo=_repo_context_value(cfg, f, repo),
+        canon=" / ".join(CANON),
+        fallback_context=fallback_context,
     )
 
 
@@ -1011,11 +1139,54 @@ def run_turn(
 def _run_verdict_turn(
     cfg: ConfirmConfig, f: Finding, role: str, turn_no: int, prompt: str, *, cwd: Path, lease: _FindingLease
 ) -> tuple[str | None, str]:
-    """Ask the original worker once for a missing verdict, retaining its evidence."""
+    """Run a verdict turn, provisioning a worktree on demand and recovering a missing verdict once."""
+    prompt_digest = _turn_prompt_digest(prompt)
     fix = lease.verdict_fix
-    session = f.fdir / f"turn{turn_no:02d}_{role}.resume.json"
+    wt_cont = lease.worktree_continuation
+    session_role = role
     if fix is None or (turn_no, role) in lease.completed_turns:
-        status, text = run_turn(cfg, f, role, turn_no, prompt, cwd=cwd, lease=lease)
+        if wt_cont is None or (turn_no, role) in lease.completed_turns:
+            status, text = run_turn(cfg, f, role, turn_no, prompt, cwd=cwd, lease=lease)
+            if (
+                status is None
+                and parse_worktree_request(text)
+                and cfg.worktree
+                and cfg.repo_dir
+                and not cfg.dry_run
+                and not lease.has_worktree
+            ):
+                wt = _ensure_worktree(cfg, f, lease)
+                wt_cont = _WorktreeContinuation(turn_no, role, prompt_digest, wt)
+                lease.worktree_continuation = wt_cont
+                _persist_lease(cfg, f, lease)
+        if wt_cont is not None and (turn_no, role) not in lease.completed_turns:
+            if (wt_cont.turn, wt_cont.role, wt_cont.prompt_digest) != (turn_no, role, prompt_digest):
+                raise ConfirmationFailed(f"{f.id}: worktree continuation no longer matches the original turn")
+            base_session = f.fdir / f"turn{turn_no:02d}_{role}.resume.json"
+            resume_session = base_session if base_session.is_file() and not base_session.is_symlink() else None
+            continuation_role = f"{role}-worktree"
+            continuation_prompt = prompt_worktree_ready(
+                cfg,
+                f,
+                wt_cont.repo,
+                resumed=resume_session is not None,
+                previous_log=f.fdir / f"turn{turn_no:02d}_{role}.log",
+            )
+            status, text = run_turn(
+                cfg,
+                f,
+                continuation_role,
+                turn_no,
+                continuation_prompt,
+                cwd=cwd,
+                lease=lease,
+                resume_from=resume_session,
+            )
+            cfg.clear_policy_states(("finding", f.id, str(turn_no), continuation_role))
+            lease.worktree_continuation = None
+            _persist_lease(cfg, f, lease)
+            session_role = continuation_role
+        session = f.fdir / f"turn{turn_no:02d}_{session_role}.resume.json"
         if (
             status is not None
             or len(_without_verdict_lines(text)) < _MIN_EVIDENCE_CHARS
@@ -1023,14 +1194,22 @@ def _run_verdict_turn(
             or session.is_symlink()
         ):
             return status, text
-        fix = _VerdictFix(turn_no, role, _turn_prompt_digest(prompt), text, _snapshot_issue_evidence(cfg, f))
+        fix = _VerdictFix(
+            turn_no,
+            role,
+            prompt_digest,
+            text,
+            _snapshot_issue_evidence(cfg, f),
+            session_role=session_role,
+        )
         lease.verdict_fix = fix
         _log(f"  [{f.id}] turn {turn_no} {role}: asking the same session to correct the verdict line")
-    elif (fix.turn, fix.role, fix.prompt_digest) != (turn_no, role, _turn_prompt_digest(prompt)):
+    elif (fix.turn, fix.role, fix.prompt_digest) != (turn_no, role, prompt_digest):
         raise ConfirmationFailed(f"{f.id}: verdict correction no longer matches the original turn")
 
     # A separate logical turn keeps the first response and its session intact.
     # A rate-limit replay resumes the correction without repeating the investigation.
+    session = f.fdir / f"turn{turn_no:02d}_{fix.session_role or role}.resume.json"
     correction_role = f"{role}-verdict"
     try:
         status, reply = run_turn(
@@ -1203,21 +1382,34 @@ def setup_repo(cfg: ConfirmConfig, f: Finding) -> tuple[str, Callable[[], None]]
 
 def _new_finding_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
     fingerprint = _verdict_fingerprint(cfg, f)
+    source_repo = str(Path(cfg.repo_dir).absolute()) if cfg.repo_dir else ""
+    return _FindingLease(
+        f.fdir.absolute(),
+        source_repo,
+        lambda: None,
+        source_repo=source_repo,
+        fingerprint=fingerprint,
+        state_path=_lease_file(f),
+        has_worktree=False,
+    )
+
+
+def _ensure_worktree(cfg: ConfirmConfig, f: Finding, lease: _FindingLease) -> str:
+    """Provision the finding's isolated worktree on demand when writes are needed."""
+    if lease.has_worktree or not cfg.worktree or cfg.dry_run or not cfg.repo_dir:
+        return lease.repo_for_agent
     repo, cleanup = setup_repo(cfg, f)
     try:
-        if fingerprint != _verdict_fingerprint(cfg, f):
+        if not _matches_verdict_fingerprint(cfg, f, lease.fingerprint):
             raise ConfirmationFailed(f"{f.id}: inputs changed while preparing the confirmation snapshot; retry")
     except BaseException:
         cleanup()
         raise
-    return _FindingLease(
-        f.fdir.absolute(),
-        repo,
-        cleanup,
-        source_repo=str(Path(cfg.repo_dir).absolute()) if cfg.repo_dir else "",
-        fingerprint=fingerprint,
-        state_path=_lease_file(f),
-    )
+    lease.repo_for_agent = repo
+    lease.cleanup = cleanup
+    lease.has_worktree = True
+    _log(f"  [{f.id}] created isolated worktree on demand: {repo}")
+    return repo
 
 
 def _nested_worktree_names(path: Path) -> bytes | None:
@@ -1947,8 +2139,10 @@ def _settle_issue_proposal(
         if fix is not None:
             _close_issue_evidence(cfg, f, lease)
         return ""
-    worker_log = f.fdir / f"turn{worker_turn:02d}_A.log"
+    worker_log = _turn_log_path(f, "A", worker_turn)
     session = worker_log.with_suffix(".resume.json")
+    if not (session.is_file() and not session.is_symlink()):
+        session = (f.fdir / f"turn{worker_turn:02d}_A.log").with_suffix(".resume.json")
     worker_cwd = lease.turn_cwds.get((worker_turn, "A"))
     if fix is None:
         resumable = worker_cwd is not None and session.is_file() and not session.is_symlink()
@@ -2050,12 +2244,29 @@ def _compose_evidence(initial: str, defenses: list[str]) -> str:
     return body
 
 
+def _turn_log_path(f: Finding, role: str, turn_no: int) -> Path:
+    wt_log = f.fdir / f"turn{turn_no:02d}_{role}-worktree.log"
+    if wt_log.is_file() and not wt_log.is_symlink():
+        return wt_log
+    return f.fdir / f"turn{turn_no:02d}_{role}.log"
+
+
+def _turn_repo(role: str, turn_no: int, lease: _FindingLease) -> str:
+    """Return the stable repo path originally bound to *(turn_no, role)*."""
+    key = (turn_no, role)
+    repo = lease.turn_repos.get(key)
+    if repo is None:
+        repo = lease.repo_for_agent
+        lease.turn_repos[key] = repo
+    return repo
+
+
 def _debate_entry(f: Finding, role: str, turn_no: int, label: str, verdict: str | None) -> str:
     """One debate-index line: the verdict + a pointer to the turn's full log. The
     full agent output is NOT inlined — inlining every prior turn made the next
     turn's prompt exceed the agent's input limit (codex rejects >1 MiB); the
     agent reads the linked logs itself instead."""
-    log = f.fdir / f"turn{turn_no:02d}_{role}.log"
+    log = _turn_log_path(f, role, turn_no)
     return f"\n## {label} — VERDICT: {verdict or '(none)'}\nFull turn log (read it for the full argument): {log}\n"
 
 
@@ -2096,7 +2307,6 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
                 _restore_issue_evidence(cfg, f, lease.issue_fix.evidence)
             if lease.verdict_fix is not None:
                 _restore_issue_evidence(cfg, f, lease.verdict_fix.evidence)
-            repo_for_agent = lease.repo_for_agent
             turn = 1
 
             def prepare_pending(previous_turn: int, previous_role: str = "A") -> int:
@@ -2147,9 +2357,9 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
                         prompt_repair_draft_retry(
                             cfg,
                             f,
-                            repo_for_agent,
+                            _turn_repo("A-repair", correction_turn, lease),
                             warning,
-                            f.fdir / f"turn{previous_turn:02d}_{previous_role}.log",
+                            _turn_log_path(f, previous_role, previous_turn),
                         ),
                         original,
                     )
@@ -2223,7 +2433,7 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
 
         # Turn 1 — Reproducer (neutral): investigate + reproduce.
         a_turn = 1  # the latest A turn: the worker session that owns issue.json
-        a_prompt = prompt_reproduce(cfg, f, repo_for_agent)
+        a_prompt = prompt_reproduce(cfg, f, _turn_repo("A", 1, lease))
         a_cwd = _fresh_turn_cwd(f, "A", 1, lease)
         a_verdict, a_text = _run_verdict_turn(
             cfg,
@@ -2262,7 +2472,7 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
         defenses: list[str] = []
         for rnd in range(1, cfg.rounds + 1):
             turn += 1
-            b_prompt = prompt_challenge(cfg, f, repo_for_agent, str(debate))
+            b_prompt = prompt_challenge(cfg, f, _turn_repo("B", turn, lease), str(debate))
             b_cwd = _fresh_turn_cwd(f, "B", turn, lease)
             b_verdict, b_text = _run_verdict_turn(
                 cfg,
@@ -2297,7 +2507,7 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
                     worker_turn=a_turn,
                 )
             turn += 1
-            defend_prompt = prompt_defend(cfg, f, repo_for_agent, str(debate))
+            defend_prompt = prompt_defend(cfg, f, _turn_repo("A", turn, lease), str(debate))
             defend_cwd = _fresh_turn_cwd(f, "A", turn, lease)
             a_verdict, a_text = _run_verdict_turn(
                 cfg,
@@ -2527,6 +2737,7 @@ def _prompt_sources() -> dict[str, str]:
         "repair-draft-retry.md",
         "issue-fix.md",
         "verdict-fix.md",
+        "worktree-ready.md",
     ):
         path = root / name
         result[name] = path.read_text() if path.is_file() else ""
@@ -2630,9 +2841,11 @@ def _verdict_fingerprints(cfg: ConfirmConfig, f: Finding) -> Iterator[str]:
     }
     for repo in _repo_cache_identities(cfg):
         yield _digest({**identity, "repo": repo})
-        # Earlier accepted verdicts already passed without a format correction.
-        legacy = {key: value for key, value in prompts.items() if key != "verdict-fix.md"}
-        yield _digest({**identity, "repo": repo, "prompts": legacy})
+        # Earlier accepted verdicts already passed without format-correction or lazy-worktree prompts.
+        for excluded in (("verdict-fix.md",), ("worktree-ready.md",), ("verdict-fix.md", "worktree-ready.md")):
+            legacy = {key: value for key, value in prompts.items() if key not in excluded}
+            if legacy != prompts:
+                yield _digest({**identity, "repo": repo, "prompts": legacy})
 
 
 def _rr_field_text(text: str, key: str) -> list[str]:
