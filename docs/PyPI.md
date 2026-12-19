@@ -16,7 +16,7 @@ specular run --artifact=/absolute/path/to/project my-project
 ```
 
 Alternatively, run `python -m pip install specular-cli` in a virtual environment.
-The package name is **specular-cli**. The PyPI project named **specular** is unrelated.
+
 In a terminal, setup asks before it downloads tools and builds the analyzer. You choose which agents to configure.
 Specular stores runs and tools in `~/.specular` by default. To change this location, set `SPECULAR_HOME` before setup.
 After an upgrade, run `specular setup --check`. To repair tools without changing agent profiles, run `specular setup --tools-only`.

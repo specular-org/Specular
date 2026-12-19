@@ -33,8 +33,6 @@ Model checking can take a lot of memory and disk; see [TLC Resources](#tlc-resou
 
 ### Install
 
-Use **`specular-cli`**, not the unrelated PyPI package `specular`.
-
 ```bash
 pipx install specular-cli
 specular --version
