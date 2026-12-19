@@ -7,6 +7,7 @@ Options:
   --claude-alias=NAME   Accepted for launcher compatibility; ignored
   --effort=LEVEL        Antigravity reasoning effort (default: AGY_EFFORT)
   --model=NAME          Antigravity model slug (default: AGY_MODEL)
+  --agy-project=NAME    Antigravity project name or ID (default: AGY_PROJECT)
   --log=FILE            Log file path (required)
   --resume-state=PATH   Persist/resume the exact native Antigravity conversation
   --system-prompt-file=FILE
@@ -253,6 +254,7 @@ def main(argv: list[str]) -> int:
             adapter_name="agy",
             model_env="AGY_MODEL",
             effort_env="AGY_EFFORT",
+            agy_project_env="AGY_PROJECT",
         )
     except AdapterArgumentError as exc:
         print(exc, file=sys.stderr)
@@ -285,6 +287,8 @@ def main(argv: list[str]) -> int:
     ]
     if session_id is not None:
         command += ["--conversation", session_id]
+    elif options.agy_project:
+        command += ["--project", options.agy_project]
     if options.model:
         command += ["--model", options.model]
     if options.effort:

@@ -902,6 +902,15 @@ class TestArgErrors(PhaseCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("--codex-profile=glm", out)
 
+    def test_agy_project_appears_only_in_agy_dry_run_command(self) -> None:
+        spec = BY_KEY["code_analysis"]
+        rc, out = self.dry_run(spec, extra=["--agent=agy", "--agy-project=my-proj"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--agy-project=my-proj", out)
+        rc, out = self.dry_run(spec, extra=["--agent=claude-code", "--agy-project=my-proj"])
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("--agy-project=", out)
+
     def test_bad_max_parallel(self) -> None:
         rc, out = self.run_phase("code_analysis", ["--max-parallel=abc", self.artifact_flag(), NAME])
         self.assertEqual(rc, 1)

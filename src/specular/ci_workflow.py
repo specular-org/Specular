@@ -92,6 +92,7 @@ Options:
   --max-parallel=N      Concurrent confirmation tasks (default: 4)
   --confirm-debate      Enable the one-shot confirmation debate (default: off)
   --claude-alias=NAME    Claude CLI profile (default: claude)
+  --agy-project=NAME     Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --max-turns=N          Adapter-specific turn limit (default: 0 = unlimited)
   --policy-retries=N     Policy continuation budget for the conversation (default: 40)
   --transient-resumes=N  Transient session recovery budget for the conversation (default: 20)

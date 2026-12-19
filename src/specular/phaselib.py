@@ -819,6 +819,7 @@ class Phase:
     _model: str | None = None
     _effort: str | None = None
     _codex_profile: str | None = None  # Codex --profile name; codex adapter only
+    _agy_project: str | None = None  # Antigravity --project name/ID; agy adapter only
     _policy_retries = DEFAULT_POLICY_RETRIES
     _transient_resumes = DEFAULT_TRANSIENT_RESUMES
     _rate_limit_agent = "claude-code"
@@ -1177,6 +1178,7 @@ class Phase:
         model: str | None = None
         effort: str | None = None
         codex_profile: str | None = None
+        agy_project: str | None = None
         artifact = ""
         artifact_provided = False
         targets: list[str] = []
@@ -1228,6 +1230,8 @@ class Phase:
                 effort = arg[len("--effort=") :]
             elif arg.startswith("--codex-profile="):
                 codex_profile = arg[len("--codex-profile=") :]
+            elif arg.startswith("--agy-project="):
+                agy_project = arg[len("--agy-project=") :]
             elif arg.startswith("--artifact="):
                 if not self.accepts_artifact:
                     print(self.artifact_rejection_message or f"Unknown option: {arg}")
@@ -1271,6 +1275,7 @@ class Phase:
         self._model = model if model is not None else (os.environ.get("SPECULAR_MODEL") or None)
         self._effort = effort if effort is not None else (os.environ.get("SPECULAR_EFFORT") or None)
         self._codex_profile = codex_profile
+        self._agy_project = agy_project
         self._policy_retries = policy_retries
         self._transient_resumes = transient_resumes
         self._policy_ladders: dict[str, Ladder] = {}
@@ -2004,7 +2009,7 @@ class Phase:
         files["prompt"].write_text(prepared.prompt)
         print(f"[{_ts()}] Launching agent: {name}")
         if dry_run:
-            tuning = _model_effort_argv(adapter, self._model, self._effort, self._codex_profile)
+            tuning = _model_effort_argv(adapter, self._model, self._effort, self._codex_profile, self._agy_project)
             tuning_text = (" " + " ".join(tuning)) if tuning else ""
             print(
                 f"  [DRY RUN] {adapter} {self.dry_prompt_flag}=<prompt> "
@@ -2082,7 +2087,7 @@ class Phase:
                 f"--prompt-file={files['prompt']}",
                 f"--max-turns={max_turns}",
                 f"--claude-alias={claude_alias}",
-                *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile),
+                *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile, self._agy_project),
                 f"--log={files['log']}",
                 f"--resume-state={resume_state}",
                 *system_prompt_args,
@@ -2148,6 +2153,7 @@ def _model_effort_argv(
     model: str | None,
     effort: str | None,
     codex_profile: str | None = None,
+    agy_project: str | None = None,
 ) -> list[str]:
     """Build adapter tuning flags without collapsing "unset" and "empty".
 
@@ -2157,7 +2163,8 @@ def _model_effort_argv(
     their own environment/config defaults.  An explicit empty value is always
     forwarded so the adapter can clear its environment fallback and return to
     the underlying CLI's configured default.  A Codex profile is forwarded only
-    when one was selected.
+    when one was selected; an Antigravity project is forwarded only to the
+    Antigravity CLI adapter.
     """
     argv: list[str] = []
     if model is not None:
@@ -2168,6 +2175,8 @@ def _model_effort_argv(
         argv.append("--effort=max")
     if codex_profile is not None:
         argv.append(f"--codex-profile={codex_profile}")
+    if agy_project is not None and adapter.stem == "agy":
+        argv.append(f"--agy-project={agy_project}")
     return argv
 
 
@@ -2218,6 +2227,7 @@ def run_agent_blocking(
     model: str | None = None,
     effort: str | None = None,
     codex_profile: str | None = None,
+    agy_project: str | None = None,
     policy_retries: int = DEFAULT_POLICY_RETRIES,
     transient_resumes: int = DEFAULT_TRANSIENT_RESUMES,
     policy_state: PolicyRetryState | None = None,
@@ -2331,7 +2341,7 @@ def run_agent_blocking(
         f"--prompt-file={prompt_file}",
         f"--max-turns={max_turns}",
         f"--claude-alias={claude_alias}",
-        *_model_effort_argv(adapter, model, effort, codex_profile),
+        *_model_effort_argv(adapter, model, effort, codex_profile, agy_project),
         f"--log={log_file}",
         f"--resume-state={resume_state}",
         *_system_prompt_argv(prompt_file),
@@ -2597,6 +2607,7 @@ Options:
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Source code path (default: $PWD for single target,
                       $PWD/<name>/artifact/<repo>/ for batch)
 
@@ -2720,6 +2731,7 @@ Options:
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Explicit path to the artifact repo (bypasses auto-detection)
 
 Prerequisites:
@@ -2877,6 +2889,7 @@ Options:
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Explicit path to artifact repo (overrides auto-detection)
 
 Prerequisites:
@@ -3040,6 +3053,7 @@ Options:
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
 
 Prerequisites:
   - Confirmed bug report at <name>/confirmed-bugs.md (from Phase 4a)
@@ -3297,6 +3311,7 @@ Options:
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Explicit path to the artifact repo (overrides auto-detection)
 
 Prerequisites:
@@ -3481,6 +3496,7 @@ Options:
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Explicit path to the artifact repo (overrides auto-detection)
 
 Prerequisites:
@@ -3625,6 +3641,7 @@ Prerequisites:
                 model=self._model,
                 effort=self._effort,
                 codex_profile=self._codex_profile,
+                agy_project=self._agy_project,
                 policy_retries=self._policy_retries,
                 transient_resumes=self._transient_resumes,
                 repair_round=repair_round,
@@ -3924,6 +3941,7 @@ Options (after <phase>):
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
 
@@ -3949,6 +3967,7 @@ Output:
         model: str | None = None
         effort: str | None = None
         codex_profile: str | None = None
+        agy_project: str | None = None
         policy_retries = DEFAULT_POLICY_RETRIES
         transient_resumes = DEFAULT_TRANSIENT_RESUMES
         targets: list[str] = []
@@ -3963,6 +3982,8 @@ Output:
                 effort = arg[len("--effort=") :]
             elif arg.startswith("--codex-profile="):
                 codex_profile = arg[len("--codex-profile=") :]
+            elif arg.startswith("--agy-project="):
+                agy_project = arg[len("--agy-project=") :]
             elif arg.startswith("--policy-retries="):
                 raw = arg[len("--policy-retries=") :]
                 try:
@@ -3990,6 +4011,7 @@ Output:
         self._model = model if model is not None else (os.environ.get("SPECULAR_MODEL") or None)
         self._effort = effort if effort is not None else (os.environ.get("SPECULAR_EFFORT") or None)
         self._codex_profile = codex_profile
+        self._agy_project = agy_project
         self._policy_retries = policy_retries
         self._transient_resumes = transient_resumes
         self._policy_ladders: dict[str, Ladder] = {}
@@ -4362,7 +4384,7 @@ Output:
                 f"--prompt={prompt.rstrip(chr(10))}",
                 "--max-turns=30",
                 f"--claude-alias={claude_alias}",
-                *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile),
+                *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile, self._agy_project),
                 f"--log={log_file}",
                 f"--resume-state={resume_state}",
                 *system_prompt_args,

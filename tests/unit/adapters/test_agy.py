@@ -241,6 +241,98 @@ print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-abc",
     assert stdin_msg2["message"]["content"].count("NEVER SKIP CHECKS") == 1
 
 
+def test_agy_adapter_project_flag_env_reset_and_resume(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    capture = tmp_path / "capture.json"
+    _make_fake_agy(
+        bin_dir,
+        f"""
+import json, os, sys
+data = {{"argv": sys.argv[1:], "agy_project_env": os.environ.get("AGY_PROJECT")}}
+open({str(capture)!r}, "w", encoding="utf-8").write(json.dumps(data))
+print(json.dumps({{"event": "init", "conversation_id": "conv-proj", "init": {{"cwd": "."}}}}))
+print(json.dumps({{"event": "result", "result": {{"conversation_id": "conv-proj", "status": "SUCCESS", "response": "OK", "num_turns": 1}}}}))
+""",
+    )
+    base_env = os.environ.copy()
+    base_env["PATH"] = f"{bin_dir}:{base_env.get('PATH', '')}"
+    base_env.pop("AGY_PROJECT", None)
+    log_path = tmp_path / "phase.log"
+    resume_state = tmp_path / "resume.json"
+
+    # Explicit --agy-project flag passes --project on a new conversation.
+    first = subprocess.run(
+        [
+            str(ADAPTER_SH),
+            "--prompt=hi",
+            "--agy-project=my-proj",
+            f"--log={log_path}",
+            f"--resume-state={resume_state}",
+        ],
+        env=base_env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert first.returncode == 0, first.stderr
+    rec1 = json.loads(capture.read_text(encoding="utf-8"))
+    idx = rec1["argv"].index("--project")
+    assert rec1["argv"][idx + 1] == "my-proj"
+    assert "--conversation" not in rec1["argv"]
+
+    # Resuming an existing conversation passes --conversation and omits --project.
+    resumed = subprocess.run(
+        [
+            str(ADAPTER_SH),
+            "--prompt=cont",
+            "--agy-project=my-proj",
+            f"--log={log_path}",
+            f"--resume-state={resume_state}",
+        ],
+        env=base_env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert resumed.returncode == 0, resumed.stderr
+    rec2 = json.loads(capture.read_text(encoding="utf-8"))
+    assert "--conversation" in rec2["argv"]
+    assert "--project" not in rec2["argv"]
+
+    # AGY_PROJECT env var is used when --agy-project is omitted and stripped from child env.
+    env_proj = {**base_env, "AGY_PROJECT": "env-proj"}
+    from_env = subprocess.run(
+        [str(ADAPTER_SH), "--prompt=hi", f"--log={log_path}"],
+        env=env_proj,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert from_env.returncode == 0, from_env.stderr
+    rec3 = json.loads(capture.read_text(encoding="utf-8"))
+    idx = rec3["argv"].index("--project")
+    assert rec3["argv"][idx + 1] == "env-proj"
+    assert rec3["agy_project_env"] is None
+
+    # Explicit empty --agy-project= clears AGY_PROJECT and omits --project.
+    cleared = subprocess.run(
+        [str(ADAPTER_SH), "--prompt=hi", "--agy-project=", f"--log={log_path}"],
+        env=env_proj,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cleared.returncode == 0, cleared.stderr
+    rec4 = json.loads(capture.read_text(encoding="utf-8"))
+    assert "--project" not in rec4["argv"]
+    assert rec4["agy_project_env"] is None
+
+
 def test_agy_session_change_on_resume_stops_the_cli_at_once(tmp_path: Path) -> None:
     # Another conversation on the first event, then work that would outlast the
     # test unless the adapter stops it.

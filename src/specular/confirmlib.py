@@ -668,6 +668,8 @@ class ConfirmConfig:
     after_scenarios: bool = False
     # Codex config profile (`codex exec -p NAME`); None = the base Codex config.
     codex_profile: str | None = None
+    # Antigravity CLI project name or ID (`agy --project NAME`); None = AGY_PROJECT or default.
+    agy_project: str | None = None
     # Runtime-only cursors survive this config's automatic rc75 retries. They
     # are deliberately absent from candidate/verdict fingerprints and disk.
     _policy_states: dict[tuple[str, ...], tuple[str, PolicyRetryState]] = field(
@@ -986,6 +988,7 @@ def run_turn(
         model=cfg.model,
         effort=cfg.effort,
         codex_profile=cfg.codex_profile,
+        agy_project=cfg.agy_project,
         # A fresh conversation cannot restate the original worker's conclusion.
         policy_retries=0 if role.endswith("-verdict") else cfg.policy_retries,
         transient_resumes=cfg.transient_resumes,
@@ -4261,6 +4264,7 @@ def _run_consolidate_agent(
             model=cfg.model,
             effort=cfg.effort,
             codex_profile=cfg.codex_profile,
+            agy_project=cfg.agy_project,
             policy_retries=cfg.policy_retries,
             transient_resumes=cfg.transient_resumes,
             policy_state=policy_state,
