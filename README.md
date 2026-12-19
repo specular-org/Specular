@@ -55,8 +55,6 @@ We have also tested Cursor CLI and GitHub Copilot CLI. Other strong coding agent
 
 ## Setup
 
-The distribution name is **`specular-cli`**. The PyPI package named `specular` is a different project.
-
 ```bash
 pipx install specular-cli
 specular setup
