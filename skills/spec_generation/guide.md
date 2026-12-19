@@ -50,7 +50,7 @@ For **Category B** systems, do **not** force a message-passing template onto the
 2. **Read source code as needed** — start with the cited functions, then follow callers, callees, shared state, configuration, and failure paths needed to establish in-scope behavior. Brief references are starting points, not a file allowlist
 3. **Design variables** — standard protocol variables (Category A) or concurrency variables (Category B: thread-local snapshots, reclamation state, handoff flags, cached views) + state needed for the requested behavior, contracts, and Scenarios
 4. **Write actions** — name after implementation functions, follow code's control flow faithfully, annotate every logic block with `file:line`
-5. **Write invariants** — standard safety properties + extension invariants targeting Scenarios + structural invariants
+5. **Write invariants** — standard safety properties + extension invariants targeting Scenarios + structural invariants. In a comment above each, say where it comes from: the paper or protocol, document, comment, test, commit message, discussion, or code that states it, with its location (for the source repository, the commit and file:line), and whether anything besides the implementing code states it
 6. **Write Init and Next**
 
 **Read `references/base-spec-methodology.md`** for patterns, annotation style, and action design.
