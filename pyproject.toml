@@ -45,6 +45,7 @@ dev-mode-dirs = ["src"]
 include = [
     "/src/specular_cli/__init__.py",
     "/src/specular/**/*.py",
+    "/src/specular/adapters/utils/pricing.json",
     "/src/specular/prompts/**/*.md",
     "/scripts/exp/scheduler.sh",
     "/scripts/exp/usage.sh",

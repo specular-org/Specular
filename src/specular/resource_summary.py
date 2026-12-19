@@ -101,6 +101,7 @@ class PhaseState:
     tokens_observed: bool = False
     cost_usd: float = 0.0
     cost_observed: bool = False
+    cost_unavailable: bool = False
     usage_incomplete: bool = False
 
     def to_object(self) -> dict[str, object]:
@@ -113,6 +114,7 @@ class PhaseState:
             "tokens_observed": self.tokens_observed,
             "cost_usd": self.cost_usd,
             "cost_observed": self.cost_observed,
+            "cost_unavailable": self.cost_unavailable,
             "usage_incomplete": self.usage_incomplete,
         }
 
@@ -135,6 +137,7 @@ class PhaseState:
             tokens_observed=data.get("tokens_observed") is True and valid_tokens,
             cost_usd=cost or 0.0,
             cost_observed=data.get("cost_observed") is True and cost is not None,
+            cost_unavailable=data.get("cost_unavailable") is True,
             usage_incomplete=data.get("usage_incomplete") is True or not valid_tokens or cost is None,
         )
 
@@ -144,12 +147,14 @@ class SessionState:
     total_tokens: int | None = None
     cached_input_tokens: int | None = None
     cost_usd: float | None = None
+    pricing_version: str | None = None
 
     def to_object(self) -> dict[str, object]:
         return {
             "total_tokens": self.total_tokens,
             "cached_input_tokens": self.cached_input_tokens,
             "cost_usd": self.cost_usd,
+            "pricing_version": self.pricing_version,
         }
 
     @classmethod
@@ -166,6 +171,7 @@ class SessionState:
             total_tokens=tokens,
             cached_input_tokens=cached,
             cost_usd=_optional_nonnegative_float(data.get("cost_usd")),
+            pricing_version=_optional_string(data.get("pricing_version")),
         )
 
 
@@ -291,6 +297,7 @@ class UsageRecord:
     cached_input_tokens: int | None
     cost_usd: float | None
     complete: bool
+    pricing_version: str | None = None
 
 
 class ResourceInvocationRecorder:
@@ -803,6 +810,9 @@ class ResourceSummaryTracker:
         if not record.complete:
             phase_state.usage_incomplete = True
 
+        if record.agent == "codex" and record.total_tokens is not None and record.cost_usd is None:
+            phase_state.cost_unavailable = True
+
         cumulative_session = record.agent in {"codex", "copilot-cli"} and record.session_id is not None
         if not cumulative_session:
             if record.total_tokens is not None and record.cached_input_tokens is not None:
@@ -821,6 +831,15 @@ class ResourceSummaryTracker:
         identity_seed = f"{phase}\0{logical_relative}\0{record.agent}\0{record.session_id}"
         identity = hashlib.sha256(identity_seed.encode("utf-8", errors="replace")).hexdigest()
         previous = state.sessions.get(identity, SessionState())
+        # Subtracting cumulative estimates at different prices would reprice past turns.
+        if (
+            record.agent == "codex"
+            and previous.cost_usd is not None
+            and previous.pricing_version != record.pricing_version
+        ):
+            phase_state.cost_unavailable = True
+            phase_state.usage_incomplete = True
+        previous.pricing_version = record.pricing_version
 
         if record.total_tokens is not None and record.cached_input_tokens is not None:
             if previous.total_tokens is None and previous.cached_input_tokens is None:
@@ -1012,6 +1031,8 @@ def render_summary(
             else "-"
         )
         cost = _format_cost(row.cost_usd) if row.cost_usd is not None else "-"
+        if row.key in state.phases and state.phases[row.key].cost_unavailable:
+            cost = "N/A"
         lines.append(f"| {row.label} | {runtime} | {tokens} | {cost} |")
     incomplete = not state.run_complete or not totals.complete
     total_label = "**Total (incomplete)**" if incomplete else "**Total**"
@@ -1022,6 +1043,8 @@ def render_summary(
         else "-"
     )
     cost_total = _format_cost(totals.cost_usd) if totals.cost_usd is not None else "-"
+    if any(phase.cost_unavailable for phase in state.phases.values()):
+        cost_total = "N/A"
     lines += [
         f"| {total_label} | {runtime_total} | {token_total} | {cost_total} |",
         "",
@@ -1118,14 +1141,17 @@ def usage_totals(state: TargetState) -> RunUsage:
     cost = 0.0
     cost_observed = False
     complete = not state.history_incomplete
+    cost_unavailable = False
     for definition in _usage_definitions(state):
         phase = state.phases.get(definition.key, PhaseState())
         runtime_available = phase.runtime_observed and not phase.runtime_incomplete
+        cost_unavailable |= phase.cost_unavailable
         phase_complete = not any(
             (
                 not phase.runtime_observed,
                 not phase.tokens_observed,
                 not phase.cost_observed,
+                phase.cost_unavailable,
                 phase.runtime_incomplete,
                 phase.usage_incomplete,
             )
@@ -1137,7 +1163,7 @@ def usage_totals(state: TargetState) -> RunUsage:
                 runtime_seconds=phase.runtime_seconds if runtime_available else None,
                 total_tokens=phase.total_tokens if phase.tokens_observed else None,
                 cached_input_tokens=phase.cached_input_tokens if phase.tokens_observed else None,
-                cost_usd=phase.cost_usd if phase.cost_observed else None,
+                cost_usd=phase.cost_usd if phase.cost_observed and not phase.cost_unavailable else None,
                 complete=phase_complete,
             )
         )
@@ -1157,7 +1183,7 @@ def usage_totals(state: TargetState) -> RunUsage:
         runtime_seconds=runtime if runtime_observed else None,
         total_tokens=tokens if tokens_observed else None,
         cached_input_tokens=cached if tokens_observed else None,
-        cost_usd=cost if cost_observed else None,
+        cost_usd=cost if cost_observed and not cost_unavailable else None,
         complete=complete,
     )
 
@@ -1356,6 +1382,7 @@ def _snapshot_usage(
             "total_tokens": record.total_tokens,
             "cached_input_tokens": record.cached_input_tokens,
             "cost_usd": record.cost_usd,
+            "pricing_version": record.pricing_version,
             "complete": record.complete,
         }
         for relative, record in parsed
@@ -1509,6 +1536,7 @@ def _usage_snapshot(phase: str, value: object) -> tuple[str, UsageRecord] | None
             cached_input_tokens=cached,
             cost_usd=cost,
             complete=data["complete"] is True,
+            pricing_version=_optional_string(data.get("pricing_version")),
         ),
     )
 
@@ -1544,6 +1572,7 @@ def _normalized_usage(payload: dict[str, object], usage: dict[str, object]) -> U
     return UsageRecord(
         agent=agent,
         session_id=_optional_string(payload.get("session_id")),
+        pricing_version=_optional_string(payload.get("pricing_version")),
         total_tokens=tokens,
         cached_input_tokens=cached,
         cost_usd=cost,

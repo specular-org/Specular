@@ -1477,7 +1477,7 @@ def stream_events(
     )
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, codex_model: str | None = None) -> int:
     # An optional trailing ``--cli-pid-file=PATH`` names a file holding the
     # native CLI's PID, so a session change can stop the CLI at once. An
     # optional trailing ``--codex-profile=NAME`` binds the resume state to that
@@ -1545,6 +1545,15 @@ def main(argv: list[str]) -> int:
             # must not turn an otherwise successful native agent run into a
             # failure; resume-state persistence remains fail-closed above.
             print(f"adapter event stream warning: session ID file {session_id_path}: {exc}", file=sys.stderr)
+    usage_failed = False
+    if argv[0] == "codex" and codex_model is not None:
+        from .codex_usage import write_usage
+
+        try:
+            write_usage(Path(argv[2].removesuffix(".log") + ".usage.json"), status, codex_model)
+        except OSError as exc:
+            print(f"codex adapter: cannot write usage: {exc}", file=sys.stderr)
+            usage_failed = True
     if status.session_changed:
         return SESSION_CHANGED_RC
     if not status.resume_ok:
@@ -1567,7 +1576,7 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return TRANSIENT_FAILURE_RC
-    if not status.log_ok:
+    if not status.log_ok or usage_failed:
         return 1
     if status.plain_policy_block_error is not None:
         print(

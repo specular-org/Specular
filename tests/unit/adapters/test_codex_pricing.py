@@ -1,0 +1,164 @@
+"""Offline checks for native Codex counters and the two pricing update paths."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from scripts.update_pricing import check_change, generate
+from specular.adapters.utils import pricing
+from specular.adapters.utils.codex_usage import counters
+
+PAGE = """For requests with up to 272,000 input tokens, including cached input.
+Prices per 1M tokens.
+### Standard pricing data
+
+| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gpt-example (<272K context length) | $2 | $5 | $0.20 | - | - | $4 | $10 | $0.40 | - | - |
+
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-flat | $1 | $4 | - |
+
+### Fast pricing data
+
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-flat | $2 | $8 | - |
+"""
+COUNTS = {"input_tokens": 120, "cached_input_tokens": 30, "output_tokens": 20, "reasoning_output_tokens": 8}
+
+
+@pytest.fixture
+def offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    bundled = tmp_path / "bundled.json"
+    bundled.write_bytes(generate(PAGE, "2026-01-01"))
+    monkeypatch.setattr(pricing, "BUNDLED", bundled)
+    monkeypatch.setenv("SPECULAR_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SPECULAR_PRICING_AUTO_UPDATE", "1")
+    return tmp_path / "home/pricing/pricing.json"
+
+
+def test_reject_incomplete_or_inconsistent_usage() -> None:
+    for key in COUNTS:
+        for bad in (-1, True, 2.5, "12", None, 2**64):
+            assert not counters({"type": "turn.completed", "usage": {**COUNTS, key: bad}})
+    for raw in ({}, dict(COUNTS, cached_input_tokens=121), dict(COUNTS, reasoning_output_tokens=21)):
+        assert not counters({"type": "turn.completed", "usage": raw})
+    assert not counters({"type": "turn.failed", "usage": COUNTS})
+
+
+def test_price_requires_an_unambiguous_rate(offline: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SPECULAR_PRICING_AUTO_UPDATE", "0")
+    with patch.object(pricing, "_download") as fetch:
+        price, version = pricing.estimate("gpt-example", COUNTS)
+        assert price == pytest.approx((90 * 2 + 30 * 0.2 + 20 * 5) / 1e6)
+        assert version and version.startswith("2026-01-01:")
+        assert pricing.estimate("gpt-example", dict(COUNTS, input_tokens=272000))[0] is not None
+        assert pricing.estimate("gpt-example", dict(COUNTS, input_tokens=272001))[0] is None
+        assert pricing.estimate("gpt-example", dict(COUNTS, cache_write_input_tokens=1))[0] is None
+        assert pricing.estimate("gpt-example-unknown", COUNTS)[0] is None
+        assert pricing.estimate("", COUNTS)[0] is None
+        assert pricing.estimate("gpt-flat", COUNTS)[0] is None
+        assert pricing.estimate("gpt-flat", dict(COUNTS, cached_input_tokens=0, input_tokens=300000))[0] == 0.30008
+        fetch.assert_not_called()
+        assert not offline.parent.exists()
+
+
+def test_daily_refresh_new_model_and_error_fallback(offline: Path) -> None:
+    page = PAGE.replace("| gpt-flat |", "| gpt-new | $3 | $6 | $1 |\n| gpt-flat |", 1)
+    updated = generate(page, "2026-01-02")
+    with patch.object(pricing, "_download", side_effect=[updated, TimeoutError(), b"broken"]) as fetch:
+        with patch.object(time, "time", return_value=100):
+            cost, version = pricing.estimate("gpt-new", COUNTS)
+            assert cost == pytest.approx((90 * 3 + 30 + 20 * 6) / 1e6)
+            assert offline.read_bytes() == updated
+        for elapsed, calls in ((86399, 1), (86400, 2), (86401, 2), (172800, 3)):
+            with patch.object(time, "time", return_value=100 + elapsed):
+                assert pricing.estimate("gpt-new", COUNTS) == (cost, version)
+            assert fetch.call_count == calls
+            assert offline.read_bytes() == updated
+
+
+def test_parallel_worker_uses_fallback_without_waiting(offline: Path) -> None:
+    def fetch() -> bytes:
+        assert pricing.estimate("gpt-example", COUNTS)[0] is not None
+        return pricing.BUNDLED.read_bytes()
+
+    with patch.object(pricing, "_download", side_effect=fetch) as download:
+        assert pricing.load_prices()
+        download.assert_called_once()
+    assert offline.is_file()
+
+
+def test_bad_cache_or_unwritable_home_does_not_break_accounting(offline: Path) -> None:
+    offline.parent.mkdir(parents=True)
+    offline.write_bytes(b"not json")
+    with patch.object(pricing, "_download", side_effect=OSError("offline")):
+        assert pricing.estimate("gpt-example", COUNTS)[0] is not None
+    with patch.object(Path, "mkdir", side_effect=PermissionError()):
+        assert pricing.estimate("gpt-example", COUNTS)[0] is not None
+
+
+def test_invalid_snapshots_are_not_published(offline: Path) -> None:
+    data = pricing.BUNDLED.read_bytes()
+    for raw in (
+        data.replace(b"2.0", b"NaN"),
+        data.replace(b"0.2", b"-1"),
+        data.replace(b"standard-usd", b"unknown"),
+        b"[]",
+        b"x" * (pricing.MAX_SIZE + 1),
+    ):
+        with pytest.raises(ValueError):
+            pricing.parse_table(raw)
+    with patch.object(pricing, "_download", return_value=data.replace(b"2026-01-01", b"2025-01-01")):
+        assert pricing.load_prices() == json.loads(data)
+        assert not offline.exists()
+
+
+def test_publisher_requires_review_for_layout_changes_and_anomalies() -> None:
+    for page in (
+        PAGE.replace("Short context input", "Other"),
+        PAGE.replace("### Standard", "### Other"),
+        PAGE.replace("$0.20", "0.20"),
+        PAGE.replace("gpt-flat", "gpt-example"),
+    ):
+        with pytest.raises(ValueError):
+            generate(page, "2026-01-01")
+    old = pricing.parse_table(generate(PAGE, "2026-01-01"))
+    for page in (PAGE.replace("$0.20", "$1"), PAGE.replace("gpt-flat", "gpt-new")):
+        with pytest.raises(ValueError):
+            check_change(old, pricing.parse_table(generate(page, "2026-01-02")))
+
+
+def test_standard_codex_category_is_separate_from_faster_rates() -> None:
+    header = """### Grouped Pricing Table data
+
+| Category | Model | Input | Output | Cached input | 30m write | 12h write |
+| --- | --- | --- | --- | --- | --- | --- |
+| Codex | gpt-example-codex | $1.75 | $14 | $0.175 | - | - |
+"""
+    page = PAGE + "\nStandard\n\n" + header + "\nFast\n\n" + header.replace("$14", "$28")
+    table = pricing.parse_table(generate(page, "2026-01-02"))
+    assert table["models"]["gpt-example-codex"]["output"] == 14
+
+
+def test_download_is_a_fixed_data_request(offline: Path) -> None:
+    with patch("http.client.HTTPSConnection") as https:
+        conn = https.return_value
+        response = conn.getresponse.return_value
+        response.status = 200
+        response.read.return_value = pricing.BUNDLED.read_bytes()
+        assert pricing.estimate("gpt-example", COUNTS)[0] is not None
+        https.assert_called_once_with("raw.githubusercontent.com", timeout=2)
+        conn.request.assert_called_once_with("GET", "/specular-org/Specular/codex-pricing/pricing.json")
+        response.read.assert_called_once_with(pricing.MAX_SIZE + 1)
+        assert offline.read_bytes() == pricing.BUNDLED.read_bytes()

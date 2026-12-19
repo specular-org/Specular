@@ -27,6 +27,16 @@ An agent profile's `codex_profile` selects a Codex config profile, a file `$CODE
 
 ## Resource monitoring
 
-Specular currently reports Codex token usage and cost as unavailable. Runs and resumes still work. The session ID is recorded when available.
+Specular reads the last completed turn from the Codex JSON event stream. Input includes cache reads and output includes reasoning. The total counts each token once. Resuming the same thread adds only the increase since its previous snapshot. Counts cover what Codex reports for the thread. Specular does not scan session files or add child threads separately.
+
+For an estimated OpenAI API cost, set `--model` or `CODEX_MODEL` to an exact model ID. Estimates use [Standard text rates](https://developers.openai.com/api/docs/pricing) for comparison, regardless of your subscription. The estimate excludes tools, speed surcharges and discounts. The usage JSON records the price table date and digest.
+
+The summary shows `N/A` when tokens are known but the cost cannot be estimated. This includes implicit models, named Codex profiles, missing rates and cache writes with unknown retention. For models with context tiers, the threshold applies per request. A thread total above that threshold cannot identify the individual rates. A change of price table during a resume also leaves the aggregate cost unavailable.
 
 Specular cannot read the Codex quota, so it waits one hour after a rate limit.
+
+### Pricing updates
+
+Specular ships a price table. When estimating cost it checks for updates at most once per 24 hours, with no background process. The only request fetches a fixed [pricing.json](https://raw.githubusercontent.com/specular-org/Specular/codex-pricing/pricing.json) from GitHub. It sends no project, session or model data. The cache lives in `$SPECULAR_HOME/pricing/` (default `~/.specular/pricing/`). If the download or validation fails, the last usable snapshot stays in effect.
+
+Set `SPECULAR_PRICING_AUTO_UPDATE=0` to use only cached or bundled data. This setting does not affect provider access.

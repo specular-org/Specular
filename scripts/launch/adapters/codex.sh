@@ -179,125 +179,10 @@ fi
 # Note: Codex CLI currently does not expose a direct --max-turns flag for `exec`.
 # We keep this option for adapter parity and rely on Codex defaults when running.
 
-write_usage_file() {
-  local log_file="$1"
-  local exact_session_id="$2"
-  local sessions_dir="${CODEX_HOME:-$HOME/.codex}/sessions"
-  local usage_file="${log_file%.log}.usage.json"
-  local write_rc=0
-
-  if [[ -n "$RESUME_STATE" ]]; then
-    if ! exact_session_id="$(read_resume_session_id)"; then
-      return 1
-    fi
-  fi
-
-  python3 -I - <<'PY' "$usage_file" "$exact_session_id"
-import json
-import sys
-
-with open(sys.argv[1], "w") as f:
-    json.dump(
-        {
-            "agent": "codex",
-            "session_id": sys.argv[2] or None,
-            "session_file": None,
-            "total_cost_usd": None,
-            "usage": {},
-        },
-        f,
-        indent=2,
-    )
-    f.write("\n")
-PY
-  write_rc=$?
-  if (( write_rc != 0 )); then
-    return "$write_rc"
-  fi
-
-  if [[ -z "$exact_session_id" ]]; then
-    echo "codex adapter: usage unavailable: exact thread.started ID was not captured" >&2
-    return 0
-  fi
-
-  if [[ ! -d "$sessions_dir" ]]; then
-    echo "codex adapter: usage unavailable: sessions directory not found: $sessions_dir" >&2
-    return 0
-  fi
-
-  local session_path=""
-  # Every run is keyed exclusively by the documented thread.started ID from
-  # this Codex stream. Never guess with timestamps (or `--last`): another
-  # concurrent Codex process may be creating or resuming a rollout.
-  session_path="$(python3 -I - "$sessions_dir" "$exact_session_id" <<'PY'
-import json
-from pathlib import Path
-import sys
-
-sessions_dir = Path(sys.argv[1])
-session_id = sys.argv[2]
-
-# Normal Codex rollout filenames end in the thread UUID, which is both exact
-# and cheap to locate. Fall back to the first session_meta record for layouts
-# whose filename does not expose the ID.
-for path in sorted(sessions_dir.rglob("rollout-*.jsonl")):
-    if path.is_file() and path.name.endswith(f"-{session_id}.jsonl"):
-        print(path)
-        raise SystemExit(0)
-
-for path in sorted(sessions_dir.rglob("rollout-*.jsonl")):
-    try:
-        with path.open(encoding="utf-8") as stream:
-            first = json.loads(stream.readline())
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        continue
-    if first.get("type") != "session_meta":
-        continue
-    payload = first.get("payload")
-    if isinstance(payload, dict) and payload.get("id") == session_id:
-        print(path)
-        raise SystemExit(0)
-PY
-  )"
-
-  if [[ -z "$session_path" ]]; then
-    echo "codex adapter: usage unavailable: session $exact_session_id was not found" >&2
-    return 0
-  fi
-
-  local session_file
-  session_file="$(basename "$session_path" .jsonl)"
-
-  # Keep the session metadata without launching a package runner for accounting.
-  echo "codex adapter: usage unavailable for session $exact_session_id (cost reporting disabled)" >&2
-
-  python3 -I - <<'PY' "$usage_file" "$exact_session_id" "$session_file"
-import json
-import sys
-
-with open(sys.argv[1], "w") as f:
-    json.dump(
-        {
-            "agent": "codex",
-            "session_id": sys.argv[2],
-            "session_file": sys.argv[3],
-            "total_cost_usd": None,
-            "usage": {},
-        },
-        f,
-        indent=2,
-    )
-    f.write("\n")
-PY
-  write_rc=$?
-  return "$write_rc"
-}
-
 run_codex() {
   local log_file="$1"
   local last_message_file="${log_file%.log}.last-message.txt"
   local activity_log="${SPECULAR_ACTIVITY_LOG:-/dev/null}"
-  local session_id_file=""
   local adapter_dir
   local specular_src
   adapter_dir="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -344,12 +229,6 @@ run_codex() {
       true|false) ;;
       *) echo "codex adapter: Code Mode state was missing or invalid" >&2; return 1 ;;
     esac
-  fi
-  if [[ -z "$RESUME_STATE" ]]; then
-    if ! session_id_file="$(mktemp "${TMPDIR:-/tmp}/specular-codex-session-XXXXXX")"; then
-      session_id_file=""
-      echo "codex adapter: usage unavailable: unable to create session ID file" >&2
-    fi
   fi
   # Feed the prompt via stdin (`-`), never as one argv element: Linux caps a
   # single argument at MAX_ARG_STRLEN, while confirmation/debate prompts can be
@@ -431,12 +310,13 @@ sys.stdout.write(json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
       cli_pid_file=""
       echo "codex adapter: unable to create the PID file; a session change will not stop codex at once" >&2
     fi
-  elif [[ -n "$session_id_file" ]]; then
-    stream_args+=("$session_id_file")
   fi
+  # A named profile can route the same model name to a different provider.
+  local usage_model="$MODEL"
+  [[ -n "$CODEX_PROFILE" ]] && usage_model=""
   printf '%s' "$PROMPT" | ${cli_launcher[@]+"${cli_launcher[@]}"} "${cmd[@]}" --json - 2>&1 | python3 -I -c \
-    'import sys; sys.path.insert(0, sys.argv.pop(1)); from specular.adapters.utils.event_stream import main; raise SystemExit(main(sys.argv[1:]))' \
-    "$specular_src" "${stream_args[@]}"
+    'import sys; sys.path.insert(0, sys.argv.pop(1)); from specular.adapters.utils.event_stream import main; raise SystemExit(main(sys.argv[2:], codex_model=sys.argv[1]))' \
+    "$specular_src" "$usage_model" "${stream_args[@]}"
   pipeline_status=("${PIPESTATUS[@]}")
   codex_rc="${pipeline_status[1]}"
   stream_rc="${pipeline_status[2]}"
@@ -490,18 +370,7 @@ sys.stdout.write(json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
     codex_rc=1  # Likewise never a native passthrough.
   fi
 
-  local exact_session_id=""
-  if [[ -n "$session_id_file" ]]; then
-    IFS= read -r exact_session_id < "$session_id_file" || true
-    rm -f "$session_id_file" || true
-  fi
-
-  local usage_rc=0
-  write_usage_file "$log_file" "$exact_session_id" || usage_rc=$?
-  if (( codex_rc != 0 )); then
-    return "$codex_rc"
-  fi
-  return "$usage_rc"
+  return "$codex_rc"
 }
 
 # ── Stop gate (execution layer) ──

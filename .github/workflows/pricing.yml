@@ -1,0 +1,55 @@
+name: Refresh Codex pricing
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/pricing.yml
+      - scripts/update_pricing.py
+      - src/specular/adapters/utils/pricing.py
+      - src/specular/adapters/utils/pricing.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codex-pricing
+
+jobs:
+  publish:
+    if: github.repository == 'specular-org/Specular' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate rates and publish only a changed pricing.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=refs/heads/codex-pricing
+          file="$RUNNER_TEMP/pricing.json"
+          parents=()
+          prior=$(git ls-remote --heads origin "$ref")
+          if [[ -n "$prior" ]]; then
+            git fetch --no-tags origin "$ref"
+            parents=(-p "$(git rev-parse FETCH_HEAD)")
+            git show FETCH_HEAD:pricing.json > "$file"
+          fi
+          python3 -I scripts/update_pricing.py "$file"
+
+          # Construct a single-file tree without checking out or running the data branch.
+          blob=$(git hash-object -w "$file")
+          tree=$(printf '100644 blob %s\tpricing.json\n' "$blob" | git mktree)
+          if [[ -n "$prior" && "$tree" == "$(git rev-parse 'FETCH_HEAD^{tree}')" ]]; then
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit=$(git commit-tree "$tree" "${parents[@]}" -m 'Refresh Codex API price data' \
+            -m 'Signed-off-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>')
+          git push origin "$commit:$ref"
