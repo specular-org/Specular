@@ -192,7 +192,7 @@ write_usage_file() {
     fi
   fi
 
-  python3 - <<'PY' "$usage_file" "$exact_session_id"
+  python3 -I - <<'PY' "$usage_file" "$exact_session_id"
 import json
 import sys
 
@@ -229,7 +229,7 @@ PY
   # Every run is keyed exclusively by the documented thread.started ID from
   # this Codex stream. Never guess with timestamps (or `--last`): another
   # concurrent Codex process may be creating or resuming a rollout.
-  session_path="$(python3 - "$sessions_dir" "$exact_session_id" <<'PY'
+  session_path="$(python3 -I - "$sessions_dir" "$exact_session_id" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -268,155 +268,10 @@ PY
   local session_file
   session_file="$(basename "$session_path" .jsonl)"
 
-  local ccusage_output=""
-  if command -v npx >/dev/null 2>&1; then
-    if ! ccusage_output="$(
-      npx --yes ccusage@20.0.19 codex session --json 2>/dev/null \
-      | python3 -c '
-import json
-import math
-from pathlib import Path
-import sys
+  # Keep the session metadata without launching a package runner for accounting.
+  echo "codex adapter: usage unavailable for session $exact_session_id (cost reporting disabled)" >&2
 
-root_session_file = sys.argv[1]
-exact_session_id = sys.argv[2]
-sessions_dir = Path(sys.argv[3])
-
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    sys.exit(1)
-
-parents = {}
-files_by_id = {}
-for path in sorted(sessions_dir.rglob("rollout-*.jsonl")):
-    try:
-        if not path.is_file():
-            continue
-        with path.open(encoding="utf-8") as stream:
-            first = json.loads(stream.readline())
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        continue
-    if first.get("type") != "session_meta":
-        continue
-    payload = first.get("payload")
-    if not isinstance(payload, dict):
-        continue
-    session_id = payload.get("id") or payload.get("session_id")
-    if not isinstance(session_id, str) or not session_id:
-        continue
-    files_by_id[session_id] = path.stem
-    parent_id = payload.get("parent_thread_id")
-    source = payload.get("source")
-    subagent = source.get("subagent") if isinstance(source, dict) else None
-    if parent_id is None and isinstance(subagent, dict):
-        thread_spawn = subagent.get("thread_spawn")
-        if isinstance(thread_spawn, dict):
-            parent_id = thread_spawn.get("parent_thread_id")
-        if parent_id is None:
-            parent_id = payload.get("forked_from_id")
-    if isinstance(parent_id, str) and parent_id:
-        parents[session_id] = parent_id
-
-included_ids = {exact_session_id}
-changed = True
-while changed:
-    changed = False
-    for child_id, parent_id in parents.items():
-        if parent_id in included_ids and child_id not in included_ids:
-            included_ids.add(child_id)
-            changed = True
-
-target_files = {root_session_file}
-target_files.update(files_by_id[session_id] for session_id in included_ids if session_id in files_by_id)
-
-sessions = data.get("sessions")
-if not isinstance(sessions, list):
-    sys.exit(1)
-rows_by_file = {}
-for session in sessions:
-    if not isinstance(session, dict):
-        sys.exit(1)
-    session_file = session.get("sessionFile")
-    if not isinstance(session_file, str) or not session_file:
-        continue
-    if session_file in rows_by_file:
-        sys.exit(1)
-    rows_by_file[session_file] = session
-
-root = rows_by_file.get(root_session_file)
-if root is None:
-    sys.exit(1)
-# ccusage omits descendants with no incremental billable events, including
-# fully deduplicated fork history. Those sessions contribute zero usage.
-selected = [rows_by_file[name] for name in sorted(target_files) if name in rows_by_file]
-
-def token_total(key, legacy_key=None, default=None):
-    total = 0
-    for row in selected:
-        value = row.get(key)
-        if value is None and legacy_key is not None:
-            value = row.get(legacy_key)
-        if value is None and default is not None:
-            value = default
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, (int, float))
-            or not math.isfinite(value)
-            or value < 0
-            or (isinstance(value, float) and not value.is_integer())
-        ):
-            raise ValueError(key)
-        total += int(value)
-    return total
-
-costs = []
-for row in selected:
-    cost = row.get("costUSD")
-    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
-        sys.exit(1)
-    costs.append(float(cost))
-
-try:
-    usage = {
-        "input_tokens": token_total("inputTokens"),
-        "cached_input_tokens": token_total("cacheReadTokens", "cachedInputTokens"),
-        "cache_write_input_tokens": token_total("cacheCreationTokens", default=0),
-        "output_tokens": token_total("outputTokens"),
-        "reasoning_output_tokens": token_total("reasoningOutputTokens"),
-        "total_tokens": token_total("totalTokens"),
-    }
-except ValueError:
-    sys.exit(1)
-
-json.dump(
-    {
-        "agent": "codex",
-        "session_id": exact_session_id,
-        "session_file": root_session_file,
-        "total_cost_usd": math.fsum(costs),
-        "usage": usage,
-    },
-    sys.stdout,
-    indent=2,
-)
-print()
-' "$session_file" "$exact_session_id" "$sessions_dir"
-    )"; then
-      ccusage_output=""
-      echo "codex adapter: usage unavailable for session $exact_session_id" >&2
-    fi
-  else
-    echo "codex adapter: usage unavailable: npx was not found" >&2
-  fi
-
-  if [[ -n "$ccusage_output" ]]; then
-    printf '%s' "$ccusage_output" > "$usage_file"
-    write_rc=$?
-    return "$write_rc"
-  fi
-
-  python3 - <<'PY' "$usage_file" "$exact_session_id" "$session_file"
+  python3 -I - <<'PY' "$usage_file" "$exact_session_id" "$session_file"
 import json
 import sys
 

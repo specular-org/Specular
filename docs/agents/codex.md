@@ -27,6 +27,6 @@ An agent profile's `codex_profile` selects a Codex config profile, a file `$CODE
 
 ## Resource monitoring
 
-Specular reads Codex's token usage and cost after each launch with `ccusage`, which it runs through `npx`. This needs Node.js and, the first time, network access to download `ccusage`; without them the run continues and the summary marks the usage as incomplete.
+Specular currently reports Codex token usage and cost as unavailable. Runs and resumes still work. The session ID is recorded when available.
 
 Specular cannot read the Codex quota, so it waits one hour after a rate limit.

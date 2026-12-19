@@ -19,7 +19,6 @@
 | JDK 21+ and Maven | TLC, SANY, and building the CFA tool |
 | Git and Bash | Source/history analysis, worktrees, and launch scripts |
 | Standard POSIX utilities (`tee`, `tail`, `du`, and others) | Logging and process coordination |
-| Node.js and `npx` (optional) | Codex token and cost reports via `ccusage` |
 | GitHub CLI (`gh`) | Issue and repository research |
 | Claude Code, Codex, GitHub Copilot CLI, Cursor CLI, Kiro CLI, OpenCode, Pi, or Antigravity CLI | Agent execution |
 | Target language toolchain and test dependencies | Harness generation and bug reproduction |
