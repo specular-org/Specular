@@ -20,6 +20,7 @@ from specular.resource_summary import (
     ResourceSummaryTracker,
     RunDetails,
     _confirmation_finding_statuses,
+    findings_fragment_issue,
     invalidate_summary,
 )
 
@@ -2120,6 +2121,15 @@ class SummaryViewParts(unittest.TestCase):
                 summary_view.Prior("KNOWN", "https://github.com/a/b/issues/3", False)
             ),
             "- **Novelty**: NEW\n- **Novelty**: KNOWN (mailing list)": summary_view.Prior("KNOWN"),
+            "- **Novelty**: KNOWN (cite: `https://github.com/a/b/issues/25`; fix-status: fixed)": summary_view.Prior(
+                "KNOWN", "https://github.com/a/b/issues/25", True
+            ),
+            "- **Novelty**: KNOWN-unfixed — see https://x.test/doc, https://github.com/a/b/issues/16.": (
+                summary_view.Prior("KNOWN", "https://github.com/a/b/issues/16", False)
+            ),
+            "- **Novelty**: KNOWN-fixed (**https://github.com/a/b/pull/7**)": summary_view.Prior(
+                "KNOWN", "https://github.com/a/b/pull/7", True
+            ),
             "no claim": None,
         }
         for block, prior in cases.items():
@@ -2129,6 +2139,40 @@ class SummaryViewParts(unittest.TestCase):
             summary_view._prior_label(summary_view.Prior("KNOWN", "https://x.test/r")), "[Reported](<https://x.test/r>)"
         )
         self.assertEqual(summary_view._prior_label(summary_view.Prior("KNOWN")), "Reported")
+
+    def test_fragment_items_the_validator_accepts_keep_their_title_and_caveat(self) -> None:
+        report = (
+            "# R\n\n| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n"
+            "| 1 | MC-1 | REPRODUCED | yes |\n\n## Entry 1: Long\n"
+        )
+        cases = {
+            "- **MC-1 — Two leaders** — Status: `REPRODUCED`. Caveat: needs controlled timing.": "needs controlled timing",
+            "- **MC-1 — Two leaders** — Status: `REPRODUCED` — Caveat: needs controlled timing.": (
+                "needs controlled timing"
+            ),
+            "- **MC-1 — Two leaders** — Status: `REPRODUCED`": None,
+        }
+        for item, caveat in cases.items():
+            with self.subTest(item=item):
+                fragment = f"Takeaway.\n\n## Findings\n\n{item}\n\n## Validation limits\n\n- None.\n"
+                self.assertIsNone(findings_fragment_issue(fragment, report))
+                self.assertEqual(summary_view._fragment(fragment)[0], {"MC-1": ("Two leaders", caveat)})
+
+    def test_absolute_links_skip_code_and_keep_absolute_targets(self) -> None:
+        root = Path("/out/t")
+        text = (
+            "See [log](<repro/a b.log>), [notes](confirmation/MC-1/notes.md) and [summary.md](summary.md).\n"
+            "Keep [web](https://x.test/a), [here](#entry-1), [abs](</out/t/x.md>) and `[code](repro/c.py)`.\n"
+            "```\n[fenced](repro/f.py)\n```\n"
+        )
+        expected = (
+            "See [log](</out/t/repro/a b.log>), [notes](</out/t/confirmation/MC-1/notes.md>) and "
+            "[summary.md](</out/t/summary.md>).\n"
+            "Keep [web](https://x.test/a), [here](#entry-1), [abs](</out/t/x.md>) and `[code](repro/c.py)`.\n"
+            "```\n[fenced](repro/f.py)\n```\n"
+        )
+        self.assertEqual(summary_view.absolute_links(text, root), expected)
+        self.assertEqual(summary_view.absolute_links(expected, root), expected)
 
     def test_hidden_defects_keep_their_caveat_beside_them(self) -> None:
         finding = summary_view.Finding(

@@ -91,7 +91,9 @@ class Case(unittest.TestCase):
         (self.work / "spec" / ".candidates-cache.json").write_text("{}")
         for candidate in candidates:
             self.save(candidate, statuses[candidate["id"]], f"{EVIDENCE} ({candidate['id']} evidence)")
-        (self.work / "confirmed-bugs.md").write_text("# Scenario report\n")
+        (self.work / "confirmed-bugs.md").write_text(
+            "# Scenario report\n\n- **Files**: [record](<confirmation/CR-1/issue.json>)\n"
+        )
         return candidates
 
     def incomplete_pass(self) -> None:
@@ -132,6 +134,11 @@ class TestSeal(Case):
         for gone in ("spec/candidates.json", "spec/.candidates-cache.json", "confirmed-bugs.md"):
             self.assertFalse((self.work / gone).exists(), gone)
         self.assertTrue((self.work / CF.REPORT).is_file())
+        # The sealed copy sits below the output folder, so its links point back into it.
+        self.assertIn(
+            f"[record](<{self.work.absolute().as_posix()}/confirmation/CR-1/issue.json>)",
+            (self.work / CF.REPORT).read_text(),
+        )
         self.assertTrue((self.work / "confirmation" / "CR-1" / "verdict.json").is_file())
         self.assertTrue(CF.is_current(self.work))
         self.assertEqual(CF.seal(self.work).ids, sealed.ids)

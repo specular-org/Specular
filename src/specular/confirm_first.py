@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from specular import brief as modeling_brief
+from specular import summary_view
 
 MODES = ("only", "continue")
 DIRECTORY = "confirm-first"
@@ -189,6 +190,8 @@ def seal(work: Path) -> Sealed:
             os.replace(original, staging / name)
     candidates = staging / "candidates.json"
     report = staging / "confirmed-bugs.md"
+    # The report's links are relative to the output folder; the sealed copy sits below it.
+    report.write_text(summary_view.absolute_links(report.read_text(), work))
     log = work / "bug-confirmation.log"
     if _regular(log):
         shutil.copy2(log, staging / "bug-confirmation.log")

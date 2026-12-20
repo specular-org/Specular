@@ -5294,10 +5294,31 @@ def _nested_headings(text: str) -> str:
 
 
 def _relative_paths(text: str, work_dir: Path) -> str:
-    """Write paths inside the output folder relative to the report, which sits at its top."""
-    for root in dict.fromkeys((str(work_dir.absolute()), str(work_dir.resolve()))):
-        text = re.sub(re.escape(root) + r"(?:/|(?![\w.-]))", lambda m: "" if m.group(0).endswith("/") else ".", text)
-    return text
+    """Write paths inside the output folder relative to the report, which sits at its top.
+
+    Code keeps its absolute paths: a command there often runs from another folder.
+    """
+    roots = [
+        re.compile(re.escape(root) + r"(?:/|(?![\w.-]))")
+        for root in dict.fromkeys((str(work_dir.absolute()), str(work_dir.resolve())))
+    ]
+
+    def relative(prose: str) -> str:
+        for root in roots:
+            prose = root.sub(lambda m: "" if m.group(0).endswith("/") else ".", prose)
+        return prose
+
+    return summary_view.map_prose(text, relative)
+
+
+def _plain_file(work_dir: Path, relative: Path) -> bool:
+    """A regular file reached from the output folder without following a symlink."""
+    current = work_dir
+    for part in relative.parts:
+        current /= part
+        if current.is_symlink():
+            return False
+    return current.is_file()
 
 
 def _rendered_entry_body(body: str, work_dir: Path) -> str:
@@ -5327,12 +5348,12 @@ def _entry_files(work_dir: Path, finding: Finding) -> list[str]:
     links: list[str] = []
     fdir = Path("confirmation") / finding.id
     for name, label in (("investigation.md", "investigation"), ("issue.json", "record")):
-        if (work_dir / fdir / name).is_file():
+        if _plain_file(work_dir, fdir / name):
             links.append(f"[{label}](<{fdir / name}>)")
     repro = work_dir / "repro"
-    if repro.is_dir():
+    if repro.is_dir() and not repro.is_symlink():
         prefix = f"test_bug{finding.id}_"
-        files = [path for path in sorted(repro.glob(f"{prefix}*")) if path.is_file()]
+        files = [path for path in sorted(repro.glob(f"{prefix}*")) if _plain_file(work_dir, Path("repro") / path.name)]
         outputs = [path for path in files if summary_view.is_output(path.name)]
         links += [
             f"[{path.name.removeprefix(prefix)}](<repro/{path.name}>)"
@@ -5483,7 +5504,7 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
         if o.rounds:
             verdict = "consensus" if o.consensus else "NO CONSENSUS"
             lines.append(f"- **Debate**: {verdict} in {o.rounds} round(s)")
-            if (o.finding.fdir / "debate.md").is_file():
+            if _plain_file(work_dir, Path("confirmation") / o.finding.id / "debate.md"):
                 files.append(f"[debate](<confirmation/{o.finding.id}/debate.md>)")
         if files:
             lines.append(f"- **Files**: {' · '.join(files)}")

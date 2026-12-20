@@ -67,7 +67,7 @@ _ENTRY_RE = re.compile(r"(?m)^##\s+(?:Bug|Entry)\s+(\d+)\s*:\s*(.*)$")
 _FINDING_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _FRAGMENT_ITEM_RE = re.compile(
     r"^[-*+]\s+\*\*`?(?P<id>[A-Za-z0-9._-]+?)`?(?:(?:\s*[—–:]\s*|\s+-+\s+|\s+)(?P<title>.*?))?\*\*"
-    r"\s*(?:[—–:-]+)?\s*Status:\s*`?(?P<status>[A-Z_ ]+?)`?\.\s*(?P<rest>.*)$"
+    r"\s*(?:[—–:-]+)?\s*Status:\s*`?(?P<status>[A-Z_ ]+?)`?(?=[.\s]|$)\.?\s*(?P<rest>.*)$"
 )
 _NO_LIMITS_RE = re.compile(
     r"(?i)(?:none(?: recorded)?|no (?:finding-specific|run-wide) validation limits were recorded)\.?"
@@ -196,6 +196,58 @@ def status_label(status: str) -> str:
 def is_output(path: str) -> bool:
     """Captured output of a reproduction, as opposed to the test that produced it."""
     return path.lower().endswith(OUTPUT_SUFFIXES)
+
+
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_CODE_SPAN_RE = re.compile(r"(`+).+?(?<!`)\1(?!`)")
+_LINK_TARGET_RE = re.compile(r"\]\((<[^>\n]*>|[^)\s]+)\)")
+_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def map_prose(text: str, change: Callable[[str], str]) -> str:
+    """Apply ``change`` to Markdown text outside fenced code and inline code.
+
+    Commands in code are copied and run as written, so they keep their paths.
+    """
+    lines: list[str] = []
+    fence: str | None = None
+    for line in text.split("\n"):
+        marker = _FENCE_RE.match(line)
+        if marker is not None:
+            char = marker.group(1)[0]
+            if fence is None:
+                fence = char
+            elif fence == char:
+                fence = None
+            lines.append(line)
+            continue
+        if fence is not None:
+            lines.append(line)
+            continue
+        pieces: list[str] = []
+        start = 0
+        for span in _CODE_SPAN_RE.finditer(line):
+            pieces += [change(line[start : span.start()]), span.group(0)]
+            start = span.end()
+        pieces.append(change(line[start:]))
+        lines.append("".join(pieces))
+    return "\n".join(lines)
+
+
+def absolute_links(text: str, root: Path) -> str:
+    """Point relative link targets at ``root``, for a copy of a report kept outside it.
+
+    Absolute targets, anchors and URLs are unchanged, so applying it twice is stable.
+    """
+
+    def anchor(match: re.Match[str]) -> str:
+        target = match.group(1)
+        inner = target[1:-1] if target.startswith("<") else target
+        if not inner or inner.startswith(("/", "#")) or _SCHEME_RE.match(inner):
+            return match.group(0)
+        return f"](<{root.absolute().as_posix()}/{inner}>)"
+
+    return map_prose(text, lambda prose: _LINK_TARGET_RE.sub(anchor, prose))
 
 
 def entry_anchor(number: int, title: str) -> str:
@@ -474,7 +526,8 @@ def _prior(block: str) -> Prior | None:
         stated = re.search(r"(?i)fix[- ]status:\s*([a-z-]+)", claim)
         state = stated.group(1).lower() if stated else ""
     fixed = True if state == "fixed" else False if state in {"unfixed", "open", "not-fixed"} else None
-    urls = _URL_RE.findall(claim)
+    # A URL in backticks, bold or at a sentence end must not keep that punctuation.
+    urls = [url.rstrip("`*_.'\"!?") for url in _URL_RE.findall(claim)]
     url = next((u for u in urls if re.search(r"/(?:issues|pull)/\d+$", u)), urls[0] if urls else None)
     return Prior("KNOWN", url, fixed)
 

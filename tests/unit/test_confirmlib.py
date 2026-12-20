@@ -5506,6 +5506,9 @@ class TestEvidenceAndRendering(ConfirmCase):
         (work / "repro").mkdir(parents=True, exist_ok=True)
         (work / "repro" / f"test_bug{f.id}_overlap.sh").write_text("#!/bin/sh\n")
         (work / "repro" / f"test_bug{f.id}_overlap.log").write_text("log\n")
+        outside = Path(self.tmp) / "outside.txt"
+        outside.write_text("private\n")
+        (work / "repro" / f"test_bug{f.id}_escape.py").symlink_to(outside)
         body = C._merge_repair_evidence(
             C.Outcome(
                 f,
@@ -5517,7 +5520,8 @@ class TestEvidenceAndRendering(ConfirmCase):
             f"## Repair round 1 evidence\n- **Repair request**: `{work.absolute()}/spec/repair-requests/RR-001.md`",
             "- **Source**: MC\n- **Novelty**: KNOWN (cite: https://example.invalid/1; fix-status: unfixed)\n\n"
             f"# Description\nNew analysis in {work.absolute()}/confirmation/{f.id}/notes.md.\n\n"
-            "```sh\n# a shell comment\n```\n",
+            "```sh\n# a shell comment\n"
+            f"cd /src && go test | tee {work.absolute()}/repro/run.log\n```\n",
             1,
         )
         C.aggregate(self.cfg(ws, "T"), [C.Outcome(f, "REPRODUCED", True, 2, body)])
@@ -5533,15 +5537,17 @@ class TestEvidenceAndRendering(ConfirmCase):
             f"[debate](<confirmation/{f.id}/debate.md>)",
             report,
         )
-        self.assertNotIn(str(work.absolute()), report)
+        self.assertNotIn("escape.py", report)
         self.assertIn(f"New analysis in confirmation/{f.id}/notes.md.", report)
-        self.assertIn("`spec/repair-requests/RR-001.md`", report)
+        # Code keeps its absolute paths: a command there may run from another folder.
+        self.assertIn(f"`{work.absolute()}/spec/repair-requests/RR-001.md`", report)
+        self.assertIn(f"| tee {work.absolute()}/repro/run.log\n", report)
         rendered = re.split(r"(?m)^## Entry \d+:.*$", report, maxsplit=1)[1]
         prose = re.sub(r"(?ms)^```.*?^```", "", rendered)
         self.assertEqual(re.findall(r"(?m)^#{1,2} .*", prose), [])
         self.assertIn("### Description\nNew analysis", report)
         self.assertIn("### Description\nOld analysis.", report)
-        self.assertIn("```sh\n# a shell comment\n```", report)
+        self.assertIn("```sh\n# a shell comment\ncd /src", report)
         earlier = report.index("Earlier investigation and repair evidence, before repair round 1:\n")
         self.assertLess(earlier, report.index("Old analysis."))
         self.assertLess(report.index("Old analysis."), report.index("Result after repair round 1:"))
