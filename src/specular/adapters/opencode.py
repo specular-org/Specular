@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,7 +45,7 @@ else:
 
 HELP = __doc__
 SPECULAR_ROOT = Path(__file__).resolve().parents[3]
-# What OpenCode writes to a configuration directory without a .gitignore.
+# What OpenCode 1 writes to a configuration directory without a .gitignore.
 CONFIG_GITIGNORE = "\n".join(["node_modules", "package.json", "package-lock.json", "bun.lock", ".gitignore"])
 
 
@@ -55,7 +56,7 @@ def _opencode_dir(env: dict[str, str], xdg_variable: str, *default: str) -> Path
 
 
 def _config_dirs(env: dict[str, str], cwd: Path) -> list[Path]:
-    """The configuration directories in which OpenCode writes a missing .gitignore.
+    """The configuration directories in which OpenCode 1 writes a missing .gitignore.
 
     They are its global configuration directory, every ``.opencode`` directory
     from ``cwd`` up to the enclosing Git work tree (or ``/``) unless
@@ -74,40 +75,64 @@ def _config_dirs(env: dict[str, str], cwd: Path) -> list[Path]:
     return list(dict.fromkeys(dirs))
 
 
-def _prepare_sandbox(env: dict[str, str], cwd: Path) -> list[str]:
+def _prepare_sandbox(env: dict[str, str]) -> list[str]:
     """Prepare OpenCode's own state for SPECULAR_SANDBOX=on and return the paths it may write.
 
     OpenCode exits unless it can write its data directory (the session database
-    that --session resumes, logs), its state directory (locks), its cache
-    directory (downloaded tools) and the directory of an absolute OPENCODE_DB.
-    Its configuration directories, with settings, plugins and agents, stay
-    read-only; OpenCode also exits when it cannot add a .gitignore to one, so
-    that file is written here first. The directories are created because srt
-    ignores a write path that does not exist, and resolved because srt does not
-    follow a symbolic link to a writable path.
+    that --session resumes, logs), its state directory (locks) and its cache
+    directory (downloaded tools). An OPENCODE_DB outside the data directory is
+    refused rather than opening its whole directory to writes. The configuration
+    directories stay read-only but are created here, as OpenCode creates them
+    at startup. The paths are created because srt ignores a write path that does
+    not exist, and resolved because srt does not follow a symbolic link to a
+    writable path.
     """
+    data = _opencode_dir(env, "XDG_DATA_HOME", ".local", "share")
     writable = [
-        _opencode_dir(env, "XDG_DATA_HOME", ".local", "share"),
+        data,
         _opencode_dir(env, "XDG_STATE_HOME", ".local", "state"),
         _opencode_dir(env, "XDG_CACHE_HOME", ".cache"),
     ]
-    for path in writable:
+    config = [_opencode_dir(env, "XDG_CONFIG_HOME", ".config")]
+    if env.get("OPENCODE_CONFIG_DIR"):
+        config.append(Path(os.path.abspath(env["OPENCODE_CONFIG_DIR"])))
+    for path in [*writable, *config]:
         path.mkdir(parents=True, exist_ok=True)
-    database = env.get("OPENCODE_DB", "")
-    if os.path.isabs(database) and os.path.isdir(os.path.dirname(database)):
-        writable.append(Path(os.path.dirname(database)))
-    _opencode_dir(env, "XDG_CONFIG_HOME", ".config").mkdir(parents=True, exist_ok=True)
+    try:
+        resolved = [path.resolve(strict=True) for path in writable]
+        database = Path(os.path.join(data, env.get("OPENCODE_DB", ""))).resolve()
+    except RuntimeError as exc:  # A symbolic link loop before Python 3.13.
+        raise OSError(str(exc)) from exc
+    if not database.is_relative_to(resolved[0]):
+        raise OSError(f"OPENCODE_DB is outside {data}, the only place the sandbox lets OpenCode keep its database")
+    return [str(path) for path in dict.fromkeys(resolved)]
+
+
+def _opencode_major_version(work_dir: str, write: list[str]) -> int | None:
+    try:
+        result = subprocess.run(
+            wrap_in_sandbox(["opencode", "--version"], work_dir, write=write),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.search(r"(\d+)\.\d+\.\d+", result.stdout)
+    return int(match.group(1)) if result.returncode == 0 and match else None
+
+
+def _write_config_gitignores(env: dict[str, str], cwd: Path) -> None:
+    """Write the .gitignore OpenCode 1 adds to its configuration directories.
+
+    OpenCode 1 exits when it cannot write that file, and the sandbox keeps these
+    directories read-only. OpenCode itself ignores a permission error here.
+    """
     for directory in _config_dirs(env, cwd):
         gitignore = directory / ".gitignore"
         if directory.is_dir() and not gitignore.exists():
-            # Best effort: OpenCode itself ignores a permission error here.
             with contextlib.suppress(OSError):
                 gitignore.write_text(CONFIG_GITIGNORE, encoding="utf-8")
-    try:
-        resolved = [path.resolve(strict=True) for path in writable]
-    except RuntimeError as exc:  # A symbolic link loop before Python 3.13.
-        raise OSError(str(exc)) from exc
-    return [str(path) for path in dict.fromkeys(resolved)]
 
 
 def _allow_external_directories(env: dict[str, str]) -> None:
@@ -257,7 +282,7 @@ def main(argv: list[str]) -> int:
     sandbox_write: list[str] = []
     if sandboxed:
         try:
-            sandbox_write = _prepare_sandbox(child_env, Path.cwd())
+            sandbox_write = _prepare_sandbox(child_env)
         except OSError as exc:
             options.cleanup()
             print(
@@ -265,6 +290,19 @@ def main(argv: list[str]) -> int:
                 file=sys.stderr,
             )
             return 1
+        major_version = _opencode_major_version(work_dir, sandbox_write)
+        if major_version is None:
+            options.cleanup()
+            print(
+                "opencode adapter: cannot read the OpenCode version (opencode --version) in the sandbox",
+                file=sys.stderr,
+            )
+            return 1
+        if major_version < 2:
+            _write_config_gitignores(child_env, Path.cwd())
+        else:
+            # Otherwise OpenCode 2 hands the run to its background service if one is running, outside the sandbox.
+            command.insert(2, "--standalone")
     context_config = child_env.get("SPECULAR_CONTEXT_MCP_JSON")
     # Context-control phases (specular.context_control.CONTEXT_CONTROL_PHASES) get the context tools.
     if child_env.get("SPECULAR_PHASE") in {"incremental", "main"} and context_config:
