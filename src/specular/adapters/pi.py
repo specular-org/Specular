@@ -18,12 +18,18 @@ Options:
 from __future__ import annotations
 
 import os
+import secrets
+import shutil
 import sys
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 if __package__:
     from .utils.json_cli import AdapterArgumentError, parse_options, run_json_cli
     from .utils.resume import ResumeStateError, read_session_id
+    from .utils.sandbox import wrap as wrap_in_sandbox
+    from .utils.switches import on as switch_on
 else:
     from utils.json_cli import (  # type: ignore[import-not-found, no-redef]
         AdapterArgumentError,
@@ -31,8 +37,97 @@ else:
         run_json_cli,
     )
     from utils.resume import ResumeStateError, read_session_id  # type: ignore[import-not-found, no-redef]
+    from utils.sandbox import wrap as wrap_in_sandbox  # type: ignore[import-not-found, no-redef]
+    from utils.switches import on as switch_on  # type: ignore[import-not-found, no-redef]
 
 HELP = __doc__
+SANDBOX_AGENT_DIR = "specular-sandbox"
+# Files Pi locks beside their real path before reading them. The sandbox hard-links
+# them, so a login or token refresh reaches the user's file.
+SHARED_FILES = frozenset({"auth.json", "models-store.json", "mcp-auth.json"})
+SANDBOX_STATE = frozenset({"sessions", "crashes.json", "mcp.log", "mcp.log.1", "pi-debug.log", "tmp"})
+
+
+def _agent_dir(env: dict[str, str]) -> Path:
+    """Pi's agent directory, located the way Pi does."""
+    value = env.get("PI_CODING_AGENT_DIR")
+    if value:
+        if value == "~" or value.startswith("~/"):
+            value = os.path.join(env.get("HOME") or Path.home(), value[2:])
+        return Path(os.path.abspath(value))
+    return Path(env.get("HOME") or Path.home()) / ".pi" / "agent"
+
+
+def _replace(path: Path, make: Callable[[Path], object]) -> None:
+    """Atomically put what ``make`` creates at ``path``, replacing whatever is there."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}")
+    try:
+        make(temporary)
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _prepare_sandbox(env: dict[str, str]) -> Path:
+    """Build the agent directory sandboxed Pi uses and return it.
+
+    Pi keeps its configuration and its state in one agent directory and takes a
+    lock beside its credentials before reading them, so it cannot run with that
+    directory read-only. Sandboxed runs use ``specular-sandbox`` inside it
+    instead, the only place they may write. Every configuration entry there is a
+    symbolic link to the user's, so Pi reads the same settings, models,
+    extensions and skills but cannot change them; links are restored on each
+    launch. The files Pi locks through their real path are hard links, and Pi's
+    sessions and logs stay in the sandbox directory. The paths are resolved
+    because srt does not follow a symbolic link to a writable path.
+    """
+    agent = _agent_dir(env)
+    agent.mkdir(parents=True, exist_ok=True)
+    try:
+        agent = agent.resolve(strict=True)
+    except RuntimeError as exc:  # A symbolic link loop before Python 3.13.
+        raise OSError(str(exc)) from exc
+    sandbox = agent / SANDBOX_AGENT_DIR
+    sandbox.mkdir(exist_ok=True)
+    for entry in agent.iterdir():
+        name = entry.name
+        skipped = name == SANDBOX_AGENT_DIR or name in SANDBOX_STATE or name in SHARED_FILES
+        if not skipped and not name.endswith(".lock") and not _links_to(sandbox / name, entry):
+            _replace(sandbox / name, partial(os.symlink, entry))
+    for item in sandbox.iterdir():
+        entry = agent / item.name
+        if item.name not in SHARED_FILES and not os.path.lexists(entry) and _links_to(item, entry):
+            item.unlink(missing_ok=True)
+    for name in SHARED_FILES:
+        target = sandbox / name
+        try:
+            source = (agent / name).resolve(strict=True)
+        except FileNotFoundError:
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target, ignore_errors=True)
+            target.unlink(missing_ok=True)
+            continue
+        except RuntimeError as exc:  # A symbolic link loop before Python 3.13.
+            raise OSError(str(exc)) from exc
+        if not _same_file(target, source):
+            _replace(target, partial(os.link, source))
+    return sandbox
+
+
+def _same_file(path: Path, other: Path) -> bool:
+    try:
+        return not path.is_symlink() and path.is_file() and os.path.samefile(path, other)
+    except FileNotFoundError:
+        return False
+
+
+def _links_to(path: Path, target: Path) -> bool:
+    try:
+        return os.readlink(path) == str(target)
+    except OSError:
+        return False
 
 
 def main(argv: list[str]) -> int:
@@ -86,7 +181,19 @@ def main(argv: list[str]) -> int:
         # file's contents. Pi rebuilds its system prompt on every launch, including
         # `--session` resumes, so passing it each time keeps the rules after compaction.
         command += ["--append-system-prompt", str(options.system_prompt_file)]
-    return run_json_cli("pi", command, options)
+    child_env = os.environ.copy()
+    if switch_on("SPECULAR_SANDBOX", child_env):
+        try:
+            agent_dir = _prepare_sandbox(child_env)
+        except OSError as exc:
+            options.cleanup()
+            print(f"pi adapter: cannot prepare Pi's agent directory for the sandbox: {exc}", file=sys.stderr)
+            return 1
+        child_env["PI_CODING_AGENT_DIR"] = str(agent_dir)
+        child_env["PI_CODING_AGENT_SESSION_DIR"] = str(agent_dir / "sessions")
+        work_dir = child_env.get("SPECULAR_WORK_DIR") or os.getcwd()
+        command = wrap_in_sandbox(command, work_dir, write=[str(agent_dir)])
+    return run_json_cli("pi", command, options, child_env=child_env)
 
 
 if __name__ == "__main__":
