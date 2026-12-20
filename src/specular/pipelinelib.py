@@ -90,10 +90,10 @@ from specular.phaselib import (
     _wc_l,
 )
 from specular.resource_summary import (
-    CLASSIFICATION_SKIPPED_LIMIT,
     RESOURCE_INVOCATION_ENV,
     RESOURCE_PHASE_ENV,
     RESOURCE_ROOT_ENV,
+    SKIPPED_STAGE_LIMITS,
     ResourceSummaryTracker,
     RunDetails,
     invalidate_summary,
@@ -2595,14 +2595,8 @@ class Pipeline:
         return not self.skip_classification
 
     def _summary_validation_limits(self) -> tuple[str, ...]:
-        descriptions: tuple[tuple[str, str], ...] = (
-            ("analysis", "Source analysis was skipped."),
-            ("specgen", "Formal model generation was skipped."),
-            ("harness", "Execution trace collection was skipped."),
-            ("validation", "Trace validation and model checking were skipped."),
-            ("confirmation", "Candidate confirmation was skipped."),
-            ("classification", CLASSIFICATION_SKIPPED_LIMIT),
-            ("repair", "Automated repair follow-up was skipped."),
+        descriptions: tuple[tuple[str, str], ...] = tuple(
+            (key, text) for key, (text, _phases) in SKIPPED_STAGE_LIMITS.items()
         )
         if self.confirm_first == "only":
             # The model phases are absent by design, not skipped.
@@ -3463,11 +3457,11 @@ class Pipeline:
         pending = sum(status.startswith("PENDING REPAIR") for status in statuses)
         deferred = sum(status.startswith("DEFERRED") for status in statuses)
         pattern = re.compile(
-            r"(?m)^(Dispositions: .*? \+ )\d+ pending-repair"
+            r"(?m)^((?:- )?Dispositions: .*? \+ )\d+ pending-repair"
             r"( \+ \d+ incomplete)?(?: \+ \d+ deferred)?\s*$"
         )
-        text = re.sub(r"(?m)^Pending repair: \d+[ \t]*$", f"Pending repair: {pending}", text, count=1)
-        text = re.sub(r"(?m)^Deferred: \d+[ \t]*$", f"Deferred: {deferred}", text, count=1)
+        text = re.sub(r"(?m)^(- )?Pending repair: \d+[ \t]*$", rf"\g<1>Pending repair: {pending}", text, count=1)
+        text = re.sub(r"(?m)^(- )?Deferred: \d+[ \t]*$", rf"\g<1>Deferred: {deferred}", text, count=1)
         return pattern.sub(
             lambda match: f"{match.group(1)}{pending} pending-repair{match.group(2) or ''} + {deferred} deferred",
             text,

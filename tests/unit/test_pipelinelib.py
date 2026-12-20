@@ -3964,6 +3964,30 @@ class TestDeferredMoves(RRDirCase):
         self.assertEqual((pending[1], deferred[1]), (dispositions[1], dispositions[2]))
         self.assertEqual((pending[1], deferred[1]), ("1", "1"))
 
+    def test_reconcile_updates_count_lines_written_as_a_list(self) -> None:
+        deferred_dir = self.rr_dir / "deferred"
+        deferred_dir.mkdir()
+        make_rr(deferred_dir, "RR-1", "DEFERRED")
+        report = self.rr_dir.parent.parent / "confirmed-bugs.md"
+        report.write_text(
+            "# Confirmation Report — footest\n\n## Final Result\n\n"
+            "- Pending repair: 2\n- Incomplete: 0\n- Deferred: 0\n- Total disposition entries: 2\n"
+            "- Dispositions: 2 total = 0 reproduced + 0 env-limited + 0 masked + 0 false-positive "
+            "+ 0 needs-more-info + 0 dropped + 2 pending-repair + 0 incomplete + 0 deferred\n\n"
+            "| Entry | Finding | Status | Counts as final bug? |\n"
+            "|---|---|---|---|\n"
+            "| 1 | MC-1 | PENDING REPAIR (RR-1) | no |\n"
+            "| 2 | MC-2 | PENDING REPAIR (RR-2) | no |\n"
+        )
+
+        quiet(self.p.reconcile_deferred_state)
+
+        text = report.read_text()
+        self.assertIn("\n- Pending repair: 1\n", text)
+        self.assertIn("\n- Deferred: 1\n", text)
+        self.assertIn("+ 1 pending-repair + 0 incomplete + 1 deferred\n", text)
+        self.assertIn("\n- Dispositions: 2 total", text)
+
     def test_only_open_moves_consumed_stays_active(self) -> None:
         consumed = make_rr(self.rr_dir, "RR-1", "CONSUMED")
         opened = make_rr(self.rr_dir, "RR-2", "OPEN")

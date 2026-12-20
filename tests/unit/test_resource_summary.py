@@ -1200,8 +1200,8 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.initialize(resume=False)
 
         text = self.summary(self.work_dir)
-        self.assertIn("# Specular Summary", text)
-        self.assertIn("## Result\n\n- Run status: **Incomplete**", text)
+        self.assertIn("# demo: run incomplete", text)
+        self.assertIn("- Run status: **Incomplete**", text)
         self.assertIn("## Findings\n\nThe findings summary is unavailable", text)
         self.assertIn("## Validation limits", text)
         self.assertIn("| Target | demo |", text)
@@ -1227,7 +1227,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.add_validation_limits("missing", ["ignored"])
         tracker.complete_run()
         self.assertIn(
-            "## Run coverage\n\n- Run-wide limit.\n- No traces were collected.\n", self.summary(self.work_dir)
+            "## What Specular checked\n\n- Run-wide limit.\n- No traces were collected.\n", self.summary(self.work_dir)
         )
         self.assertNotIn("No traces were collected.", self.summary(other))
         self.assertEqual(
@@ -1262,9 +1262,14 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
 
         text = self.summary(self.work_dir)
         self.assertIn("- Run status: **Complete**", text)
-        self.assertIn(fragment, text)
-        self.assertIn("\n## Run coverage\n\n- The validation review was skipped.", text)
-        self.assertNotIn("\n### Run coverage\n", text)
+        self.assertIn("# demo: 1 bug confirmed\n\n**1 confirmed bug**\n", text)
+        self.assertIn("The run reproduced one issue and found one mitigated issue.", text)
+        self.assertIn("| F-1 | - | Confirmed | F-1 | - | - |", text)
+        self.assertIn("**What goes wrong.** A delayed update can replace current state.", text)
+        self.assertIn("## Validation limits\n\n- The reproduction used a public API with controlled timing.", text)
+        self.assertIn("\n## What Specular checked\n\n", text)
+        self.assertIn("- The validation review was skipped.", text)
+        self.assertIn("- 1 candidate finding tested against the real code.", text)
         self.assertIn("| Target | demo |", text)
         self.assertIn("| Original source commit | abc123 |", text)
         self.assertIn("| Current attempt source commit | def456 |", text)
@@ -1273,13 +1278,16 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn("- [Confirmation report](confirmed-bugs.md)", text)
         self.assertIn("- [Severity report](bug-severity.md)", text)
         headings = [
-            "## Result",
-            "## Findings",
+            "# demo: 1 bug confirmed",
+            "## Bugs",
+            "### F-1. F-1",
             "## Validation limits",
-            "## Run coverage",
+            "## What Specular checked",
+            "## Reports",
+            "<details>",
             "## Run details",
-            "## Detailed reports",
             "## Resource usage",
+            "</details>",
         ]
         positions = [text.index(heading) for heading in headings]
         self.assertEqual(positions, sorted(positions))
@@ -1300,7 +1308,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         marker = "FINDING FROM THE PREVIOUS COMPLETED RUN"
         self.work_dir.mkdir(parents=True)
         (self.work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
-            f"Previous result.\n\n## Findings\n\n{marker}\n\n## Validation limits\n\nNone.\n"
+            f"{marker}.\n\n## Findings\n\n- Other dispositions: 0.\n\n## Validation limits\n\nNone.\n"
         )
         (self.work_dir / "confirmed-bugs.md").write_text(_confirmed_report())
         first = self.tracker()
@@ -1324,7 +1332,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         for name, work_dir in targets.items():
             work_dir.mkdir(parents=True)
             (work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
-                f"{name} result.\n\n## Findings\n\n{name.upper()} FINDING\n\n## Validation limits\n\nNone.\n"
+                f"{name.upper()} FINDING.\n\n## Findings\n\n- Other dispositions: 0.\n\n## Validation limits\n\nNone.\n"
             )
             (work_dir / "confirmed-bugs.md").write_text(_confirmed_report())
         first = self.tracker(targets)
@@ -1411,10 +1419,10 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
                 self.assertIn("The findings summary is unavailable", text)
 
     def test_fragment_wording_does_not_hide_an_otherwise_valid_summary(self) -> None:
-        body = "- The severity field stayed unchanged while the Level 3 cache recovered."
+        body = "The severity field stayed unchanged while the Level 3 cache recovered."
         self.work_dir.mkdir(parents=True)
         (self.work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
-            f"One issue was reproduced.\n\n## Findings\n\n{body}\n\n## Validation limits\n\nNone recorded.\n"
+            f"{body}\n\n## Findings\n\n- Other dispositions: 0.\n\n## Validation limits\n\nNone recorded.\n"
         )
         (self.work_dir / "confirmed-bugs.md").write_text(_confirmed_report())
         tracker = self.tracker()
@@ -1447,7 +1455,9 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.complete_run()
 
         summary = self.summary(self.work_dir)
-        self.assertIn(fragment, summary)
+        self.assertIn("# demo: 1 bug confirmed", summary)
+        self.assertIn("One issue remains; one prior issue was fixed.", summary)
+        self.assertIn("**What goes wrong.** State is inconsistent.", summary)
         self.assertNotIn("The findings summary is unavailable", summary)
         self.assertNotIn("MC-1", summary)
 
@@ -1466,7 +1476,11 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.initialize(resume=False)
         tracker.complete_run()
 
-        self.assertIn(fragment, self.summary(self.work_dir))
+        text = self.summary(self.work_dir)
+        self.assertIn("the severity field and Level 3 cache are domain terms.", text)
+        self.assertIn("| MC-1 | - | Confirmed | MC-1 | - | - |", text)
+        self.assertIn("| CR-2 | - | Masked | CR-2 | - | - |", text)
+        self.assertIn("- Anything supported by the report.", text)
 
     def test_fragment_identity_or_status_conflicts_are_hidden(self) -> None:
         cases = {
@@ -1531,6 +1545,95 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
                 self.assertIn("The findings summary is unavailable", text)
                 self.assertNotIn(findings, text)
 
+    def test_summary_combines_severity_records_and_fragment_for_each_bug(self) -> None:
+        self.work_dir.mkdir(parents=True)
+        (self.work_dir / "confirmed-bugs.md").write_text(
+            _confirmed_report(("MC-1", "REPRODUCED"), ("CR-2", "REPRODUCED"), ("CR-3", "FALSE POSITIVE"))
+            + "\n## Entry 1: Stale vote survives restart\n\n- **Finding ID**: MC-1\n- **Source**: MC\n"
+            "- **Novelty**: KNOWN (cite: https://github.com/acme/raft/issues/48; fix-status: unfixed)\n"
+            "\n## Entry 2: Snapshot skips commit\n\n- **Finding ID**: CR-2\n- **Source**: Code Review\n"
+            "- **Novelty**: NEW\n"
+            "\n## Entry 3: Heartbeat looks late\n\n- **Finding ID**: CR-3\n- **Source**: Code Review\n"
+        )
+        (self.work_dir / "bug-severity.md").write_text(
+            "## Per-entry classification\n\n"
+            "| Entry | Finding | Status | Severity | Reasoning |\n"
+            "|---|---|---|---|---|\n"
+            "| 1 | MC-1 | REPRODUCED | Medium | r |\n"
+            "| 2 | CR-2 | REPRODUCED | Critical | r |\n"
+            "| 3 | CR-3 | FALSE POSITIVE | — | r |\n"
+        )
+        record = self.work_dir / "confirmation" / "MC-1"
+        record.mkdir(parents=True)
+        (record / "issue.json").write_text(
+            json.dumps(
+                {
+                    "id": "MC-1",
+                    "title": "A restarted follower votes twice",
+                    "source": "model-checking",
+                    "trigger": "The follower restarts before its vote reaches disk.",
+                    "consequence": "Two leaders.",
+                    "sites": ["src/raft/node.go:handleVote"],
+                    "evidence": ["repro/test_bugMC-1_vote.sh", "repro/MC-1.log", "confirmation/MC-1/notes.md"],
+                }
+            )
+        )
+        (self.work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
+            "Two bugs remain.\n\n## Findings\n\n"
+            "- **MC-1 — vote** — Status: `REPRODUCED`. Impact: Two leaders can win one term. "
+            "Evidence: Exercised through the public API.\n"
+            "- **CR-2 — snapshot** — Status: `REPRODUCED`. Impact: Commits can be lost.\n"
+            "- Other dispositions: 1.\n\n"
+            "## Validation limits\n\n- Single machine only.\n"
+        )
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        tracker.complete_run()
+
+        text = self.summary(self.work_dir)
+        self.assertIn(
+            "# demo: 2 bugs confirmed\n\n"
+            "**2 confirmed bugs** (1 critical, 1 medium) · 1 already reported upstream · 1 ruled out\n\n"
+            "Two bugs remain.",
+            text,
+        )
+        self.assertIn("| CR-2 | Critical | Confirmed | Snapshot skips commit | - | - |", text)
+        self.assertIn(
+            "| MC-1 | Medium | Confirmed | A restarted follower votes twice | `node.go:handleVote` | acme/raft#48 |",
+            text,
+        )
+        self.assertLess(text.index("### CR-2."), text.index("### MC-1."))
+        self.assertIn("**What goes wrong.** Two leaders can win one term.", text)
+        self.assertIn("**When.** The follower restarts before its vote reaches disk.", text)
+        self.assertIn("**Where.** `src/raft/node.go:handleVote`", text)
+        self.assertIn("**Evidence.** Exercised through the public API. Test: `repro/test_bugMC-1_vote.sh`", text)
+        self.assertNotIn("MC-1.log", text)
+        self.assertIn("**Already reported.** <https://github.com/acme/raft/issues/48>", text)
+        self.assertIn("- **CR-3** Heartbeat looks late: ruled out (not a bug).", text)
+        self.assertIn("## Validation limits\n\n- Single machine only.", text)
+        self.assertIn(
+            "- 3 candidate findings tested against the real code (1 from model checking, 2 from code review).", text
+        )
+
+    def test_stage_skip_lines_are_dropped_for_stages_that_recorded_work(self) -> None:
+        tracker = self.tracker(
+            validation_limits=("Source analysis was skipped.", "Candidate confirmation was skipped.", "Other limit.")
+        )
+        tracker.initialize(resume=False)
+        invocation_id = "5d" * 16
+        recorder = self.recorder("phase1", invocation_id)
+        with mock.patch("specular.resource_summary.time.monotonic", side_effect=[0.0, 5.0]):
+            recorder.start_target("demo", self.work_dir)
+            recorder.finish_target("demo")
+        tracker.capture_invocation("phase1", ["demo"], invocation_id)
+        tracker.complete_run()
+
+        text = self.summary(self.work_dir)
+        self.assertIn("- Stages that ran: code analysis.", text)
+        self.assertNotIn("Source analysis was skipped.", text)
+        self.assertIn("- Candidate confirmation was skipped.", text)
+        self.assertIn("- Other limit.", text)
+
     def test_fragment_accepts_wrapped_structured_status(self) -> None:
         fragment = (
             "One issue was reproduced.\n\n"
@@ -1546,7 +1649,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.initialize(resume=False)
         tracker.complete_run()
 
-        self.assertIn(fragment, self.summary(self.work_dir))
+        self.assertIn("**What goes wrong.** Impact wording remains unchecked.", self.summary(self.work_dir))
 
     def test_fragment_with_empty_section_is_hidden(self) -> None:
         self.work_dir.mkdir(parents=True)

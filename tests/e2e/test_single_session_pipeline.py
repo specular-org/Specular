@@ -388,7 +388,7 @@ class SingleSessionCLI(unittest.TestCase):
         self.assertEqual(self.worker_starts("CR-1"), 1)
         self.assertIn("WARN  footest: No execution traces were collected", result.stdout)
         summary = (run / "footest/.specular-output/summary.md").read_text()
-        coverage = summary.split("## Run coverage", 1)[1].split("\n## ", 1)[0]
+        coverage = summary.split("## What Specular checked", 1)[1].split("\n## ", 1)[0]
         self.assertIn("- No execution traces were collected, so trace validation did not compare the model", coverage)
         pipeline_summary = (run / "pipeline-summary.md").read_text()
         self.assertIn("- **Phase 2.5 (Harness)**: WARN (run.sh written, no traces collected)", pipeline_summary)

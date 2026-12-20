@@ -637,7 +637,11 @@ class IncrementalCLI(unittest.TestCase):
                 self.assertIn("Run status: **Complete**", summary)
                 self.assertIn(f"CI verdict: **{verdict}**", summary)
                 self.assertNotIn("findings summary is unavailable", summary)
-                self.assertIn((work / ".summary-findings.md").read_text().strip(), summary)
+                fragment = (work / ".summary-findings.md").read_text()
+                self.assertIn(fragment.split("\n\n## Findings", 1)[0].strip(), summary)
+                for limit in fragment.split("## Validation limits", 1)[1].splitlines():
+                    if limit.startswith("- "):
+                        self.assertIn(limit, summary)
                 for fid, status in findings:
                     if status == "REPRODUCED":
                         self.assertIn(fid, summary)

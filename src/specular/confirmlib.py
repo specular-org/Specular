@@ -5256,6 +5256,94 @@ def _report_body(body: str) -> str:
     return "\n".join(lines).strip()
 
 
+_REPAIR_CONFIRMATION_RE = re.compile(r"(?m)^## Phase 4 confirmation after repair round (\d+)[ \t]*$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_HEADING_RE = re.compile(r"^(#{1,6})(?=[ \t]|$)")
+
+
+def _nested_headings(text: str) -> str:
+    """Nest agent headings under the entry heading: the shallowest becomes ``###``.
+
+    Fenced code is left alone, so shell comments are not taken for headings.
+    Text that is already nested is unchanged, so rendering twice is stable.
+    """
+    lines = text.splitlines()
+    fence: str | None = None
+    headings: list[int] = []
+    for index, line in enumerate(lines):
+        marker = _FENCE_RE.match(line)
+        if marker is not None:
+            char = marker.group(1)[0]
+            if fence is None:
+                fence = char
+            elif fence == char:
+                fence = None
+            continue
+        if fence is None and _HEADING_RE.match(line):
+            headings.append(index)
+    if not headings:
+        return text
+    shift = 3 - min(len(_HEADING_RE.match(lines[i]).group(1)) for i in headings)  # type: ignore[union-attr]
+    if shift <= 0:
+        return text
+    for index in headings:
+        level = len(_HEADING_RE.match(lines[index]).group(1))  # type: ignore[union-attr]
+        lines[index] = "#" * min(6, level + shift) + lines[index][level:]
+    return "\n".join(lines)
+
+
+def _relative_paths(text: str, work_dir: Path) -> str:
+    """Write paths inside the output folder relative to the report, which sits at its top."""
+    for root in dict.fromkeys((str(work_dir.absolute()), str(work_dir.resolve()))):
+        text = re.sub(re.escape(root) + r"(?:/|(?![\w.-]))", lambda m: "" if m.group(0).endswith("/") else ".", text)
+    return text
+
+
+def _rendered_entry_body(body: str, work_dir: Path) -> str:
+    """The entry's evidence as a reader sees it.
+
+    After a repair round the stored body holds the earlier investigation, the
+    repair evidence and the new confirmation, in that order. The new
+    confirmation is the result; the rest is folded above it, which keeps the
+    current Source and Novelty claims last for every parser that reads them.
+    """
+    text = _relative_paths(body, work_dir)
+    rounds = list(_REPAIR_CONFIRMATION_RE.finditer(text))
+    if not rounds:
+        return _nested_headings(_report_body(text))
+    last = rounds[-1]
+    earlier = _nested_headings(_report_body(text[: last.start()]))
+    current = _nested_headings(_report_body(text[last.end() :]))
+    parts = []
+    if earlier:
+        parts += [
+            "<details>",
+            f"<summary>Earlier investigation and repair evidence, before repair round {last.group(1)}</summary>",
+            "",
+            earlier,
+            "",
+            "</details>",
+            "",
+        ]
+    parts += [f"Result after repair round {last.group(1)}:", "", current]
+    return "\n".join(parts).strip()
+
+
+def _entry_files(work_dir: Path, finding: Finding) -> list[str]:
+    """Links to the finding's own evidence files that exist, relative to the report."""
+    links: list[str] = []
+    fdir = Path("confirmation") / finding.id
+    for name, label in (("investigation.md", "investigation"), ("issue.json", "record")):
+        if (work_dir / fdir / name).is_file():
+            links.append(f"[{label}](<{fdir / name}>)")
+    repro = work_dir / "repro"
+    if repro.is_dir():
+        for path in sorted(repro.glob(f"test_bug{finding.id}_*")):
+            if path.is_file() and not path.name.endswith(".log"):
+                links.append(f"[{path.name}](<repro/{path.name}>)")
+    return links
+
+
 def _label_historical_verdict(finding: Finding) -> None:
     path = finding.fdir / "verdict.md"
     if path.is_symlink() or not path.is_file():
@@ -5320,11 +5408,20 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
     env_limited = [o for o, status in effective if status == "ENV_LIMITED"]
     masked = [o for o, status in effective if status == "MASKED"]
 
-    lines = [f"# Confirmation Report — {cfg.name}", "", "## Final Result", ""]
+    work_dir = cfg.ws.work_dir(cfg.name)
+    lines = [
+        f"# Confirmation Report — {cfg.name}",
+        "",
+        "The full investigation of every finding. For a short overview, read [summary.md](summary.md).",
+        "",
+        "## Final Result",
+        "",
+    ]
     split = (
         f"Reproduced bugs: {len(reproduced)} = {n_new} NEW + {n_partial} PARTIALLY KNOWN"
         f" + {n_known_unfixed} KNOWN-unfixed + {n_known_fixed} KNOWN-fixed + {n_unknown} UNKNOWN"
     )
+    count_start = len(lines)
     lines.append(split)
     # The "finding" tier — real defects that are not confirmed live bugs: real but
     # only triggerable in production (env-limited), or a real anomaly whose
@@ -5346,6 +5443,8 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
         f" + {status_counts['DROPPED']} dropped + {status_counts['PENDING REPAIR']} pending-repair"
         f" + {len(incomplete)} incomplete + {deferred_count} deferred"
     )
+    # One item per count, so Markdown does not run them into one paragraph.
+    lines[count_start:] = [f"- {line}" for line in lines[count_start:]]
     lines.append("")
     lines.append("| Entry | Finding | Status | Counts as final bug? |")
     lines.append("|---|---|---|---|")
@@ -5373,13 +5472,16 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
         lines.append("")
         lines.append(f"- **Finding ID**: {o.finding.id}")
         lines.append(f"- **Status**: {rendered_status}")
-        debate_summary = (
-            "not run" if o.rounds == 0 else (f"{'consensus' if o.consensus else 'NO CONSENSUS'} in {o.rounds} round(s)")
-        )
-        lines.append(f"- **Debate**: {debate_summary}")
-        lines.append(f"- **Transcript**: {o.finding.fdir / 'debate.md'}")
+        files = _entry_files(work_dir, o.finding)
+        if o.rounds:
+            verdict = "consensus" if o.consensus else "NO CONSENSUS"
+            lines.append(f"- **Debate**: {verdict} in {o.rounds} round(s)")
+            if (o.finding.fdir / "debate.md").is_file():
+                files.append(f"[debate](<confirmation/{o.finding.id}/debate.md>)")
+        if files:
+            lines.append(f"- **Files**: {' · '.join(files)}")
         lines.append("")
-        lines.append(_report_body(o.body))
+        lines.append(_rendered_entry_body(o.body, work_dir))
         lines.append("")
         lines.append("---")
         lines.append("")
@@ -5496,7 +5598,7 @@ def _prior_report_catalog(cfg: ConfirmConfig) -> tuple[list[dict[str, Any]], lis
             line
             for line in block.splitlines()
             if not re.match(
-                r"^\s*-\s*\*\*(?:Finding ID|Status|Debate|Transcript)\*\*:",
+                r"^\s*-\s*\*\*(?:Finding ID|Status|Debate|Transcript|Files)\*\*:",
                 line,
                 re.I,
             )

@@ -168,7 +168,7 @@ class TestTargetIndex(OutputIndexCase):
         pipeline_log = work_dir.parents[1] / "pipeline.log"
 
         minimal = oi.render_target_index("demo", work_dir, pipeline_log=pipeline_log)
-        for section in ("## Confirmation Details", "## Technical Details", "## Troubleshooting"):
+        for section in ("## Findings", "## Technical Details", "## Troubleshooting"):
             self.assertNotIn(section, minimal)
 
         self.write(work_dir, "spec/base.tla")
@@ -185,7 +185,7 @@ class TestTargetIndex(OutputIndexCase):
         self.assertIn("- Repair history: [repair-ledger.md](spec/repair-ledger.md)", rendered)
         self.assertIn("## Troubleshooting", rendered)
         self.assertIn("- Full pipeline log: [pipeline.log](../../pipeline.log)", rendered)
-        self.assertNotIn("## Confirmation Details", rendered)
+        self.assertNotIn("## Findings", rendered)
         for machine_file in ("findings.json", "candidates.json", "verdict.json"):
             self.assertNotIn(machine_file, rendered)
 
@@ -249,11 +249,12 @@ class TestTargetIndex(OutputIndexCase):
                 self.assertNotIn("Working notes", rendered)
                 self.assertNotIn("## Technical Details", rendered)
 
-    def test_confirmation_rows_are_sorted_partial_and_match_reproductions_by_finding(self) -> None:
+    def test_finding_rows_without_a_report_are_naturally_sorted_and_link_evidence(self) -> None:
         work_dir = self.root / ".specular-output"
         self.write(work_dir, "confirmation/MC-2/investigation.md")
-        self.write(work_dir, "confirmation/MC-1/debate.md")
+        self.write(work_dir, "confirmation/MC-1/debate.md", "# Debate: MC-1\n\n## A (turn 1)\nlog\n")
         self.write(work_dir, "confirmation/MC-3/verdict.json")
+        self.write(work_dir, "confirmation/MC-10/debate.md", "# Debate\n\n## A (turn 1)\nlog\n\n## B (turn 2)\nlog\n")
         self.write(work_dir, "repro/test_bugMC-1_z.py")
         self.write(work_dir, "repro/test_bugMC-1_a.py")
         self.write(work_dir, "repro/test_bugMC-2_case.py")
@@ -261,21 +262,54 @@ class TestTargetIndex(OutputIndexCase):
         self.write(work_dir, "repro/unrelated.py")
 
         rendered = oi.render_target_index("demo", work_dir)
-        self.assertIn("## Confirmation Details", rendered)
-        mc1 = (
-            "| MC-1 | Not available | [Read](confirmation/MC-1/debate.md) | "
-            "[test_bugMC-1_a.py](repro/test_bugMC-1_a.py) · "
-            "[test_bugMC-1_z.py](repro/test_bugMC-1_z.py) |"
-        )
+        self.assertIn("## Findings\n\n| Finding | Result | Severity | Bug | Evidence |", rendered)
+        mc1 = "| MC-1 | — | — | — | [test_bugMC-1_a.py](repro/test_bugMC-1_a.py) · [test_bugMC-1_z.py](repro/test_bugMC-1_z.py) |"
         mc2 = (
-            "| MC-2 | [Read](confirmation/MC-2/investigation.md) | Not available | "
+            "| MC-2 | — | — | — | [investigation](confirmation/MC-2/investigation.md) · "
             "[test_bugMC-2_case.py](repro/test_bugMC-2_case.py) |"
         )
-        self.assertIn(mc1, rendered)
-        self.assertIn(mc2, rendered)
+        mc10 = (
+            "| MC-10 | — | — | — | [test_bugMC-10_other.py](repro/test_bugMC-10_other.py) · "
+            "[debate](confirmation/MC-10/debate.md) |"
+        )
+        for row in (mc1, mc2, mc10):
+            self.assertIn(row, rendered)
         self.assertLess(rendered.index(mc1), rendered.index(mc2))
-        for excluded in ("MC-3 |", "test_bugMC-10_other.py", "unrelated.py", "verdict.json"):
+        self.assertLess(rendered.index(mc2), rendered.index(mc10))
+        for excluded in ("MC-3 |", "confirmation/MC-1/debate.md", "unrelated.py", "verdict.json"):
             self.assertNotIn(excluded, rendered)
+
+    def test_finding_rows_follow_the_report_results_and_severity(self) -> None:
+        work_dir = self.root / ".specular-output"
+        self.write(
+            work_dir,
+            "confirmed-bugs.md",
+            "## Final Result\n\n"
+            "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n"
+            "| 1 | MC-1 | REPRODUCED | yes |\n| 2 | CR-2 | DROPPED | no |\n| 3 | MC-3 | REPRODUCED | yes |\n"
+            "| 4 | MC-4 | FALSE POSITIVE | no |\n\n"
+            "## Entry 1: Medium bug\n\n## Entry 2: Already reported\n\n"
+            f"## Entry 3: Critical bug {'with a very long title ' * 8}| pipe\n\n## Entry 4: Not a bug\n",
+        )
+        self.write(
+            work_dir,
+            "bug-severity.md",
+            "| Entry | Finding | Status | Severity | Reasoning |\n|---|---|---|---|---|\n"
+            "| 1 | MC-1 | REPRODUCED | Medium | r |\n| 3 | MC-3 | REPRODUCED | Critical | r |\n",
+        )
+        self.write(work_dir, "confirmation/MC-3/investigation.md")
+        self.write(work_dir, "confirmation/MC-9/investigation.md")
+
+        rendered = oi.render_target_index("demo", work_dir)
+        rows = [line for line in rendered.splitlines() if line.startswith("| ") and " | Result |" not in line]
+        rows = rows[rows.index(next(row for row in rows if row.startswith("| MC-3 "))) :]
+        self.assertEqual([row.split(" | ")[0] for row in rows], ["| MC-3", "| MC-1", "| CR-2", "| MC-4", "| MC-9"])
+        self.assertTrue(rows[0].startswith("| MC-3 | Confirmed | Critical | Critical bug with a very long title"))
+        self.assertIn("… | [investigation](confirmation/MC-3/investigation.md) |", rows[0])
+        self.assertEqual(rows[1], "| MC-1 | Confirmed | Medium | Medium bug | — |")
+        self.assertEqual(rows[2], "| CR-2 | Dropped (duplicate or out of scope) | — | Already reported | — |")
+        self.assertEqual(rows[3], "| MC-4 | Ruled out (not a bug) | — | Not a bug | — |")
+        self.assertEqual(rows[4], "| MC-9 | — | — | — | [investigation](confirmation/MC-9/investigation.md) |")
 
 
 class TestIndexSafety(OutputIndexCase):
@@ -297,7 +331,7 @@ class TestIndexSafety(OutputIndexCase):
 
         self.assertIn("Summary: Not available", rendered)
         self.assertIn("| 1 | Modeling brief: Not available |", rendered)
-        self.assertNotIn("## Confirmation Details", rendered)
+        self.assertNotIn("## Findings", rendered)
         self.assertNotIn("## Technical Details", rendered)
         self.assertNotIn("unlisted.md", rendered)
 
@@ -315,10 +349,7 @@ class TestIndexSafety(OutputIndexCase):
         repro_dir.mkdir()
         (repro_dir / "test_bugMC-1_escape.py").symlink_to(outside / "document.md")
         safe_rendered = oi.render_target_index("safe", safe_confirmation)
-        self.assertIn(
-            "| MC-1 | Not available | [Read](confirmation/MC-1/debate.md) | Not available |",
-            safe_rendered,
-        )
+        self.assertNotIn("## Findings", safe_rendered)
         self.assertNotIn("test_bugMC-1_escape.py", safe_rendered)
 
     def test_markdown_text_and_relative_urls_are_safe(self) -> None:

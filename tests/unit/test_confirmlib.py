@@ -5492,7 +5492,61 @@ class TestEvidenceAndRendering(ConfirmCase):
         report = (ws.work_dir("T") / "confirmed-bugs.md").read_text()
         self.assertEqual(len(re.findall(r"^## Entry \d+:", report, re.MULTILINE)), 1)
         self.assertNotIn("VERDICT:", report)
-        self.assertIn("- **Debate**: not run", report)
+        self.assertNotIn("**Debate**", report)
+        self.assertNotIn("**Transcript**", report)
+
+    def test_report_is_readable_without_changing_its_records(self) -> None:
+        ws = self.seed("T", [])
+        f = self.finding(ws, "T")
+        work = ws.work_dir("T")
+        (f.fdir).mkdir(parents=True, exist_ok=True)
+        (f.fdir / "investigation.md").write_text("notes\n")
+        (f.fdir / "debate.md").write_text("index\n")
+        (work / "repro").mkdir(parents=True, exist_ok=True)
+        (work / "repro" / f"test_bug{f.id}_overlap.sh").write_text("#!/bin/sh\n")
+        (work / "repro" / f"test_bug{f.id}_overlap.log").write_text("log\n")
+        body = C._merge_repair_evidence(
+            C.Outcome(
+                f,
+                "REPRODUCED",
+                True,
+                0,
+                "- **Source**: MC\n- **Novelty**: NEW\n\n## Description\nOld analysis.\n",
+            ),
+            f"## Repair round 1 evidence\n- **Repair request**: `{work.absolute()}/spec/repair-requests/RR-001.md`",
+            "- **Source**: MC\n- **Novelty**: KNOWN (cite: https://example.invalid/1; fix-status: unfixed)\n\n"
+            f"# Description\nNew analysis in {work.absolute()}/confirmation/{f.id}/notes.md.\n\n"
+            "```sh\n# a shell comment\n```\n",
+            1,
+        )
+        C.aggregate(self.cfg(ws, "T"), [C.Outcome(f, "REPRODUCED", True, 2, body)])
+        report = (work / "confirmed-bugs.md").read_text()
+
+        self.assertIn("read [summary.md](summary.md)", report)
+        self.assertIn("\n- Reproduced bugs: 1 = 0 NEW + 1 KNOWN-unfixed", report)
+        self.assertIn("\n- Dispositions: 1 total = 1 reproduced", report)
+        self.assertIn("- **Debate**: consensus in 2 round(s)", report)
+        self.assertIn(
+            f"- **Files**: [investigation](<confirmation/{f.id}/investigation.md>) · "
+            f"[test_bug{f.id}_overlap.sh](<repro/test_bug{f.id}_overlap.sh>) · "
+            f"[debate](<confirmation/{f.id}/debate.md>)",
+            report,
+        )
+        self.assertNotIn(str(work.absolute()), report)
+        self.assertIn(f"New analysis in confirmation/{f.id}/notes.md.", report)
+        self.assertIn("`spec/repair-requests/RR-001.md`", report)
+        rendered = re.split(r"(?m)^## Entry \d+:.*$", report, maxsplit=1)[1]
+        prose = re.sub(r"(?ms)^```.*?^```", "", rendered)
+        self.assertEqual(re.findall(r"(?m)^#{1,2} .*", prose), [])
+        self.assertIn("### Description\nNew analysis", report)
+        self.assertIn("### Description\nOld analysis.", report)
+        self.assertIn("```sh\n# a shell comment\n```", report)
+        earlier = report.index("<summary>Earlier investigation and repair evidence, before repair round 1</summary>")
+        self.assertLess(earlier, report.index("Old analysis."))
+        self.assertLess(report.index("</details>"), report.index("Result after repair round 1:"))
+        self.assertLess(report.index("Result after repair round 1:"), report.index("New analysis"))
+        self.assertEqual(C._novelty(report), "KNOWN-unfixed")
+        self.assertEqual(C._nested_headings(rendered), rendered)
 
     def test_renderer_does_not_expand_placeholders_inside_values(self) -> None:
         root = Path(self.tmp) / "prompts"

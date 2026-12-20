@@ -24,6 +24,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from specular import summary_view
 from specular.finding_reports import IMPACT_STATUSES, confirmation_entries, contains_rating
 
 STATE_FILENAME = ".resource-summary-state.json"
@@ -77,6 +78,27 @@ PHASE_BY_KEY[MAIN_PHASE.key] = MAIN_PHASE
 
 _TURN_USAGE_RE = re.compile(r"^turn[0-9]{2}_(?:A|B|A-repair|A-issue|A-verdict|B-verdict)\.usage\.json$")
 CLASSIFICATION_SKIPPED_LIMIT = "Final findings reporting was skipped."
+# Run-coverage lines for skipped stages, keyed by pipeline stage: the text and
+# the resource phases whose recorded work shows the stage ran anyway.
+SKIPPED_STAGE_LIMITS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "analysis": ("Source analysis was skipped.", ("phase1", "main")),
+    "specgen": ("Formal model generation was skipped.", ("phase2", "main")),
+    "harness": ("Execution trace collection was skipped.", ("phase2_5", "main")),
+    "validation": ("Trace validation and model checking were skipped.", ("phase3", "main")),
+    "confirmation": ("Candidate confirmation was skipped.", ("phase4a",)),
+    "classification": (CLASSIFICATION_SKIPPED_LIMIT, ("phase4b",)),
+    "repair": ("Automated repair follow-up was skipped.", ()),
+}
+STAGE_NAMES = {
+    "incremental": "incremental model update",
+    "main": "analysis, modeling and validation (single session)",
+    "phase1": "code analysis",
+    "phase2": "model generation",
+    "phase2_5": "harness generation",
+    "phase3": "trace validation and model checking",
+    "phase4a": "bug confirmation",
+    "phase4b": "classification",
+}
 
 
 @dataclass
@@ -961,19 +983,23 @@ def render_summary(
 ) -> str:
     """Render the target's human-facing entry point without inferring findings."""
     details = state.run_details
-    limits = state.validation_limits
+    limits = _coverage_limits(state)
     findings = _findings_summary(state, work_dir, state.findings_summary_enabled)
+    view = None
+    if findings is not None and work_dir is not None:
+        root = work_dir
+        view = summary_view.load(root, lambda path: _read_safe_file(root, path), findings)
+    target = _markdown_text(state.target)
 
-    lines = [
-        "# Specular Summary",
-        "",
-        "## Result",
-        "",
-        f"- Run status: **{'Complete' if state.run_complete else 'Incomplete'}**",
-        "",
-    ]
-    if findings is None:
-        lines += [
+    if view is not None:
+        lines = [f"# {target}: {summary_view.headline(view)}", "", *summary_view.render(view)]
+    elif findings is not None:
+        lines = [f"# {target}: results", "", findings.rstrip(), ""]
+    else:
+        title = "results unavailable" if state.run_complete else "run incomplete"
+        lines = [
+            f"# {target}: {title}",
+            "",
             "## Findings",
             "",
             "The findings summary is unavailable because final reporting did not complete.",
@@ -981,15 +1007,34 @@ def render_summary(
             "## Validation limits",
             "",
             "- The final findings summary is unavailable.",
+            "",
         ]
-    else:
-        lines.append(findings)
-    if limits:
-        lines += ["", "## Run coverage", "", *[f"- {_markdown_text(limit)}" for limit in limits]]
+
+    checked = [f"- Stages that ran: {', '.join(stages)}." for stages in [_stages_run(state)] if stages]
+    if view is not None and view.findings:
+        checked.append(f"- {summary_view.candidate_counts(view)}")
+    checked += [f"- {_markdown_text(limit)}" for limit in limits]
+    if checked:
+        lines += ["## What Specular checked", "", *checked, ""]
+
+    lines += [
+        "## Reports",
+        "",
+        *_report_links(
+            work_dir, complete=state.run_complete, classification_skipped=CLASSIFICATION_SKIPPED_LIMIT in limits
+        ),
+    ]
+    if work_dir is not None and _safe_regular_file(work_dir, work_dir / "index.md"):
+        lines.append("- [All outputs](index.md)")
 
     agent = _markdown_optional(details.agent)
     model = _markdown_optional(details.model)
     lines += [
+        "",
+        "<details>",
+        "<summary>Run details and resource usage</summary>",
+        "",
+        f"- Run status: **{'Complete' if state.run_complete else 'Incomplete'}**",
         "",
         "## Run details",
         "",
@@ -1000,12 +1045,6 @@ def render_summary(
         f"| Current attempt source commit | {_markdown_optional(details.attempt_source_commit)} |",
         f"| Agent / model | {agent} / {model} |",
         f"| Reasoning effort | {_markdown_optional(details.reasoning_effort)} |",
-        "",
-        "## Detailed reports",
-        "",
-        *_report_links(
-            work_dir, complete=state.run_complete, classification_skipped=CLASSIFICATION_SKIPPED_LIMIT in limits
-        ),
         "",
         "## Resource usage",
         "",
@@ -1051,8 +1090,24 @@ def render_summary(
             f"{counts.get('compaction', 0)} compaction(s); "
             f"{counts.get('fresh_conversation', 0)} fresh conversation(s)"
         )
-    lines.append("")
+    lines += ["", "</details>", ""]
     return "\n".join(lines)
+
+
+def _stages_run(state: TargetState) -> list[str]:
+    """Plain names of the stages that recorded work for this target."""
+    return [STAGE_NAMES[key] for key in STAGE_NAMES if _phase_recorded(state.phases.get(key))]
+
+
+def _coverage_limits(state: TargetState) -> tuple[str, ...]:
+    """Drop "<stage> was skipped" lines for stages that ran in an earlier invocation.
+
+    The skip lines describe the last command's options. A run continued from a
+    later stage skips the earlier ones in that command, although they ran and
+    recorded their work before."""
+    ran = {key for key in state.phases if _phase_recorded(state.phases.get(key))}
+    hidden = {text for text, phases in SKIPPED_STAGE_LIMITS.values() if ran & set(phases)}
+    return tuple(limit for limit in state.validation_limits if limit not in hidden)
 
 
 @dataclass(frozen=True)

@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote_from_bytes
 
-from specular import confirm_first, output_contract
+from specular import confirm_first, output_contract, summary_view
 from specular.ci_init import BASELINE_FILENAME
 from specular.notes import INDEX_FILENAME as NOTES_INDEX_FILENAME
 from specular.notes import enabled as notes_enabled
@@ -24,6 +25,8 @@ INDEX_FILENAME = "index.md"
 BYOM_REPORT_FILENAME = "byom-modification-report.md"
 PIPELINE_LOG_ENV = "SPECULAR_PIPELINE_LOG"
 _NOT_AVAILABLE = "Not available"
+_NONE = "—"
+_TITLE_LIMIT = 110
 
 
 @dataclass(frozen=True)
@@ -158,35 +161,78 @@ def _reproduction_files(work_dir: Path, finding_id: str) -> list[Path]:
     return [path for path in entries if path.name.startswith(prefix) and _is_file_under(work_dir, path)]
 
 
-def _confirmation_rows(work_dir: Path) -> list[str]:
-    confirmation_dir = work_dir / "confirmation"
-    if not _is_dir_under(work_dir, confirmation_dir):
-        return []
+def _debate_ran(work_dir: Path, debate: Path) -> bool:
+    """The debate index lists one section per turn; a lone first turn means no debate."""
+    if not _is_file_under(work_dir, debate):
+        return False
     try:
-        finding_dirs = sorted(confirmation_dir.iterdir(), key=lambda path: path.name)
+        text = debate.read_text(errors="replace")
     except OSError:
-        return []
+        return False
+    return len(re.findall(r"(?m)^## ", text)) > 1
 
-    rows: list[str] = []
+
+def _natural_key(name: str) -> list[tuple[int, int | str]]:
+    """MC-2 before MC-10."""
+    return [(0, int(part)) if part.isdigit() else (1, part) for part in re.split(r"(\d+)", name)]
+
+
+def _findings_view(work_dir: Path) -> summary_view.FindingsView | None:
+    def read(path: Path) -> str:
+        if not _is_file_under(work_dir, path):
+            raise OSError(f"not a regular file under the output folder: {path}")
+        return path.read_text(errors="replace")
+
+    return summary_view.load(work_dir, read, None)
+
+
+def _short_title(title: str) -> str:
+    one_line = " ".join(title.split())
+    if len(one_line) <= _TITLE_LIMIT:
+        return one_line
+    return one_line[: _TITLE_LIMIT - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+
+
+def _confirmation_rows(work_dir: Path) -> list[str]:
+    """One row per finding, in the summary's order: bugs by severity, then other results."""
+    files: dict[str, list[str]] = {}
+    confirmation_dir = work_dir / "confirmation"
+    finding_dirs: list[Path] = []
+    if _is_dir_under(work_dir, confirmation_dir):
+        try:
+            finding_dirs = sorted(confirmation_dir.iterdir(), key=lambda path: _natural_key(path.name))
+        except OSError:
+            finding_dirs = []
     for finding_dir in finding_dirs:
         if finding_dir.name.startswith(".") or not _is_dir_under(work_dir, finding_dir):
             continue
+        links: list[str] = []
         investigation = finding_dir / "investigation.md"
+        if _is_file_under(work_dir, investigation):
+            links.append(_link("investigation", investigation, work_dir))
+        links += [_link(path.name, path, work_dir) for path in _reproduction_files(work_dir, finding_dir.name)]
         debate = finding_dir / "debate.md"
-        reproductions = _reproduction_files(work_dir, finding_dir.name)
-        if not _is_file_under(work_dir, investigation) and not _is_file_under(work_dir, debate) and not reproductions:
-            continue
+        if _debate_ran(work_dir, debate):
+            links.append(_link("debate", debate, work_dir))
+        if links:
+            files[finding_dir.name] = links
 
-        investigation_cell = (
-            _link("Read", investigation, work_dir) if _is_file_under(work_dir, investigation) else _NOT_AVAILABLE
-        )
-        debate_cell = _link("Read", debate, work_dir) if _is_file_under(work_dir, debate) else _NOT_AVAILABLE
-        reproduction_cell = (
-            " · ".join(_link(path.name, path, work_dir) for path in reproductions) if reproductions else _NOT_AVAILABLE
-        )
+    view = _findings_view(work_dir)
+    ordered = [*view.impact, *view.others] if view is not None else []
+    rows: list[str] = []
+    listed: set[str] = set()
+    for finding in ordered:
+        listed.add(finding.id)
+        severity = finding.severity if finding.impact_bearing and finding.severity else _NONE
+        evidence = " · ".join(files.get(finding.id, [])) or _NONE
         rows.append(
-            f"| {_markdown_text(finding_dir.name)} | {investigation_cell} | {debate_cell} | {reproduction_cell} |"
+            f"| {_markdown_text(finding.id)} | {_markdown_text(summary_view.status_label(finding.status))} | "
+            f"{_markdown_text(severity)} | {_markdown_text(_short_title(finding.title))} | {evidence} |"
         )
+    # Findings without a report row yet (an unfinished confirmation) keep their evidence links.
+    for finding_id, links in files.items():
+        if finding_id not in listed:
+            rows.append(f"| {_markdown_text(finding_id)} | {_NONE} | {_NONE} | {_NONE} | {' · '.join(links)} |")
     return rows
 
 
@@ -272,10 +318,10 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
     if confirmation_rows:
         lines += [
             "",
-            "## Confirmation Details",
+            "## Findings",
             "",
-            "| Finding | Investigation | Discussion | Reproduction |",
-            "|---|---|---|---|",
+            "| Finding | Result | Severity | Bug | Evidence |",
+            "|---|---|---|---|---|",
             *confirmation_rows,
         ]
 
