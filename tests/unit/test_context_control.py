@@ -424,7 +424,7 @@ async def test_compactor_never_starts_a_sandboxed_cli_outside_the_sandbox(
 
     result = await native.compact(state, tmp_path / "log")
 
-    if sandbox.lower() == "on" and agent in ("agy", "claude-code", "codex", "copilot-cli", "opencode"):
+    if sandbox.lower() == "on":
         note = f"SPECULAR_SANDBOX=on, and compacting would start {agent} outside the sandbox"
         assert result == {"status": "skipped", "error": note}
         assert started == []
