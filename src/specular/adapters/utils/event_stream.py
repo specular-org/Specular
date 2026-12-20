@@ -1101,6 +1101,7 @@ def stream_events(
     source: Iterable[bytes] | None = None,
     *,
     session_capture: Callable[[str], None] | None = None,
+    record_observer: Callable[[object], None] | None = None,
 ) -> StreamStatus:
     """Persist both views independently and report sink health.
 
@@ -1207,6 +1208,8 @@ def stream_events(
                 final_plain_diagnostic = ""
                 final_plain_block.clear()
                 final_plain_line_count = 0
+        if record_observer is not None and record is not _INVALID_RECORD:
+            record_observer(record)
         detected_session_id = _session_id(adapter_name, record)
         if detected_session_id is not None and detected_session_id not in seen_session_ids:
             seen_session_ids.add(detected_session_id)
@@ -1477,7 +1480,7 @@ def stream_events(
     )
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, codex_model: str | None = None) -> int:
     # An optional trailing ``--cli-pid-file=PATH`` names a file holding the
     # native CLI's PID, so a session change can stop the CLI at once. An
     # optional trailing ``--codex-profile=NAME`` binds the resume state to that
@@ -1545,6 +1548,15 @@ def main(argv: list[str]) -> int:
             # must not turn an otherwise successful native agent run into a
             # failure; resume-state persistence remains fail-closed above.
             print(f"adapter event stream warning: session ID file {session_id_path}: {exc}", file=sys.stderr)
+    usage_failed = False
+    if argv[0] == "codex" and codex_model is not None:
+        from .codex_usage import write_usage
+
+        try:
+            write_usage(Path(argv[2].removesuffix(".log") + ".usage.json"), status, codex_model)
+        except OSError as exc:
+            print(f"codex adapter: cannot write usage: {exc}", file=sys.stderr)
+            usage_failed = True
     if status.session_changed:
         return SESSION_CHANGED_RC
     if not status.resume_ok:
@@ -1567,7 +1579,7 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return TRANSIENT_FAILURE_RC
-    if not status.log_ok:
+    if not status.log_ok or usage_failed:
         return 1
     if status.plain_policy_block_error is not None:
         print(

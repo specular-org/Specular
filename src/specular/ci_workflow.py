@@ -15,13 +15,13 @@ from typing import Any
 
 from specular import ci_init, ci_result, ci_verdict, persistent_findings, quota, resumelib
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
-from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, TRANSIENT_FAILURE_RC
+from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC, TRANSIENT_FAILURE_RC
 from specular.ci_identity import check_key
 from specular.ci_inheritance import register_candidate
 from specular.ci_store import CIError, CIStore, freeze_source, git, read_json, write_json
 from specular.context_control import CONFIRMATION_REQUEST, CONFIRMATION_YIELD_RC
 from specular.output_index import BYOM_REPORT_FILENAME
-from specular.pipelinelib import Pipeline, _valid_run_id
+from specular.pipelinelib import CHECKER_HELP, Pipeline, _valid_run_id
 from specular.snapshotlib import load_sources
 
 INCREMENTAL_PHASE_OPTIONS = frozenset({"--legacy-confirm", "--max-repair-rounds"})
@@ -30,6 +30,7 @@ PROVIDER_FAILURES = {
     quota.RATE_LIMIT_RC: "rate_limit",
     TRANSIENT_FAILURE_RC: "temporary",
     AUTH_REFRESH_FAILURE_RC: "credentials",
+    STALL_TIMEOUT_RC: "stall",
     POLICY_BLOCKED_RC: "policy",
 }
 INTERRUPTED_EXIT_CODES = frozenset(128 + signum for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM))
@@ -68,7 +69,7 @@ def failure_result(
     return result
 
 
-INCREMENTAL_USAGE = """
+INCREMENTAL_USAGE = f"""
 Incremental Specular CI: one update conversation with parallel bug confirmation.
 
 Usage:
@@ -82,6 +83,7 @@ Options:
   --revision=REF         Require the source checkout to be at this Git revision
   --run-id=ID            Resume an unfinished conversation with its saved configuration
   --agent=NAME           Agent adapter (default: claude-code)
+{CHECKER_HELP}
   --model=NAME           Default model for the workflow and confirmation
   --effort=LEVEL         Default reasoning effort
   --agent-config=PATH    Use default_profile for the update conversation; phases.confirm
@@ -91,6 +93,7 @@ Options:
   --max-parallel=N      Concurrent confirmation tasks (default: 4)
   --confirm-debate      Enable the one-shot confirmation debate (default: off)
   --claude-alias=NAME    Claude CLI profile (default: claude)
+  --agy-project=NAME     Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --max-turns=N          Adapter-specific turn limit (default: 0 = unlimited)
   --policy-retries=N     Policy continuation budget for the conversation (default: 40)
   --transient-resumes=N  Transient session recovery budget for the conversation (default: 20)
@@ -119,6 +122,8 @@ class CIPipeline(Pipeline):
         self.candidate = False
         self._candidate_given = False
         self.receipt: Path | None = None
+        self._checker_changed = False
+        self._agy_project_unrecorded = False
 
     def parse_args(self, argv: list[str]) -> int | None:
         ordinary: list[str] = []
@@ -225,6 +230,7 @@ class CIPipeline(Pipeline):
         return {
             **super()._resume_configuration_document(),
             "ci_directory": str(self.ci_dir),
+            "checker_version": self.checker_version,
             "incremental": self.incremental,
             "revision": self.revision,
             "candidate": self.candidate,
@@ -248,6 +254,7 @@ class CIPipeline(Pipeline):
         self.candidate = candidate
         self.revision = raw.get("revision")
         super()._restore_resume_configuration(raw, allow_overrides=allow_overrides)
+        self._agy_project_unrecorded = self._uses_agy() and "agy_project" not in raw
         if self.ci_init == self.incremental:
             raise resumelib.ResumeError("invalid stored CI run mode; expected initialization or incremental checking")
         if self.incremental:
@@ -332,6 +339,18 @@ class CIPipeline(Pipeline):
         if self.dry_run:
             return
         assert self.run_dir is not None and self.store is not None and self.ci_dir is not None
+        if self._attached_existing_run:
+            # A resumed check can include work from an older binary. Keep it
+            # resumable but never cache a mixed result, even after a downgrade.
+            saved = resumelib.load_configuration(self.run_dir)
+            self._checker_changed = saved.get("checker_changed") is True
+            if not self._checker_changed and saved.get("checker_version") != self.checker_version:
+                self._checker_changed = True
+                resumelib.save_configuration(self.run_dir, {**saved, "checker_changed": True})
+            if self._checker_changed:
+                print("Checker version changed since the run started. This result will not be reused.")
+        if self._agy_project_unrecorded:
+            print("The original Antigravity project was not recorded. This result will not be reused.")
         record = self.run_dir / "ci-input.json"
         if record.exists():
             self.inputs = read_json(record)
@@ -444,6 +463,7 @@ class CIPipeline(Pipeline):
             self.guidance_text = self.inputs["guidance"]
         self.stage_guidance(names)
         self.initialize_resource_summaries(names)
+        print(f"Checker:      {self.checker}")
         print(f"CI directory: {self.ci_dir}\nRun: {self.run_id}\nSource update: {self.run_dir}/source.diff")
         work = Path(self.get_work_dir(names[0]))
         request_path = work / CONFIRMATION_REQUEST
@@ -600,7 +620,8 @@ class CIPipeline(Pipeline):
         publication["verdict"] = verdict
         if self.incremental and self.guidance_text is not None:
             publication["guidance"] = self.guidance_text
-        publication["check_key"] = check_key(self, publication["guidance"])
+        reuse_disabled = self._checker_changed or self._agy_project_unrecorded
+        publication["check_key"] = None if reuse_disabled else check_key(self, publication["guidance"])
         current = self.store.publish(self.run_dir, work, publication, advance=False)
         token = current.relative_to(self.store.root).as_posix()
         if not self.candidate:

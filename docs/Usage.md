@@ -33,8 +33,6 @@ Model checking can take a lot of memory and disk; see [TLC Resources](#tlc-resou
 
 ### Install
 
-Use **`specular-cli`**, not the unrelated PyPI package `specular`.
-
 ```bash
 pipx install specular-cli
 specular --version
@@ -411,6 +409,22 @@ specular run --tlc-memory-limit=64G ...
 
 The budget covers TLC heap and direct memory only, so leave headroom for the OS and other JVM memory. For an individual phase or an interactive agent session, use `SPECULAR_TLC_MEMORY_LIMIT=64G`. TLC workers are not limited by default; `--tlc-worker-limit=N` sets a total for the run.
 
+### WarpSpec
+
+TLC is the default. [WarpSpec](https://github.com/praveenperera/warpspec) is an experimental backend for model checking and simulation (tested with 0.4.0). Put the `warpspec` executable on `PATH` or in `lib/` under the [tool directory](#tool-and-data-directories) shown by `specular setup --check`. A checkout uses its own `lib/`. Specular checks `lib/` first.
+
+```bash
+specular run mysys --artifact=/path/to/repo --checker=warpspec
+```
+
+The run uses `warpspec tlc` for model checks, including those launched through the TLC task tools. Resuming a run keeps its checker. Start a new run to switch checkers. Implementation trace validation still uses TLC. If WarpSpec is missing or rejects a check, Specular reports the error without switching engines.
+
+`run.json` records the checker and its initial version. If the checker version changes before a CI run resumes, the run can finish but CI will not reuse the result.
+
+For WarpSpec, `-m` and `-M` reserve their sum against the shared budget (1G each by default). They do not cap native memory use. Increase the reservation for larger models before running checks concurrently. Checkpoints default to off. The `-A` flag requires TLC.
+
+With `-C`, inspect the log even after a successful exit. WarpSpec can report one representative trace for many violations of the same invariant. Omit `-C` when requesting a JSON counterexample (`-j`), simulation (`-S`), or checkpointing.
+
 ## Resuming a Run
 
 Use a stable ID when a run may need to be resumed:
@@ -489,6 +503,7 @@ specular run [options] "name|owner/repository|language|reference"
 | `--dry-run` | Print the step commands without starting agents; still creates the run's metadata and log |
 | `--agent=NAME` | Select `claude-code`, `codex`, `copilot-cli`, `cursor-cli`, `kiro-cli`, `opencode`, `pi`, or `agy` |
 | `--agent-config=PATH` | Select agent/LLM profiles by pipeline phase from a JSON file |
+| `--checker=NAME` | Select the model checker for a run (default `tlc`). See `specular run --help` for the available choices |
 | `--model=NAME` | Override the configured model |
 | `--effort=LEVEL` | Override reasoning effort |
 | `--artifact=PATH` | Set the target source checkout |

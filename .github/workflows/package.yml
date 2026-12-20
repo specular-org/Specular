@@ -110,10 +110,15 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          # Setup builds tools/cfa with Maven; reuse its dependencies across runs.
+          cache: maven
+          cache-dependency-path: tools/cfa/pom.xml
       - name: Install outside the checkout
         env:
           PYTHON_VERSION: ${{ matrix.python }}
         run: |
+          # The smoke test replaces HOME; keep Maven on the cached repository.
+          export MAVEN_ARGS="${MAVEN_ARGS:-} -Dmaven.repo.local=$HOME/.m2/repository"
           cd "$RUNNER_TEMP"
           python -m venv "test env"
           "test env/bin/python" -m pip install "$GITHUB_WORKSPACE"/dist/*.whl

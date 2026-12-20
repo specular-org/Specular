@@ -1015,6 +1015,56 @@ class TestParsing(TmpCwd):
         self.assertEqual(p.tlc_worker_limit, "24")
         self.assertEqual(p.targets, ["t|g|l|r"])
 
+    def test_missing_checker_fails_before_launch(self) -> None:
+        p = pl.Pipeline()
+        self.assertIsNone(p.parse_args(["--checker=warpspec", "sample"]))
+        with contextlib.ExitStack() as stack, mock.patch("shutil.which", return_value=None):
+            p._runtime_stack = stack
+            with self.assertRaisesRegex(SystemExit, "warpspec on PATH"):
+                p._check_runtime()
+
+    def test_invalid_checker_is_rejected_at_parse(self) -> None:
+        for value in ("", "unknown"):
+            err = io.StringIO()
+            with self.subTest(value=value), contextlib.redirect_stderr(err):
+                self.assertEqual(pl.Pipeline().parse_args([f"--checker={value}", "t|g|l|r"]), 1)
+                self.assertIn("--checker", err.getvalue())
+
+    def test_resume_preserves_checker(self) -> None:
+        initial = pl.Pipeline()
+        self.assertIsNone(initial.parse_args(["--dry-run", "--checker=warpspec", "t|g|l|r"]))
+        stored = initial._resume_configuration_document()
+        self.assertEqual(stored["checker"], "warpspec")
+
+        for fresh in (False, True):
+            with self.subTest(fresh=fresh):
+                options = ["--dry-run", "--run-id=test"]
+                if fresh:
+                    options.append("--fresh-context")
+                resumed = pl.Pipeline()
+                self.assertIsNone(resumed.parse_args(options))
+                resumed._restore_resume_configuration(stored, allow_overrides=fresh)
+                self.assertEqual(resumed.checker, "warpspec")
+
+                conflicting = pl.Pipeline()
+                self.assertIsNone(conflicting.parse_args([*options, "--checker=tlc"]))
+                with self.assertRaisesRegex(resumelib.ResumeError, "--checker"):
+                    conflicting._restore_resume_configuration(stored, allow_overrides=fresh)
+
+    def test_resume_defaults_legacy_checker_to_tlc(self) -> None:
+        with mock.patch.dict(os.environ, {"SPECULAR_TLC_BACKEND": "warpspec"}):
+            p = pl.Pipeline()
+            self.assertIsNone(p.parse_args([]))
+            stored = p._resume_configuration_document()
+            self.assertEqual(stored.pop("checker"), "tlc")
+            p._restore_resume_configuration(stored)
+            self.assertEqual(p.checker, "tlc")
+
+            conflicting = pl.Pipeline()
+            self.assertIsNone(conflicting.parse_args(["--dry-run", "--run-id=test", "--checker=warpspec"]))
+            with self.assertRaisesRegex(resumelib.ResumeError, "--checker"):
+                conflicting._restore_resume_configuration(stored)
+
     def test_byom_accepts_file_or_directory_and_multiple_targets(self) -> None:
         model = self.tmp / "Model.tla"
         model.write_text("---- MODULE Model ----\n====\n")
@@ -1720,6 +1770,26 @@ class TestAgentRouting(TmpCwd):
         self.assertIsNone(p.parse_args(["--agent=codex", "--model=gpt-5.5", "--effort=high", "t|g|l|r"]))
         self.assertEqual(self._header_agent_lines(p), ["Agent:        codex  (model=gpt-5.5, effort=high)"])
 
+    def test_header_shows_agy_project_only_for_agy(self) -> None:
+        with mock.patch.dict(os.environ, clear=False) as env:
+            for key in (
+                "SPECULAR_MODEL",
+                "SPECULAR_EFFORT",
+                "AGY_MODEL",
+                "AGY_EFFORT",
+                "AGY_PROJECT",
+                "CODEX_MODEL",
+                "CODEX_EFFORT",
+            ):
+                env.pop(key, None)
+            p_agy = pl.Pipeline()
+            self.assertIsNone(p_agy.parse_args(["--agent=agy", "--agy-project=my-proj", "t|g|l|r"]))
+            self.assertEqual(self._header_agent_lines(p_agy), ["Agent:        agy  (agy-project=my-proj)"])
+
+            p_codex = pl.Pipeline()
+            self.assertIsNone(p_codex.parse_args(["--agent=codex", "--agy-project=my-proj", "t|g|l|r"]))
+            self.assertEqual(self._header_agent_lines(p_codex), ["Agent:        codex"])
+
     def test_header_lists_the_agent_each_route_uses(self) -> None:
         config = write_agent_config(self.tmp / "mixed.json", {"analyze": "codex", "validate": "copilot"})
         p = pl.Pipeline()
@@ -2006,6 +2076,87 @@ class TestAgentRouting(TmpCwd):
         for value in ({"agent": "codex", "codex_profile": 1}, {"agent": "claude-code", "codex_profile": "glm"}):
             with self.subTest(value=value), self.assertRaisesRegex(resumelib.ResumeError, "codex_profile"):
                 pl.Pipeline._selection_from_document(value, "stored route confirm")
+
+    def test_agy_project_flag_forwarded_and_persisted_across_resume(self) -> None:
+        with mock.patch.dict(os.environ, clear=False) as env:
+            env.pop("AGY_PROJECT", None)
+            original = pl.Pipeline()
+            self.assertIsNone(original.parse_args(["--agent=agy", "--agy-project=my-proj", "t"]))
+            self.assertIn("--agy-project=my-proj", original._phase_args(["t"], phase="analyze"))
+
+            original.run_id = "run-proj"
+            original.run_dir = self.tmp / "run-proj"
+            original.run_dir.mkdir()
+            original._write_run_meta()
+            meta = json.loads((original.run_dir / "run.json").read_text())
+            self.assertEqual(meta["agy_project"], "my-proj")
+            saved = meta["resume_configuration"]
+            self.assertEqual(saved["agy_project"], "my-proj")
+
+            restored = pl.Pipeline()
+            self.assertIsNone(restored.parse_args(["--run-id=run-proj"]))
+            restored._restore_resume_configuration(saved)
+            self.assertEqual(restored.agy_project, "my-proj")
+            self.assertIn("--agy-project=my-proj", restored._phase_args(["t"], phase="confirm"))
+
+            mismatch = pl.Pipeline()
+            self.assertIsNone(mismatch.parse_args(["--run-id=run-proj", "--agy-project=other-proj"]))
+            with self.assertRaisesRegex(resumelib.ResumeError, "this run uses Antigravity project 'my-proj'"):
+                mismatch._restore_resume_configuration(saved)
+
+            override = pl.Pipeline()
+            self.assertIsNone(override.parse_args(["--run-id=run-proj", "--fresh-context", "--agy-project=other-proj"]))
+            override._restore_resume_configuration(saved, allow_overrides=True)
+            self.assertEqual(override.agy_project, "other-proj")
+
+    def test_agy_project_env_recorded_only_for_agy_runs(self) -> None:
+        with mock.patch.dict(os.environ, {"AGY_PROJECT": "env-proj"}, clear=False):
+            agy_run = pl.Pipeline()
+            self.assertIsNone(agy_run.parse_args(["--agent=agy", "t"]))
+            agy_run.run_id = "run-agy"
+            agy_run.run_dir = self.tmp / "run-agy"
+            agy_run.run_dir.mkdir()
+            agy_run._write_run_meta()
+            agy_meta = json.loads((agy_run.run_dir / "run.json").read_text())
+            self.assertEqual(agy_meta["agy_project"], "env-proj")
+            self.assertEqual(agy_meta["resume_configuration"]["agy_project"], "env-proj")
+
+            codex_run = pl.Pipeline()
+            self.assertIsNone(codex_run.parse_args(["--agent=codex", "t"]))
+            codex_run.run_id = "run-codex"
+            codex_run.run_dir = self.tmp / "run-codex"
+            codex_run.run_dir.mkdir()
+            codex_run._write_run_meta()
+            codex_meta = json.loads((codex_run.run_dir / "run.json").read_text())
+            self.assertNotIn("agy_project", codex_meta)
+            self.assertNotIn("agy_project", codex_meta["resume_configuration"])
+
+    def test_agy_default_project_is_preserved_on_resume(self) -> None:
+        for original_args, original_env in [(["--agy-project="], "ignored"), ([], "")]:
+            with self.subTest(original_args=original_args):
+                original = pl.Pipeline()
+                with mock.patch.dict(os.environ, {"AGY_PROJECT": original_env}):
+                    self.assertIsNone(original.parse_args(["--agent=agy", *original_args, "t"]))
+                    saved = original._resume_configuration_document()
+                self.assertEqual(saved.get("agy_project"), "")
+
+                with mock.patch.dict(os.environ, {"AGY_PROJECT": "different"}):
+                    restored = pl.Pipeline()
+                    self.assertIsNone(restored.parse_args(["--run-id=run-proj"]))
+                    restored._restore_resume_configuration(saved)
+                    self.assertIn("--agy-project=", restored._phase_args(["t"], phase="confirm"))
+
+    def test_legacy_resume_without_agy_project_keeps_environment_fallback(self) -> None:
+        original = pl.Pipeline()
+        self.assertIsNone(original.parse_args(["--agent=agy", "t"]))
+        saved = original._resume_configuration_document()
+        saved.pop("agy_project", None)
+
+        with mock.patch.dict(os.environ, {"AGY_PROJECT": "legacy-fallback"}):
+            restored = pl.Pipeline()
+            self.assertIsNone(restored.parse_args(["--run-id=run-proj"]))
+            restored._restore_resume_configuration(saved)
+            self.assertEqual(restored._resolved_agy_project(), "legacy-fallback")
 
 
 class TestPhaseParallelArgs(TmpCwd):
@@ -4070,6 +4221,32 @@ class TestRunLauncherExitCodes(TmpCwd):
         p.claude_alias = "work"
         p._run_launcher("fake.sh", [])
         self.assertEqual(captured.read_text().splitlines(), ["1", "2", "81", "91", "4", "work"])
+
+    def test_phase_receives_run_checker_even_with_a_different_ambient_setting(self) -> None:
+        captured = self.tmp / "checker"
+        for flags, ambient, expected in (([], "warpspec", "tlc"), (["--checker=warpspec"], "tlc", "warpspec")):
+            with self.subTest(flags=flags), mock.patch.dict(os.environ, {"SPECULAR_TLC_BACKEND": ambient}):
+                p = self._pipeline(f'echo "$SPECULAR_TLC_BACKEND" > "{captured}"\n')
+                self.assertIsNone(p.parse_args(["--dry-run", *flags]))
+                p._run_launcher("fake.sh", [])
+                self.assertEqual(captured.read_text().strip(), expected)
+
+    def test_phase_keeps_checker_resolved_before_chdir(self) -> None:
+        captured = self.tmp / "selected"
+        binary = self.tmp / "bin/warpspec"
+        binary.parent.mkdir()
+        binary.write_text("#!/bin/sh\necho 'warpspec 0.4.0'\n")
+        binary.chmod(0o755)
+        p = self._pipeline(f'echo "$SPECULAR_TLC_BINARY" > "{captured}"\n')
+        with mock.patch.dict(os.environ, {"PATH": f"bin:{os.environ['PATH']}", "SPECULAR_TLC_BINARY": "/stale"}):
+            self.assertIsNone(p.parse_args(["--checker=warpspec", "sample"]))
+            p.runtime_requirements()
+            work = self.tmp / "spec"
+            work.mkdir()
+            os.chdir(work)
+            self.assertEqual(p.checker_version, "warpspec 0.4.0")
+            p._run_launcher("fake.sh", [])
+        self.assertEqual(captured.read_text().strip(), str(binary))
 
     def test_phase_receives_explicit_tlc_resource_limits(self) -> None:
         captured = self.tmp / "resources"

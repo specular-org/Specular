@@ -30,6 +30,7 @@ import time
 import traceback
 from collections.abc import Callable, Iterator
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -145,7 +146,15 @@ FRESH_START_SKIPS = {
     "phase4b": ("--skip-analysis", "--skip-specgen", "--skip-harness", "--skip-validate", "--skip-confirmation"),
 }
 
-USAGE = """
+# A checker is registered by its backend script. Keep names to a single filename.
+CHECKERS = sorted(
+    path.stem
+    for path in (SPECULAR_ROOT / "scripts/tlc/backends").glob("*.sh")
+    if path.is_file() and re.fullmatch(r"[a-z][a-z0-9_-]*", path.stem)
+)
+CHECKER_HELP = f"  --checker=NAME         Model checker ({', '.join(CHECKERS)}; default: tlc)"
+
+USAGE = f"""
 Full Specular pipeline: Code Analysis → Spec Generation → Harness Generation → Validation + Bug Hunting → Bug Confirmation → Bug Classification
 
 Runs all phases with optional review agents between each phase.
@@ -194,6 +203,8 @@ Options:
   --agent=NAME           Agent adapter to use (default: claude-code; e.g., claude-code, codex, copilot-cli, cursor-cli, kiro-cli, opencode, pi, agy)
   --agent-config=PATH    JSON file selecting an agent/model profile per phase
   --claude-alias=NAME    Claude CLI profile (default: claude)
+  --agy-project=NAME     Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
+{CHECKER_HELP}
   --model=NAME           Model forwarded to every agent adapter
   --effort=LEVEL         Reasoning effort forwarded to every agent adapter
   --artifact=PATH        Path to system artifact/source code
@@ -447,6 +458,9 @@ class Pipeline:
         self._orchestration_requested: str | None = None
         # Attach notes logged inside pipeline.log (e.g. restored prompt toggles).
         self.resume_notices: list[str] = []
+        self.checker = "tlc"
+        self._checker_binary: Path | None = None
+        self._checker_given = False
         self.agent = "claude-code"
         self._agent_given = False
         self.agent_config_path: Path | None = None
@@ -458,8 +472,10 @@ class Pipeline:
         # must survive into the child so it can clear those environment values.
         self.model: str | None = None
         self.effort: str | None = None
+        self.agy_project: str | None = None
         self._model_given = False
         self._effort_given = False
+        self._agy_project_given = False
         self.artifact = ""
         self._artifact_given = False
         self.findings_from: Path | None = None
@@ -623,6 +639,13 @@ class Pipeline:
                         file=sys.stderr,
                     )
                     return 1
+            elif arg.startswith("--checker="):
+                checker = arg.split("=", 1)[1]
+                if self._checker_given or checker not in CHECKERS:
+                    print(f"ERROR: --checker requires one of {', '.join(CHECKERS)}", file=sys.stderr)
+                    return 1
+                self.checker = checker
+                self._checker_given = True
             elif arg.startswith("--agent="):
                 self.agent = arg.split("=", 1)[1]
                 self._agent_given = True
@@ -648,6 +671,9 @@ class Pipeline:
             elif arg.startswith("--effort="):
                 self.effort = arg.split("=", 1)[1]
                 self._effort_given = True
+            elif arg.startswith("--agy-project="):
+                self.agy_project = arg.split("=", 1)[1]
+                self._agy_project_given = True
             elif arg.startswith("--artifact="):
                 self.artifact = arg.split("=", 1)[1]
                 self._artifact_given = True
@@ -752,6 +778,7 @@ class Pipeline:
         if self.keep_original and not self.isolate:
             print("ERROR: --keep-original conflicts with --no-isolate", file=sys.stderr)
             return 1
+
         memory_limit = self.tlc_memory_limit
         if memory_limit is None:
             memory_limit = os.environ.get(MEMORY_LIMIT_ENV) or None
@@ -1169,13 +1196,27 @@ class Pipeline:
             for route, (phase, fallback) in self._route_specs().items()
         }
 
+    @cached_property
+    def checker_version(self) -> str | None:
+        if self.dry_run:
+            return None
+        # GitHub CI computes the cache key before the execution preflight.
+        return runtime.checker_version(self._resolve_checker())
+
+    def _resolve_checker(self) -> Path | None:
+        if self.checker != "tlc" and self._checker_binary is None and not self.dry_run:
+            self._checker_binary = runtime.native_checker(self.checker)
+        return self._checker_binary
+
     def _resume_configuration_document(self) -> dict[str, Any]:
         default = self._resumable_selection(self._agent_selection())
         routes = self._resumable_routes()
+        resolved_agy_project = self._resolved_agy_project()
         return {
             # Single-session runs use version 2, so Specular releases without single-session
             # orchestration refuse to resume them instead of continuing them as phased.
             "version": 2 if self.orchestration == "single-session" else 1,
+            "checker": self.checker,
             "default": self._selection_document(default),
             "routes": (
                 {name: self._selection_document(selection) for name, selection in routes.items()}
@@ -1184,6 +1225,7 @@ class Pipeline:
             ),
             "agent_config": str(self.agent_config_path) if self.agent_config_path is not None else None,
             "claude_alias": self.claude_alias,
+            **({"agy_project": resolved_agy_project} if resolved_agy_project is not None else {}),
             "policy_retries": self.policy_retries,
             "transient_resumes": self.transient_resumes,
             "max_parallel": self.max_parallel,
@@ -1265,6 +1307,12 @@ class Pipeline:
             )
         if raw.get("version") == 2 and raw.get("orchestration") != "single-session":
             raise resumelib.ResumeError("invalid stored orchestration mode")
+        stored_checker = raw.get("checker", "tlc")
+        if stored_checker not in CHECKERS:
+            raise resumelib.ResumeError("invalid stored --checker")
+        if self._checker_given and self.checker != stored_checker:
+            raise resumelib.ResumeError(f"this run uses --checker={stored_checker}; start a new run to change it")
+        self.checker = stored_checker
         self._restore_orchestration(raw)
         self._restore_prompt_toggles(raw, allow_overrides=allow_overrides)
         stored_ci_init = raw.get("ci_init", False)
@@ -1366,6 +1414,18 @@ class Pipeline:
                 )
         else:
             self.claude_alias = alias
+
+        stored_agy_project = raw.get("agy_project")
+        if "agy_project" in raw and not isinstance(stored_agy_project, str):
+            raise resumelib.ResumeError("invalid stored agy_project")
+        if self._uses_agy():
+            if self._agy_project_given:
+                if not allow_overrides and self.agy_project != (stored_agy_project or ""):
+                    raise resumelib.ResumeError(
+                        f"this run uses Antigravity project {stored_agy_project!r}; pass --fresh-context to change it"
+                    )
+            elif stored_agy_project is not None:
+                self.agy_project = stored_agy_project
 
         confirmation_mode_overridden = self._confirm_legacy_given or self._confirm_debate_given
         for field, given, attr in (
@@ -1678,6 +1738,11 @@ class Pipeline:
         return None, exit_code
 
     def runtime_requirements(self) -> tuple[set[str], set[str]]:
+        # Resolve before any launcher changes directory, including batch and CI preflight.
+        try:
+            self._resolve_checker()
+        except ValueError as exc:
+            raise SystemExit(f"ERROR: {exc}") from exc
         skipped = {
             "analyze": self.skip_analysis,
             "specgen": self.skip_specgen,
@@ -1939,6 +2004,8 @@ class Pipeline:
         resource_rc = self._restore_run_resource_config()
         if resource_rc is not None:
             return fail(resource_rc)
+        # Save and launch with the same project, even when the saved choice is the CLI default.
+        self.agy_project = self._resolved_agy_project()
         self._write_run_meta()
         if self.fresh_context or not (self._attached_existing_run or ambient_existing_run):
             try:
@@ -2063,6 +2130,7 @@ class Pipeline:
             artifact_sha = _git_source_commit(Path(self.artifact))
         default_selection = self._agent_selection()
         model, effort = self._resolved_run_tuning(default_selection)
+        resolved_agy_project = self._resolved_agy_project()
         resume_configuration = self._resume_configuration_document()
         meta: dict[str, object] = {
             "cli_version": runtime.VERSION,
@@ -2071,6 +2139,8 @@ class Pipeline:
             "argv": self.argv,
             "targets": self.targets,
             "agent": default_selection.agent,
+            "checker": self.checker,
+            "checker_version": self.checker_version,
             "model": model,
             "effort": effort,
             **(
@@ -2081,6 +2151,7 @@ class Pipeline:
             "policy_retries": self.policy_retries,
             "transient_resumes": self.transient_resumes,
             "claude_alias": self.claude_alias,
+            **({"agy_project": resolved_agy_project} if resolved_agy_project is not None else {}),
             "artifact": self.artifact,
             "artifact_git_sha": artifact_sha,
             "byom": str(self.byom_path) if self.byom_path is not None else None,
@@ -2183,6 +2254,26 @@ class Pipeline:
         if effort == "default":
             effort = None
         return model, effort
+
+    def _uses_agy(self) -> bool:
+        if self.agent_routing is None and self._restored_routes is None:
+            return self.agent == "agy"
+        return any(
+            self._agent_selection(phase, fallback=fallback).agent == "agy"
+            for phase, fallback in self._route_specs().values()
+        )
+
+    def _resolved_agy_project(self) -> str | None:
+        # None means no agy route. An empty string explicitly selects the CLI default.
+        if not self._uses_agy():
+            return None
+        if self.agy_project is not None:
+            return self.agy_project
+        return os.environ.get("AGY_PROJECT", "")
+
+    def _agy_project_args(self, selection: AgentSelection) -> list[str]:
+        project = self._resolved_agy_project() if selection.agent == "agy" else None
+        return [f"--agy-project={project}"] if project is not None else []
 
     # ── utilities ──
     def extract_names(self) -> list[str]:
@@ -3545,6 +3636,7 @@ class Pipeline:
             f"--transient-resumes={self.transient_resumes}",
             f"--agent={selection.agent}",
             f"--claude-alias={self.claude_alias}",
+            *self._agy_project_args(selection),
             *self._model_effort_args(selection),
         ]
         if with_artifact and self._artifact_given and not self.keep_original:
@@ -3554,6 +3646,9 @@ class Pipeline:
 
     def _run_launcher(self, script: str, args: list[str]) -> None:
         env = os.environ.copy()
+        env.pop("SPECULAR_TLC_BINARY", None)
+        if self._checker_binary is not None:
+            env["SPECULAR_TLC_BINARY"] = str(self._checker_binary)
         for key in (RESOURCE_INVOCATION_ENV, RESOURCE_ROOT_ENV, RESOURCE_PHASE_ENV):
             env.pop(key, None)
         if self.keep_original:
@@ -3563,6 +3658,7 @@ class Pipeline:
             sanitize_snapshot_git_environment(env)
         env.update(
             {
+                "SPECULAR_TLC_BACKEND": self.checker,
                 "SPECULAR_RATE_LIMIT_REACTIVE": "1",
                 "SPECULAR_RATE_LIMIT_RETRIES": str(RATE_LIMIT_RETRIES),
                 "SPECULAR_QUOTA_5H": self.quota_5h,
@@ -3742,6 +3838,7 @@ class Pipeline:
             phase,
             f"--agent={selection.agent}",
             f"--claude-alias={self.claude_alias}",
+            *self._agy_project_args(selection),
             f"--policy-retries={self.policy_retries}",
             f"--transient-resumes={self.transient_resumes}",
             *self._model_effort_args(selection),
@@ -4433,6 +4530,10 @@ class Pipeline:
     def _selection_text(self, selection: AgentSelection) -> str:
         """An agent with the settings that apply to it; unknown values are left out."""
         details = [f"claude-alias={self.claude_alias}"] if selection.agent == "claude-code" else []
+        if selection.agent == "agy":
+            agy_project = self._resolved_agy_project()
+            if agy_project:
+                details.append(f"agy-project={agy_project}")
         for key, value in (
             ("model", selection.model),
             ("effort", selection.effort),
@@ -4468,6 +4569,7 @@ class Pipeline:
                 print(f"  {', '.join(route_names)}: {text}")
         memory_limit = self.tlc_memory_limit or os.environ.get(MEMORY_LIMIT_ENV) or "auto (80% available)"
         worker_limit = self.tlc_worker_limit or os.environ.get(WORKER_LIMIT_ENV) or "unbounded (report only)"
+        print(f"Checker:      {self.checker}")
         print(f"TLC memory:   {memory_limit}")
         print(f"TLC workers:  {worker_limit}")
         if self.guidance_path is not None:

@@ -6,11 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Use `specular run --checker=warpspec` for experimental [WarpSpec](docs/Usage.md#warpspec) model checking and simulation. TLC remains the default.
+
+## [1.7.1] - 2026-12-19
+
+### Security
+
+- Specular reads Codex token counts directly from the CLI event stream. It no longer launches a package runner in the project under review to collect usage.
+- The Claude quota check runs from Specular's own directory with Python in isolated mode.
+
+### Changed
+
+- Codex cost estimates use a bundled table of Standard API prices. Specular checks for price updates at most once every 24 hours when estimating cost. Set `SPECULAR_PRICING_AUTO_UPDATE=off` to use only local data. When a price is unavailable, the summary still shows the reported token counts.
+
+See the [v1.7.1 release notes](docs/releases/v1.7.1.md) for upgrade steps.
+
 ## [1.7.0] - 2026-12-19
 
 ### Added
 
-- Specular is now published on PyPI as `specular-cli`. Install it with `pipx install specular-cli` and run `specular setup`; the installed CLI does not need a checkout. The PyPI project named `specular` is unrelated. See [Install](docs/Usage.md#install).
+- Specular is now published on PyPI as `specular-cli`. Install it with `pipx install specular-cli` and run `specular setup`; the installed CLI does not need a checkout. See [Install](docs/Usage.md#install).
 - The installed CLI keeps runs, logs and tools under `~/.specular`. Set `SPECULAR_HOME` to an absolute path to use another directory. Editable installs and the `./specular` launcher keep using the checkout. See [Tool and data directories](docs/Usage.md#tool-and-data-directories).
 - `specular setup --check` checks the tools and the agent settings Specular knows about without changing them. `specular setup --tools-only` installs or repairs only the tools, without changing agent profiles or skills. See [Upgrades and repairs](docs/Usage.md#upgrades-and-repairs).
 - Before a run, Specular checks the selected agents and the tools that the requested phases need. In a terminal, it offers to repair missing tools and then continues; in CI or with redirected input, it stops before the agent starts and asks you to run `specular setup --tools-only`.
@@ -238,7 +255,8 @@ See the [v0.2.0 release notes](https://github.com/specular-org/Specular/releases
 - Added initial support for Claude Code, Codex, and Copilot CLI.
 - Added the trace-debugger MCP tooling and curated methodology for validating model fidelity before interpreting model-checking results.
 
-[Unreleased]: https://github.com/specular-org/Specular/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/specular-org/Specular/compare/v1.7.1...HEAD
+[1.7.1]: https://github.com/specular-org/Specular/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/specular-org/Specular/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/specular-org/Specular/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/specular-org/Specular/compare/v1.2.0...v1.5.0

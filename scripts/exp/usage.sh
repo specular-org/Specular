@@ -24,8 +24,12 @@
 
 set -euo pipefail
 
+# -I keeps Python from importing modules from the caller's working directory,
+# which can be the repository under audit.
 if [[ -n "${SPECULAR_PYTHON:-}" ]]; then
   python3() { "$SPECULAR_PYTHON" -I "$@"; }
+else
+  python3() { command python3 -I "$@"; }
 fi
 
 if [[ -n "${CLAUDE_CREDENTIALS:-}" ]]; then

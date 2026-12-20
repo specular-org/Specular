@@ -770,98 +770,90 @@ class CodexAdapter(AdapterCase):
         npx.chmod(npx.stat().st_mode | stat.S_IEXEC)
         return sentinel
 
-    def test_resume_usage_ignores_concurrent_rollout(self) -> None:
+    def test_resume_usage_uses_last_native_total_without_rollouts(self) -> None:
         base = self.sandbox()
         state = base / "resume.json"
-        session_id = "019f0000-0000-7000-8000-000000000004"
-        other_id = "019f0000-0000-7000-8000-000000000005"
+        session = "019f0000-0000-7000-8000-000000000004"
         state.write_text(
             json.dumps(
                 {
                     "version": 1,
                     "adapter": "codex",
-                    "session_id": session_id,
+                    "session_id": session,
                     "cwd": str(base),
-                    "model": "",
+                    "model": "gpt-5.5",
                     "effort": "",
                 }
             )
         )
-        sessions = base / ".codex" / "sessions" / "2026" / "07" / "18"
-        sessions.mkdir(parents=True)
-        exact_file = sessions / f"rollout-2026-07-18T00-00-00-{session_id}.jsonl"
-        other_file = sessions / f"rollout-2026-07-18T00-00-01-{other_id}.jsonl"
-        exact_file.write_text(json.dumps({"type": "session_meta", "payload": {"id": session_id}}) + "\n")
-        other_file.write_text(json.dumps({"type": "session_meta", "payload": {"id": other_id}}) + "\n")
-
         sentinel = self.install_npx_sentinel(base)
+        counts = {"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 15, "reasoning_output_tokens": 10}
         fixture = "\n".join(
             [
-                json.dumps({"type": "thread.started", "thread_id": session_id}),
-                json.dumps({"type": "turn.completed", "usage": {}}),
+                json.dumps({"type": "thread.started", "thread_id": session}),
+                json.dumps({"type": "turn.completed", "usage": dict(counts, input_tokens=80)}),
+                json.dumps({"type": "turn.completed", "usage": counts}),
             ]
         )
-        r = self.run_adapter(
-            self.CMD,
-            [*self.base_flags(base), f"--resume-state={state}"],
-            fake_name="codex",
-            fixture_text=fixture,
-            env_extra={"TMPDIR": str(base)},
-            record_extra=True,
-            run_dir=base,
-        )
-        self.assertEqual(r["returncode"], 0, r["stderr"])
-        usage = json.loads((base / "out.usage.json").read_text())
-        self.assertEqual(usage["session_id"], session_id)
-        self.assertEqual(usage["session_file"], exact_file.stem)
-        self.assertIsNone(usage["total_cost_usd"])
-        self.assertEqual(usage["usage"], {})
-        self.assertFalse(sentinel.exists())
-
-    def test_resume_usage_preserves_rollout_matched_by_metadata(self) -> None:
-        base = self.sandbox()
-        state = base / "resume.json"
-        session_id = "019f0000-0000-7000-8000-000000000008"
-        state.write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "adapter": "codex",
-                    "session_id": session_id,
-                    "cwd": str(base),
-                    "model": "",
-                    "effort": "",
-                }
-            )
-        )
-        sessions = base / ".codex" / "sessions" / "2026" / "07" / "18"
-        sessions.mkdir(parents=True)
-        session_file = sessions / "rollout-2026-07-18T00-00-00.jsonl"
-        session_file.write_text(json.dumps({"type": "session_meta", "payload": {"id": session_id}}) + "\n")
-        fixture = "\n".join(
-            [
-                json.dumps({"type": "thread.started", "thread_id": session_id}),
-                json.dumps({"type": "turn.completed", "usage": {}}),
-            ]
-        )
-
         result = self.run_adapter(
             self.CMD,
-            [*self.base_flags(base), f"--resume-state={state}"],
+            [*self.base_flags(base), "--model=gpt-5.5", f"--resume-state={state}"],
             fake_name="codex",
             fixture_text=fixture,
-            env_extra={"TMPDIR": str(base)},
-            record_extra=True,
+            env_extra={"SPECULAR_PRICING_AUTO_UPDATE": "off"},
             run_dir=base,
         )
-
         self.assertEqual(result["returncode"], 0, result["stderr"])
-        self.assertIn(f"usage unavailable for session {session_id}", result["stderr"])
         usage = json.loads((base / "out.usage.json").read_text())
-        self.assertEqual(usage["session_id"], session_id)
-        self.assertEqual(usage["session_file"], session_file.stem)
-        self.assertIsNone(usage["total_cost_usd"])
-        self.assertEqual(usage["usage"], {})
+        self.assertEqual(usage["session_id"], session)
+        self.assertIsNone(usage["session_file"])
+        self.assertEqual(usage["usage"], dict(counts, total_tokens=115))
+        self.assertTrue(usage["tokens_complete"])
+        self.assertAlmostEqual(usage["total_cost_usd"], (40 * 5 + 60 * 0.5 + 15 * 30) / 1e6)
+        self.assertEqual(usage["cost_basis"], "openai-standard-api")
+        self.assertTrue(usage["pricing_version"])
+        self.assertFalse(sentinel.exists())
+
+    def test_unpriced_turn_keeps_native_tokens_without_cost(self) -> None:
+        for flags, cache_write in (
+            ([], 0),
+            (["--model=unknown"], 0),
+            (["--model=gpt-5.5", "--codex-profile=glm"], 0),
+            (["--model=gpt-5.5"], 3),
+        ):
+            with self.subTest(flags=flags, cache_write=cache_write):
+                base = self.sandbox()
+                sentinel = self.install_npx_sentinel(base)
+                counts = {
+                    "input_tokens": 100,
+                    "cached_input_tokens": 40,
+                    "cache_write_input_tokens": cache_write,
+                    "output_tokens": 14,
+                    "reasoning_output_tokens": 8,
+                }
+                fixture = "\n".join(
+                    [
+                        json.dumps({"type": "thread.started", "thread_id": "example"}),
+                        json.dumps({"type": "turn.completed", "usage": counts}),
+                    ]
+                )
+                result = self.run_adapter(
+                    self.CMD,
+                    [*self.base_flags(base), *flags],
+                    fake_name="codex",
+                    fixture_text=fixture,
+                    env_extra={
+                        "CODEX_HOME": str(self.codex_home_with_profile(base)),
+                        "SPECULAR_PRICING_AUTO_UPDATE": "off",
+                    },
+                    run_dir=base,
+                )
+                self.assertEqual(result["returncode"], 0, result["stderr"])
+                usage = json.loads((base / "out.usage.json").read_text())
+                self.assertEqual(usage["usage"], dict(counts, total_tokens=114))
+                self.assertIsNone(usage["total_cost_usd"])
+                self.assertTrue(usage["tokens_complete"])
+                self.assertFalse(sentinel.exists())
 
     def test_fresh_usage_skips_npx_and_preserves_native_status(self) -> None:
         session_id = "019f0000-0000-7000-8000-000000000015"
@@ -899,7 +891,7 @@ class CodexAdapter(AdapterCase):
                 self.assertIn(f"usage unavailable for session {session_id}", result["stderr"])
                 usage = json.loads((base / "out.usage.json").read_text())
                 self.assertEqual(usage["session_id"], session_id)
-                self.assertEqual(usage["session_file"], session_file.stem)
+                self.assertIsNone(usage["session_file"])
                 self.assertIsNone(usage["total_cost_usd"])
                 self.assertEqual(usage["usage"], {})
                 self.assertEqual(list(base.glob("specular-codex-session-*")), [])
@@ -947,23 +939,37 @@ class CodexAdapter(AdapterCase):
                 self.assertFalse(sentinel.exists())
                 self.assertEqual(list(base.glob("specular-codex-session-*")), [])
 
-    def test_session_id_file_name_is_unique(self) -> None:
-        # A run without --resume-state captures the session through a temporary file. macOS mktemp
-        # replaces only trailing Xs, so a suffix would name one fixed file that a file left by an
-        # earlier or concurrent run blocks. Only macOS can fail this: GNU mktemp accepts a suffix.
+    def test_failed_turn_does_not_repeat_an_earlier_total(self) -> None:
         base = self.sandbox()
-        (base / "specular-codex-session-XXXXXX.id").write_text("")
-        fixture = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}})
-        r = self.run_adapter(
+        fixture = "\n".join(
+            [
+                json.dumps({"type": "thread.started", "thread_id": "example"}),
+                json.dumps(
+                    {
+                        "type": "turn.completed",
+                        "usage": {
+                            "input_tokens": 10,
+                            "cached_input_tokens": 5,
+                            "output_tokens": 9,
+                            "reasoning_output_tokens": 0,
+                        },
+                    }
+                ),
+                json.dumps({"type": "turn.failed", "error": {"message": "failed"}}),
+            ]
+        )
+        result = self.run_adapter(
             self.CMD,
             self.base_flags(base),
             fake_name="codex",
             fixture_text=fixture,
-            env_extra={"TMPDIR": str(base)},
+            env_extra={"ADAPTER_EXIT_CODE": "9"},
             run_dir=base,
         )
-        self.assertEqual(r["returncode"], 0, r["stderr"])
-        self.assertNotIn("unable to create session ID file", r["stderr"])
+        self.assertEqual(result["returncode"], 9)
+        usage = json.loads((base / "out.usage.json").read_text())
+        self.assertEqual(usage["usage"], {})
+        self.assertIsNone(usage["total_cost_usd"])
 
     def test_large_prompt_uses_stdin_with_activity_stream(self) -> None:
         base = self.sandbox()

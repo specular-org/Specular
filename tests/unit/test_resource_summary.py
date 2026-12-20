@@ -693,6 +693,24 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertEqual(phase["cached_input_tokens"], 120)
         self.assertEqual(phase["cost_usd"], 1.5)
 
+    def test_codex_resume_keeps_tokens_when_price_changes_or_becomes_unknown(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        for i, cost in enumerate((1.0, 3.0, None), 1):
+            invocation = f"{i:032x}"
+            recorder = self.recorder("phase1", invocation)
+            recorder.start_target("demo", self.work_dir)
+            recorder.note_agent(self.work_dir, self.work_dir / "agent.usage.json")
+            payload = _normalized(session="same", tokens=100 * i, cached=20 * i, cost=cost)
+            payload["pricing_version"] = f"rates-{i}"
+            self.write_json(self.work_dir, "agent.usage.json", payload)
+            recorder.finish_target("demo")
+            tracker.capture_invocation("phase1", ["demo"], invocation)
+            if i > 1:
+                summary = self.summary(self.work_dir)
+                self.assertIn(f"{100 * i} total ({20 * i} cached) | N/A", summary)
+                self.assertNotIn("$3.00", summary)
+
     def test_claude_retry_adds_archived_invocation_usage(self) -> None:
         tracker = self.tracker()
         tracker.initialize(resume=False)
@@ -1110,7 +1128,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertTrue(record["usage_complete"])
         self.assertEqual([entry["path"] for entry in record["usage"]], ["agent.usage.attempt-1.json"])
 
-    def test_missing_cost_is_a_dash_while_tokens_remain_visible(self) -> None:
+    def test_missing_cost_preserves_tokens_without_claiming_a_price(self) -> None:
         tracker = self.tracker()
         tracker.initialize(resume=False)
         sidecar = self.work_dir / "agent.usage.json"
@@ -1128,7 +1146,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.capture_invocation("phase1", ["demo"], invocation_id)
 
         self.assertIn(
-            "| Phase 1 | 1s | 420 total (200 cached) | - |",
+            "| Phase 1 | 1s | 420 total (200 cached) | N/A |",
             self.summary(self.work_dir),
         )
 

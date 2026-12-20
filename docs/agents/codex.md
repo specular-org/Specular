@@ -21,12 +21,22 @@ If setup reports a conflict, inspect the named entry before you change it. Specu
 
 ## Models and accounts
 
-Codex also reads `CODEX_MODEL` and `CODEX_EFFORT`. Without them it uses the values in its `config.toml`.
+Specular's Codex adapter also reads `CODEX_MODEL` and `CODEX_EFFORT`. Without them, Codex uses the values in its `config.toml`.
 
 An agent profile's `codex_profile` selects a Codex config profile, a file `$CODEX_HOME/NAME.config.toml` that Codex layers over `config.toml`. It is a settings layer, not an account, and is mainly used to run an agent profile on another provider's model, as described in [Use other model providers with Codex](../codex-model-providers.md). The file must exist; otherwise the launch stops instead of quietly falling back to the base configuration.
 
 ## Resource monitoring
 
-Specular currently reports Codex token usage and cost as unavailable. Runs and resumes still work. The session ID is recorded when available.
+Specular reads the last completed turn from the Codex JSON event stream. Input includes cache reads and output includes reasoning. The total counts each token once. Resuming the same thread adds only the increase since its previous snapshot. Counts cover what Codex reports for the thread. Specular does not scan session files or add child threads separately.
+
+For an estimated OpenAI API cost, set `--model` or `CODEX_MODEL` to an exact model ID. Estimates use [Standard text rates](https://developers.openai.com/api/docs/pricing) for comparison, regardless of your subscription. The estimate excludes tools, speed surcharges and discounts. The usage JSON records the price table date and digest.
+
+The summary shows `N/A` when tokens are known but the cost cannot be estimated. This includes implicit models, named Codex profiles, missing rates and cache writes with unknown retention. For models with context tiers, the threshold applies per request. A thread total above that threshold cannot identify the individual rates. A change of price table during a resume also leaves the aggregate cost unavailable.
 
 Specular cannot read the Codex quota, so it waits one hour after a rate limit.
+
+### Pricing updates
+
+Specular ships a price table. When estimating cost it checks for updates at most once per 24 hours, with no background process. The only request fetches a fixed [pricing.json](https://raw.githubusercontent.com/specular-org/Specular/codex-pricing/pricing.json) from GitHub. It sends no project, session or model data. The cache lives in `pricing/` in Specular's [data directory](../Usage.md#tool-and-data-directories): `~/.specular/pricing/` for the installed CLI, or `pricing/` in the checkout. If the download or validation fails, the last usable snapshot stays in effect.
+
+Set `SPECULAR_PRICING_AUTO_UPDATE=off` to use only cached or bundled data. This setting does not affect provider access.

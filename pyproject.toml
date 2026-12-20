@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "specular-cli"
-version = "1.7.0"
+version = "1.7.1"
 description = "Specular: a framework for finding deep bugs in system code using TLA+."
 readme = "docs/PyPI.md"
 requires-python = ">=3.10"
@@ -45,6 +45,7 @@ dev-mode-dirs = ["src"]
 include = [
     "/src/specular_cli/__init__.py",
     "/src/specular/**/*.py",
+    "/src/specular/adapters/utils/pricing.json",
     "/src/specular/prompts/**/*.md",
     "/scripts/exp/scheduler.sh",
     "/scripts/exp/usage.sh",
@@ -55,6 +56,7 @@ include = [
     "/scripts/launch/sandbox/README.md",
     "/scripts/launch/sandbox/sandbox.default.json",
     "/scripts/tlc/*.sh",
+    "/scripts/tlc/backends/*.sh",
     "/scripts/tlc/*.py",
     "/scripts/tlc/PrintAvailableProcessors.java",
     "/skills/**/*.md",
@@ -86,8 +88,7 @@ include = [
 ]
 exclude = ["**/.venv", "**/__pycache__", "**/.git", "**/.specular-output", "/scripts/infra/bundle_lite.py"]
 
-# Keep existing script-relative paths without owning the unrelated PyPI
-# project's top-level 'specular' import. Editable installs still use src/.
+# Preserve script-relative paths inside the wheel. Editable installs still use src/.
 [tool.hatch.build.targets.wheel.sources]
 "src/specular_cli" = "specular_cli"
 "src/specular" = "specular_cli/_runtime/src/specular"
