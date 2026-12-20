@@ -63,7 +63,8 @@ If you cannot honestly answer these in the finding's favour, do NOT manufacture 
 ## 3. Aggregate
 Write every finding's entry to {{report}} (one `repro/` test per non-dropped
 finding under {{repro_dir}}). The report is consumed by Phase 4b and the repair
-loop, so use this canonical structure exactly:
+loop. Describe impact without assigning or copying any severity rating.
+Use this canonical structure exactly:
 
 - Title `# Confirmation Report — <case>`, then `## Final Result`
 - `Reproduced bugs: <N> = <NEW> NEW + <P> PARTIALLY KNOWN + <KU> KNOWN-unfixed + <KF> KNOWN-fixed + <U> UNKNOWN`

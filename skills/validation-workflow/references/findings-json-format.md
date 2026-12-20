@@ -32,7 +32,6 @@ about what it knows avoids a P3 agent inventing code-review entries it never saw
       "title": "<one-line title, matches the bug-report heading>",
       "source": "model-checking",
       "scenario": "<scenario name/number>",
-      "severity": "Critical | High | Medium",
       "invariant": "<invariant violated>",
       "config": "MC_hunt_xxx.cfg",
       "counterexample": "spec/output/MC_hunt_xxx_violation.out",
@@ -48,6 +47,8 @@ about what it knows avoids a P3 agent inventing code-review entries it never saw
 Phase 4 step 0 writes `spec/candidates.json` in this format with `generated_by: "consolidate"`. Each candidate may list the defect-ledger rows it confirms in `ledger_ids` (for example `["D-3"]`). A ledger row that is not confirmed by its own candidate — absorbed by a model-checking candidate, merged into another candidate, or removed — is listed in the top-level `ledger_dispositions`, each entry `{"id": "D-3", "disposition": "absorbed" | "merged" | "removed", "into": "MC-2" | null, "reason": "..."}`.
 
 ## Field rules
+
+Describe potential impact in `summary`. Omit `severity` from findings and consolidated candidates, even when an older input includes it. Final classification assigns severity after confirmation.
 
 Set the top-level boolean `workflow_complete` to `true` only when the required
 validation and hunting steps for the current model are finished. A safety run

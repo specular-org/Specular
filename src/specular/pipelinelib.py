@@ -69,6 +69,7 @@ from specular.agent_config import (
     codex_profile_name_error,
     load_agent_routing,
 )
+from specular.finding_reports import clear_classification
 from specular.output_index import (
     INDEX_FILENAME,
     PIPELINE_LOG_ENV,
@@ -3508,6 +3509,10 @@ class Pipeline:
                     f"PENDING REPAIR ({rid})",
                     f"DEFERRED (repair loop exhausted; {rid} in deferred/)",
                 )
+            # Recounting alone can change formatting on resume. A completed
+            # classification still applies unless a disposition actually changed.
+            if new_text != old_text:
+                clear_classification(report.parent)
             new_text = self._reconcile_disposition_counts(new_text)
             if new_text != old_text:
                 self._atomic_replace_text(report, new_text)
@@ -4032,6 +4037,12 @@ class Pipeline:
             self._phase_args(selected, pre=["--repair"], phase="repair", fallback="validate"),
         )
         self.publish_repair_phase3_commit(round_, selected)
+
+    def skip_phase4b(self, names: list[str]) -> None:
+        log("Skipping Phase 4b (--skip-classification). Severity was not assessed.")
+        if not self.dry_run:
+            for name in names:
+                clear_classification(Path(self.get_work_dir(name)))
 
     def run_phase4b_classification(self) -> None:
         self._phase(
@@ -4776,7 +4787,7 @@ class Pipeline:
                 self.wait_for_phase_quota("classify")
                 self.run_phase4b_classification()
         else:
-            log("Skipping Phase 4b (--skip-classification)")
+            self.skip_phase4b(names)
 
         if not self.dry_run and self.run_dir is not None:
             try:

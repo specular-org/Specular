@@ -393,6 +393,8 @@ runs/<run-id>/
 
 Start from the run-level `index.md`: it links each target's `.specular-output/index.md`, which opens with the target's `summary.md` and then the confirmation and severity reports. `summary.md` is the main results report: run status, confirmed and masked bugs, validation limits, and resource usage. `pipeline-summary.md` is the run's final status, and `runs/latest` points to the newest run.
 
+Read `confirmed-bugs.md` for each finding’s status and evidence. Look up its finding ID in `bug-severity.md` for the final impact rating and rationale. With `--skip-classification`, findings remain unrated.
+
 `--keep-original` runs every phase on a private copy of the `--artifact` checkout and writes the source changes to `changes.patch`. It needs roughly one extra copy of the checkout and its Git history, and rejects layouts such as submodules, nested repositories, and linked worktrees. Without the sandbox, it does not prevent a command from deliberately writing to the original path.
 
 `--no-isolate` selects the legacy layout, which writes to `.specular-output/` in the current directory, or `<name>/.specular-output/` for several targets. It cannot be combined with `--keep-original`.

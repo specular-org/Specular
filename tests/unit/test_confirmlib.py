@@ -3798,6 +3798,27 @@ class TestAggregate(ConfirmCase):
             C.run_parallel_confirmation(self.cfg(ws, name))
         return (ws.work_dir(name) / "confirmed-bugs.md").read_text()
 
+    def test_ratings_from_candidates_and_repair_rounds_do_not_reach_final_report(self) -> None:
+        ws = self.seed("T", [])
+        cfg = self.cfg(ws, "T")
+        work = ws.work_dir("T")
+        finding = C.Finding({"id": "CR-4", "severity": "High"}, work / "confirmation/CR-4")
+        self.assertNotIn('"severity"', C.prompt_reproduce(cfg, finding, "/repo"))
+        self.assertEqual(finding.data["severity"], "High")
+        body = "- **Severity**: High\n\n## Repair round 1 evidence\n- **Severity**: Critical\nA late write persists."
+        outcome = C.Outcome(finding, "REPRODUCED", True, 0, body, bug_no=1)
+        C.aggregate(cfg, [outcome])
+        report = (work / "confirmed-bugs.md").read_text()
+        self.assertNotIn("Severity", report)
+        self.assertIn("A late write persists.", report)
+        self.assertEqual(outcome.body, body)
+        for file in ("bug-severity.md", ".summary-findings.md"):
+            (work / file).write_text("stale")
+        outcome.status = "MASKED"
+        C.aggregate(cfg, [outcome])
+        self.assertFalse((work / "bug-severity.md").exists())
+        self.assertFalse((work / ".summary-findings.md").exists())
+
     def test_heading_is_entry_n_not_finding_id(self) -> None:
         cb = self._confirmed_bugs("- **Novelty**: NEW\nVERDICT: REPRODUCED")
         self.assertIn("## Entry 1: the bug", cb)  # Phase 4b parses integer "## Entry N:"

@@ -38,7 +38,7 @@
 
 - **Hypothesis**: MC-1
 - **Scenario**: Scenario 1 (Vote Extensions)
-- **Severity**: Critical
+- **Potential impact**: Validators may stop committing blocks.
 - **Status**: Known (issue #5204, OPEN, unfixed)
 - **Invariant violated**: `VELivenessInv`
 - **Counterexample**: 22 states (file: `counterexample_MC1_VEDeadlock.out`)
@@ -101,7 +101,7 @@ Remove the proposer self-verification skip. All precommit votes, including the p
 
 - **Hypothesis**: MC-3
 - **Scenario**: Scenario 2 (Liveness / Round Progression)
-- **Severity**: High
+- **Potential impact**: Validators must wait for a timeout before advancing to the next round.
 - **Status**: Known (issue #1431, OPEN)
 - **Property violated**: `NilPrecommitAdvance` (temporal, leads-to)
 - **Counterexample**: 16 states (file: `counterexample_MC3_NilPrecommitAdvance.out`)

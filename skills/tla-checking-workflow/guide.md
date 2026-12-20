@@ -223,14 +223,14 @@ If the counterexample's preconditions look implausible in the real system (e.g.,
 *During spec validation (convergence):*
 1. Describe the execution path in detail, state by state
 2. Show confirming implementation code that proves this path is possible
-3. Analyze impact and severity
+3. Describe the potential impact without assigning a severity
 4. Record as `[bug]` in `changelog.md`, save TLC output to `spec/output/`
 5. **Continue convergence** — do not stop the validation loop
 
 *During bug hunting (post-convergence):*
 1. Describe the execution path in detail, state by state
 2. Show confirming implementation code that proves this path is possible
-3. Analyze impact and severity
+3. Describe the potential impact without assigning a severity
 4. Record in `spec/bug-report.md` with full details (counterexample summary, root cause, affected code)
 
 **Case C is the most valuable outcome** — prioritize its discovery.

@@ -685,7 +685,7 @@ class SingleSessionRun:
         if not p.skip_confirmation and not p.dry_run and not classified:
             p.persist_findings(names)
         if p.skip_classification:
-            _log("Skipping Phase 4b (--skip-classification)")
+            p.skip_phase4b(names)
         elif classified:
             _log("Phase 4b already completed for every target; continuing with the summary")
         else:

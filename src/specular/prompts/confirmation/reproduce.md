@@ -10,6 +10,7 @@ Confirm finding **{{finding_id}}** by following the bug-confirmation skill (`gui
   - `- **Source**: MC` (real counterexample) or `Code Review` (no-violation / code-review)
   - `- **Novelty**: NEW`, `PARTIALLY KNOWN (cite: <URL/dataset-id/file:line>; known: <what is already reported>; new: <what is not>)`, or `KNOWN (cite: <URL/dataset-id>; fix-status: unfixed|fixed)` (`fixed` only when a fix is merged) — set from evidence after the prior-report search the skill describes (Phase 1 Steps 2–3), not by default; follow the skill’s known-status policy. `NEW` means you looked and found nothing that reports this defect or any part of it, not that you skipped looking. (Search the upstream tracker, git history, and source only — do NOT open `bug-report.md` or other findings, per the "Do NOT" list below.)
   - `- **Location**: file:line`
+  - `- **Impact**: <consequence and recovery or masking behavior>`. Omit severity ratings.
 - Body sections (they become the verdict body): `## Description`, `## Trigger scenario`, `## Developer intent`, `## Reproduction result` (paste real output), `## Recommendation`.
 - If you write `{{fdir}}/issue.json`: `title` is at most 160 characters and every dependency `start`/`end` is a single exact line from that file; in a configured run, run `specular findings --work {{work_dir}} validate --input {{fdir}}/issue.json` before finishing.
 - End your ENTIRE response with one line: `VERDICT: <one of: {{canon}}>`.
