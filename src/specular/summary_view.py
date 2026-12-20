@@ -353,7 +353,7 @@ def _bug_table(findings: list[Finding]) -> list[str]:
     caveats = any(finding.caveat for finding in findings)
     tests = any(finding.tests for finding in findings)
     if caveats:
-        columns.append("Caveat")
+        columns.append("Conditions")
     if tests:
         columns.append("Test")
     columns.append("Prior report")
@@ -363,20 +363,23 @@ def _bug_table(findings: list[Finding]) -> list[str]:
         if caveats:
             cells.append(_cell(finding.caveat or NONE))
         if tests:
-            cells.append(_test_link(finding.tests))
+            cells.append(_test_link(finding))
         cells.append(_prior_label(finding.prior))
         lines.append("| " + " | ".join(cells) + " |")
     lines.append("")
     return lines
 
 
-def _test_link(paths: tuple[str, ...]) -> str:
-    """Link the test a developer would run first: a runner script when there is one."""
-    if not paths:
+def _test_link(finding: Finding) -> str:
+    """Link the test a developer would run first, a runner script when there is one, by its name.
+
+    The entry's Files line in the report lists the rest.
+    """
+    if not finding.tests:
         return NONE
-    first = next((path for path in paths if path.endswith(".sh")), paths[0])
-    more = f" +{len(paths) - 1}" if len(paths) > 1 else ""
-    return f"[test](<{first}>){more}"
+    first = next((path for path in finding.tests if path.endswith(".sh")), finding.tests[0])
+    name = first.rsplit("/", 1)[-1].removeprefix(f"test_bug{finding.id}_")
+    return f"[{_cell(name)}](<{first}>)"
 
 
 def _prior_label(prior: Prior | None) -> str:

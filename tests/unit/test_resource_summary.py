@@ -1599,12 +1599,12 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn(
             "# demo — 2 confirmed bugs\n\n**1 Critical · 1 Medium** · 1 reported upstream but unfixed\n\n"
             "Two bugs remain.\n\n## Bugs\n\n"
-            "| ID | Severity | Finding | Caveat | Test | Prior report |\n"
+            "| ID | Severity | Finding | Conditions | Test | Prior report |\n"
             "|---|---|---|---|---|---|\n"
             "| [CR-2](confirmed-bugs.md#entry-2-snapshot-skips-commit) | Critical | Commits can be lost | — | — "
             "| None found |\n"
             "| [MC-1](confirmed-bugs.md#entry-1-stale-vote-survives-restart) | Medium | A node can vote twice in one term "
-            "| needed controlled timing | [test](<repro/test_bugMC-1_vote.sh>) "
+            "| needed controlled timing | [vote.sh](<repro/test_bugMC-1_vote.sh>) "
             "| [#48](<https://github.com/acme/raft/issues/48>) · Unfixed |\n",
             text,
         )
@@ -2173,6 +2173,18 @@ class SummaryViewParts(unittest.TestCase):
         )
         self.assertEqual(summary_view.absolute_links(text, root), expected)
         self.assertEqual(summary_view.absolute_links(expected, root), expected)
+
+    def test_test_link_names_the_runner_script(self) -> None:
+        def link(*tests: str) -> str:
+            finding = summary_view.Finding(entry=1, id="MC-1", status="REPRODUCED", title="t", tests=tests)
+            return summary_view._test_link(finding)
+
+        self.assertEqual(
+            link("repro/test_bugMC-1_stale_vote_test.go", "repro/test_bugMC-1_stale_vote.sh"),
+            "[stale_vote.sh](<repro/test_bugMC-1_stale_vote.sh>)",
+        )
+        self.assertEqual(link("repro/test_bugMC-1_a|b_test.go"), "[a\\|b_test.go](<repro/test_bugMC-1_a|b_test.go>)")
+        self.assertEqual(link(), summary_view.NONE)
 
     def test_hidden_defects_keep_their_caveat_beside_them(self) -> None:
         finding = summary_view.Finding(
