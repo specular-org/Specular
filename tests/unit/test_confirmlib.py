@@ -6718,6 +6718,74 @@ class TestRepoIsolation(ConfirmCase):
             self.assertEqual(C.run_parallel_confirmation(cfg), 0)
         self.assertEqual((trees[1] / "tracked.txt").read_text(), "user local edit\n")
 
+    def test_manual_resume_after_unaccepted_worktree_turn_resumes_worktree_session(self) -> None:
+        ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
+        root = Path(self.tmp)
+        repo = _git_repo(root / "repo")
+        adapter = root / "worktree-turn-resume.sh"
+        adapter.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "prompt= log= resume=\n"
+            'for arg do case "$arg" in\n'
+            "  --prompt-file=*) prompt=${arg#*=} ;;\n"
+            "  --log=*) log=${arg#*=} ;;\n"
+            "  --resume-state=*) resume=${arg#*=} ;;\n"
+            "esac; done\n"
+            'old=$(cat "$resume" 2>/dev/null || echo none)\n'
+            'printf "%s resume=%s\\n" "$(basename "$prompt")" "$old" >> "$CAPTURE/calls"\n'
+            'case "$(basename "$prompt")" in\n'
+            "  turn01_A.prompt.md)\n"
+            '    printf s1 > "$resume"\n'
+            '    printf "Need writable checkout.\\nWORKTREE: REQUEST\\n" > "$log"\n'
+            "    ;;\n"
+            "  turn01_A-worktree.prompt.md)\n"
+            '    if [ "$old" = s1 ]; then\n'
+            '      printf s1-wt > "$resume"\n'
+            "      # REPRODUCED without a reproduction script: the turn is not accepted.\n"
+            '      printf "%s\\n" "$ADAPTER_REPRO_TEXT" > "$log"\n'
+            "    else\n"
+            '      printf "%s\\n" "$ADAPTER_SUCCESS_TEXT" > "$log"\n'
+            "    fi\n"
+            "    ;;\n"
+            "  *) exit 97 ;;\n"
+            "esac\n"
+        )
+        adapter.chmod(0o755)
+        resumelib.initialize_run(root)
+        resumelib.save_configuration(root, {"agent": adapter.stem})
+        cfg = C.ConfirmConfig(name="T", ws=ws, adapter=adapter, repo_dir=str(repo), worktree=True, max_parallel=1)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CAPTURE": str(root),
+                "ADAPTER_SUCCESS_TEXT": _response("ENV_LIMITED"),
+                "ADAPTER_REPRO_TEXT": _response("REPRODUCED"),
+                resumelib.INVOCATION_ENV: "invocation-1",
+            },
+            clear=False,
+        ):
+            os.environ.pop(resumelib.MANUAL_ENV, None)
+            os.environ.pop(resumelib.FRESH_ENV, None)
+            self.assertEqual(C.run_parallel_confirmation(cfg), 1)
+
+            os.environ[resumelib.INVOCATION_ENV] = "invocation-2"
+            _start_new_process(self)
+            os.environ[resumelib.MANUAL_ENV] = "1"
+            resumed_cfg = C.ConfirmConfig(
+                name="T", ws=ws, adapter=adapter, repo_dir=str(repo), worktree=True, max_parallel=1
+            )
+            self.assertEqual(C.run_parallel_confirmation(resumed_cfg), 0)
+
+        self.assertEqual(
+            (root / "calls").read_text().splitlines(),
+            [
+                "turn01_A.prompt.md resume=none",
+                "turn01_A-worktree.prompt.md resume=s1",
+                "turn01_A-worktree.prompt.md resume=s1-wt",
+            ],
+        )
+
     def test_manual_resume_on_shared_worktree_then_escalates_on_demand(self) -> None:
         ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
         root = Path(self.tmp)

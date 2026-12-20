@@ -1259,6 +1259,16 @@ def _run_verdict_turn(
     wt_cont = lease.worktree_continuation
     session_role = role
     if fix is None or (turn_no, role) in lease.completed_turns:
+        if (
+            wt_cont is None
+            and lease.has_worktree
+            and (turn_no, role) in lease.worktree_turns
+            and (turn_no, role) not in lease.completed_turns
+        ):
+            # The worktree continuation already answered but the turn was never
+            # accepted (e.g. its artifacts failed validation). Resume that
+            # session, not the read-only one it started from.
+            wt_cont = _WorktreeContinuation(turn_no, role, prompt_digest, lease.repo_for_agent)
         if wt_cont is None or (turn_no, role) in lease.completed_turns:
             if (turn_no, role) not in lease.completed_turns:
                 lease.worktree_turns.discard((turn_no, role))
