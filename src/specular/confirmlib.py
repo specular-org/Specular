@@ -257,6 +257,14 @@ class _LocalChanges:
     untracked: tuple[Path, ...]  # untracked paths copied from the source tree
 
 
+@dataclass(frozen=True)
+class _SharedRecord:
+    """What a shared worktree was built from: the source identity and the changes copied in."""
+
+    repo_identity: dict[str, str]
+    changes: _LocalChanges
+
+
 @dataclass
 class _SharedWorktree:
     """One shared read-only worktree per target, snapshotting the source at Phase 4 start."""
@@ -496,7 +504,14 @@ def _load_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
         )
         if probe.returncode != 0 or probe.stdout.strip() != "true":
             raise ConfirmationFailed(f"{f.id}: retained shared worktree is unavailable")
-        cfg._register_retained_shared_worktree(repo_path)
+        record = _load_shared_record(repo_path)
+        # The checkpoint matches the current source (checked above); a later run
+        # may have rebuilt the shared worktree from other source since.
+        if record is not None and record.repo_identity not in _repo_cache_identities(cfg):
+            raise ConfirmationFailed(
+                f"{f.id}: the shared worktree now holds a different source snapshot; pass --fresh-context to start over"
+            )
+        cfg._register_retained_shared_worktree(repo_path, record.repo_identity if record is not None else None)
         shared_worktree_path = shared_worktree_path or repo_for_agent
 
         def cleanup() -> None:
@@ -850,12 +865,14 @@ class ConfirmConfig:
             self._shared_worktree = shared
             return shared
 
-    def _register_retained_shared_worktree(self, path: Path) -> _SharedWorktree:
+    def _register_retained_shared_worktree(
+        self, path: Path, repo_identity: dict[str, str] | None = None
+    ) -> _SharedWorktree:
         """Adopt an existing shared read-only worktree restored from a resume lease."""
         with self._shared_worktree_lock:
             if self._shared_worktree is not None and self._shared_worktree.path.resolve() == path.resolve():
                 return self._shared_worktree
-            shared = _SharedWorktree(path=path, repo_identity=_repo_cache_identity(self))
+            shared = _SharedWorktree(path=path, repo_identity=repo_identity or _repo_cache_identity(self))
             self._shared_worktree = shared
             return shared
 
@@ -1544,49 +1561,53 @@ def _worktree_git_root(cfg: ConfirmConfig, wt: Path, fallback_repo: str) -> tupl
     return Path(fallback_repo).resolve(), False
 
 
-_SHARED_CHANGES_DIR = ".shared-worktree-changes"
-_SHARED_CHANGES_VERSION = 1
+_SHARED_RECORDS_DIR = ".shared-worktree-records"
+_SHARED_RECORD_VERSION = 1
 
 
-def _shared_changes_dir(shared_wt: Path) -> Path:
-    return shared_wt.parent / _SHARED_CHANGES_DIR / shared_wt.name
+def _shared_record_dir(shared_wt: Path) -> Path:
+    return shared_wt.parent / _SHARED_RECORDS_DIR / shared_wt.name
 
 
-def _save_shared_changes(shared_wt: Path, changes: _LocalChanges) -> None:
-    """Record the local changes copied into the shared worktree, for writable worktrees made later."""
-    record_dir = _shared_changes_dir(shared_wt)
+def _save_shared_record(shared_wt: Path, record: _SharedRecord) -> None:
+    """Record what the shared worktree was built from, for resumes and writable worktrees made later."""
+    record_dir = _shared_record_dir(shared_wt)
     _remove_path(record_dir)
     record_dir.mkdir(parents=True)
-    (record_dir / "local.patch").write_bytes(changes.patch)
-    record = {
-        "version": _SHARED_CHANGES_VERSION,
+    (record_dir / "local.patch").write_bytes(record.changes.patch)
+    document = {
+        "version": _SHARED_RECORD_VERSION,
         "worktree": str(shared_wt),
-        "revision": changes.revision,
-        "untracked": [os.fsdecode(path) for path in changes.untracked],
+        "repo_identity": record.repo_identity,
+        "revision": record.changes.revision,
+        "untracked": [os.fsdecode(path) for path in record.changes.untracked],
     }
     # Written last: a complete record.json implies a complete patch.
-    (record_dir / "record.json").write_text(json.dumps(record, indent=2) + "\n")
+    (record_dir / "record.json").write_text(json.dumps(document, indent=2) + "\n")
 
 
-def _load_shared_changes(shared_wt: Path) -> _LocalChanges | None:
-    """Return the recorded snapshot changes of *shared_wt*, or None when no usable record exists."""
-    record_dir = _shared_changes_dir(shared_wt)
+def _load_shared_record(shared_wt: Path) -> _SharedRecord | None:
+    """Return what *shared_wt* was built from, or None when no usable record exists."""
+    record_dir = _shared_record_dir(shared_wt)
     try:
-        record = json.loads((record_dir / "record.json").read_text())
+        document = json.loads((record_dir / "record.json").read_text())
         patch = (record_dir / "local.patch").read_bytes()
     except (OSError, UnicodeError, ValueError):
         return None
     if (
-        not isinstance(record, dict)
-        or record.get("version") != _SHARED_CHANGES_VERSION
-        or record.get("worktree") != str(shared_wt)
-        or not isinstance(record.get("revision"), str)
-        or not re.fullmatch(r"[0-9a-f]{40,64}", record["revision"])
-        or not isinstance(record.get("untracked"), list)
-        or not all(isinstance(path, str) for path in record["untracked"])
+        not isinstance(document, dict)
+        or document.get("version") != _SHARED_RECORD_VERSION
+        or document.get("worktree") != str(shared_wt)
+        or not isinstance(document.get("repo_identity"), dict)
+        or not all(isinstance(key, str) and isinstance(value, str) for key, value in document["repo_identity"].items())
+        or not isinstance(document.get("revision"), str)
+        or not re.fullmatch(r"[0-9a-f]{40,64}", document["revision"])
+        or not isinstance(document.get("untracked"), list)
+        or not all(isinstance(path, str) for path in document["untracked"])
     ):
         return None
-    return _LocalChanges(record["revision"], patch, tuple(Path(path) for path in record["untracked"]))
+    changes = _LocalChanges(document["revision"], patch, tuple(Path(path) for path in document["untracked"]))
+    return _SharedRecord(document["repo_identity"], changes)
 
 
 def _create_shared_worktree(cfg: ConfirmConfig) -> _SharedWorktree:
@@ -1607,7 +1628,7 @@ def _create_shared_worktree(cfg: ConfirmConfig) -> _SharedWorktree:
         if repo_identity not in _repo_cache_identities(cfg):
             raise ConfirmationFailed(f"{cfg.name}: inputs changed while preparing the confirmation snapshot; retry")
         if captured:
-            _save_shared_changes(wt_path, captured[0])
+            _save_shared_record(wt_path, _SharedRecord(repo_identity, captured[0]))
     except BaseException:
         cleanup()
         raise
@@ -1624,23 +1645,29 @@ def _setup_worktree_from_shared(
     """Create a per-finding writable worktree directly from the shared read-only worktree."""
     git_root, is_snapshot = _worktree_git_root(cfg, shared_wt, source_repo)
     base_wt = f.fdir.absolute() / "worktree"
+    record = _load_shared_record(shared_wt)
+    if record is None:
+        _log(f"  WARNING: {f.id}: no snapshot record for {shared_wt}; copying its current state")
     if is_snapshot:
         store_env = clean_git_environment()
-        head = subprocess.run(
-            ["git", "-C", str(shared_wt), "rev-parse", "HEAD"],
-            env=store_env,
-            capture_output=True,
-            text=True,
-        )
-        if head.returncode != 0:
-            raise ConfirmationFailed(f"{f.id}: could not resolve shared worktree commit: {head.stderr.strip()}")
-        wt = _add_worktree(cfg, f.id, base_wt, git_root, store_env, head.stdout.strip())
+        if record is not None:
+            commit = record.changes.revision
+        else:
+            head = subprocess.run(
+                ["git", "-C", str(shared_wt), "rev-parse", "HEAD"],
+                env=store_env,
+                capture_output=True,
+                text=True,
+            )
+            if head.returncode != 0:
+                raise ConfirmationFailed(f"{f.id}: could not resolve shared worktree commit: {head.stderr.strip()}")
+            commit = head.stdout.strip()
+        wt = _add_worktree(cfg, f.id, base_wt, git_root, store_env, commit)
         return str(wt), _retained_worktree_cleanup(git_root, wt, f.id, store_env)
 
     shared_env = _dispatcher_git_env(shared_wt)
     root_env = _dispatcher_git_env(git_root)
-    recorded = _load_shared_changes(shared_wt)
-    if recorded is not None:
+    if record is not None:
         # Rebuild exactly the snapshot the shared worktree started from, so a
         # read-only turn's stray edits there never reach a writable worktree.
         return _materialize_git_worktree(
@@ -1651,11 +1678,10 @@ def _setup_worktree_from_shared(
             git_root,
             root_env,
             base_wt,
-            recorded.revision,
+            record.changes.revision,
             log_local_changes=False,
-            changes=recorded,
+            changes=record.changes,
         )
-    _log(f"  WARNING: {f.id}: no snapshot record for {shared_wt}; copying its current state")
     head = subprocess.run(
         ["git", "-C", str(shared_wt), "rev-parse", "HEAD"],
         env=shared_env,
@@ -2193,6 +2219,8 @@ def _setup_worktree(
         store_env = clean_git_environment()
         commit = _snapshot_source(cfg, repo)
         wt = _add_worktree(cfg, wt_label, destination, _snapshot_repo(cfg), store_env, commit)
+        if captured is not None:
+            captured.append(_LocalChanges(commit, b"", ()))
         _log(f"  [{wt_label}] source is not part of a Git commit; isolated worktree made from a snapshot of it")
         return str(wt), _retained_worktree_cleanup(_snapshot_repo(cfg), wt, wt_label, store_env)
 

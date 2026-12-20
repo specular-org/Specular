@@ -6708,8 +6708,8 @@ class TestRepoIsolation(ConfirmCase):
             tree = Path(cfg._finding_leases["MC-1"].repo_for_agent)
             trees.append(tree)
             if len(trees) == 1:
-                self.assertIsNotNone(C._load_shared_changes(tree))
-                shutil.rmtree(C._shared_changes_dir(tree))  # e.g. a record lost before a resume
+                self.assertIsNotNone(C._load_shared_record(tree))
+                shutil.rmtree(C._shared_record_dir(tree))  # e.g. a record lost before a resume
                 return 0, "Need writable checkout.\nWORKTREE: REQUEST\n"
             return 0, _response("ENV_LIMITED")
 
@@ -6785,6 +6785,107 @@ class TestRepoIsolation(ConfirmCase):
                 "turn01_A-worktree.prompt.md resume=s1-wt",
             ],
         )
+
+    def test_resume_rejects_shared_worktree_rebuilt_from_other_source(self) -> None:
+        ws = self.seed(
+            "T",
+            [
+                {"id": "MC-1", "source": "model-checking", "title": "a", "summary": "s1"},
+                {"id": "MC-2", "source": "model-checking", "title": "b", "summary": "s2"},
+            ],
+        )
+        root = Path(self.tmp)
+        repo = _git_repo(root / "repo")
+        shared = ws.work_dir("T").absolute() / "confirmation" / "shared-worktree"
+        adapter = root / "rebuilt-shared.sh"
+        adapter.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "prompt= log= resume=\n"
+            'for arg do case "$arg" in\n'
+            "  --prompt-file=*) prompt=${arg#*=} ;;\n"
+            "  --log=*) log=${arg#*=} ;;\n"
+            "  --resume-state=*) resume=${arg#*=} ;;\n"
+            "esac; done\n"
+            'fid=$(basename "$(dirname "$log")")\n'
+            'printf "%s sees=%s\\n" "$fid" "$(cat "$SHARED/tracked.txt")" >> "$CAPTURE/calls"\n'
+            'if [ "$fid" = MC-1 ] && [ ! -e "$CAPTURE/limited" ]; then\n'
+            '  touch "$CAPTURE/limited"; printf s1 > "$resume"; printf "rate limited\\n" > "$log"; exit 75\n'
+            "fi\n"
+            'printf s > "$resume"\n'
+            'printf "%s\\n" "$ADAPTER_SUCCESS_TEXT" > "$log"\n'
+        )
+        adapter.chmod(0o755)
+        resumelib.initialize_run(root)
+        resumelib.save_configuration(root, {"agent": adapter.stem})
+
+        def config() -> C.ConfirmConfig:
+            return C.ConfirmConfig(name="T", ws=ws, adapter=adapter, repo_dir=str(repo), worktree=True, max_parallel=1)
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "CAPTURE": str(root),
+                "SHARED": str(shared),
+                "ADAPTER_SUCCESS_TEXT": _response("FALSE POSITIVE"),
+                resumelib.INVOCATION_ENV: "invocation-1",
+            },
+            clear=False,
+        ):
+            os.environ.pop(resumelib.MANUAL_ENV, None)
+            os.environ.pop(resumelib.FRESH_ENV, None)
+            self.assertEqual(C.run_parallel_confirmation(config()), 75)  # MC-1 interrupted on "base"
+            # An edited resume rejects MC-1, while MC-2 rebuilds the shared worktree from the edit.
+            (repo / "tracked.txt").write_text("user edit\n")
+            os.environ[resumelib.INVOCATION_ENV] = "invocation-2"
+            _start_new_process(self)
+            os.environ[resumelib.MANUAL_ENV] = "1"
+            self.assertEqual(C.run_parallel_confirmation(config()), 1)
+            # After a revert MC-1's checkpoint matches the source again, not the rebuilt worktree.
+            (repo / "tracked.txt").write_text("base\n")
+            os.environ[resumelib.INVOCATION_ENV] = "invocation-3"
+            self.assertEqual(C.run_parallel_confirmation(config()), 1)
+
+        calls = (root / "calls").read_text().splitlines()
+        self.assertEqual(calls, ["MC-1 sees=base", "MC-2 sees=user edit", "MC-2 sees=base"])
+        error = (ws.work_dir("T") / "confirmation" / "MC-1" / "error.txt").read_text()
+        self.assertIn("different source snapshot", error)
+
+    def test_snapshot_source_writable_worktree_ignores_commits_in_shared_worktree(self) -> None:
+        ws = self.seed(
+            "T",
+            [
+                {"id": "MC-1", "source": "model-checking", "title": "stray", "summary": "s1"},
+                {"id": "MC-2", "source": "model-checking", "title": "writer", "summary": "s2"},
+            ],
+        )
+        source = Path(self.tmp) / "plain"
+        source.mkdir()
+        (source / "source.c").write_text("v1\n")
+        trees: list[Path] = []
+
+        def agent(
+            _adapter: Path, _prompt: str, _prompt_file: Path, log_file: Path, **_kwargs: object
+        ) -> tuple[int, str]:
+            fid = log_file.parent.name
+            tree = Path(cfg._finding_leases[fid].repo_for_agent)
+            if fid == "MC-1":  # a read-only turn that commits in the shared worktree
+                (tree / "source.c").write_text("MC-1 experiment\n")
+                subprocess.run(
+                    ["git", "-C", str(tree), "-c", "user.name=T", "-c", "user.email=t@e", "commit", "-qam", "try"],
+                    check=True,
+                    capture_output=True,
+                )
+                return 0, _response("ENV_LIMITED")
+            trees.append(tree)
+            if len(trees) == 1:
+                return 0, "Need writable checkout.\nWORKTREE: REQUEST\n"
+            return 0, _response("ENV_LIMITED")
+
+        cfg = C.ConfirmConfig(name="T", ws=ws, adapter=Path("/x"), repo_dir=str(source), worktree=True, max_parallel=1)
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        self.assertEqual((trees[1] / "source.c").read_text(), "v1\n")
 
     def test_manual_resume_on_shared_worktree_then_escalates_on_demand(self) -> None:
         ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
