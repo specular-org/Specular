@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Use `specular run --checker=warpspec` for experimental [WarpSpec](docs/Usage.md#warpspec) model checking and simulation. TLC remains the default.
+- The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports OpenCode.
 
 ## [1.7.1] - 2026-12-19
 
