@@ -7,6 +7,7 @@ import contextlib
 import importlib
 import json
 import os
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -93,6 +94,7 @@ async def test_mcp_discovery_and_real_tool_call(monkeypatch: pytest.MonkeyPatch,
     from mcp.client.stdio import stdio_client
 
     work = configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("SPECULAR_CONTEXT_AGENT", "agy")
     (work / "handoff.md").write_text("Unresolved evidence stays unresolved.")
     server = Path(control.__file__).resolve().parents[2] / "tools/context_control/mcp_server.py"
     params = StdioServerParameters(command=sys.executable, args=[str(server)], env=dict(os.environ))
@@ -103,6 +105,69 @@ async def test_mcp_discovery_and_real_tool_call(monkeypatch: pytest.MonkeyPatch,
         result = await session.call_tool(control.TOOL_NAME, {"handoff_path": "handoff.md"})
         assert not result.isError
     assert json.loads((tmp_path / "request.json").read_text())["handoff_path"] == str(work / "handoff.md")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["main", "incremental"])
+async def test_cursor_offers_confirmation_without_compaction(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, phase: str
+) -> None:
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    from test_single_session import write_valid_outputs
+
+    from specular.adapters import cursor_cli
+
+    work = configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("SPECULAR_PHASE", phase)
+    write_valid_outputs(work)
+    (work / "handoff.md").write_text("Next: validation.")
+    env = runner.tool_environment(tmp_path, work, Path(sys.executable), "cursor-cli")
+    server = cursor_cli._run_servers(env)["specular_context"]
+    params = StdioServerParameters.model_validate(server)
+    async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
+        await session.initialize()
+        assert [tool.name for tool in (await session.list_tools()).tools] == [control.CONFIRMATION_TOOL]
+        refused = await session.call_tool(control.TOOL_NAME, {"handoff_path": "handoff.md"})
+        assert refused.isError
+        assert not (tmp_path / "request.json").exists()
+        result = await session.call_tool(control.CONFIRMATION_TOOL, {})
+    assert not result.isError
+    assert json.loads((tmp_path / "request.json").read_text())["action"] == "confirm"
+
+
+@pytest.mark.parametrize("agent", ["cursor-cli", "kiro-cli"])
+def test_unsupported_compaction_script_does_not_yield(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agent: str
+) -> None:
+    work = configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("SPECULAR_CONTEXT_AGENT", agent)
+    (work / "handoff.md").write_text("Next: validation.")
+    script = runner.ROOT / "tools/context_control/request.py"
+    result = subprocess.run([sys.executable, str(script), "handoff.md"], capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0
+    assert f"Native compaction is not available for {agent}" in result.stderr
+    assert not (tmp_path / "request.json").exists()
+
+
+@pytest.mark.parametrize(("agent", "argument"), [("pi", "handoff.md"), ("kiro-cli", "--confirm")])
+def test_request_script_keeps_pi_compaction_and_kiro_confirmation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agent: str, argument: str
+) -> None:
+    work = configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("SPECULAR_CONTEXT_AGENT", agent)
+    (work / "handoff.md").write_text("Next: validation.")
+    (work / "modeling-brief.md").write_text("## Scenario 1")
+    (work / "spec").mkdir()
+    (work / "spec/bug-report.md").write_text("No MC violation.")
+    script = runner.ROOT / "tools/context_control/request.py"
+    result = subprocess.run([sys.executable, str(script), argument], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    request = json.loads((tmp_path / "request.json").read_text())
+    if agent == "pi":
+        assert request["handoff_path"] == str(work / "handoff.md")
+    else:
+        assert request["action"] == "confirm"
 
 
 @pytest.mark.asyncio
