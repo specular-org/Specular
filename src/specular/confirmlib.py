@@ -1275,6 +1275,7 @@ def _run_verdict_turn(
     fix = lease.verdict_fix
     wt_cont = lease.worktree_continuation
     session_role = role
+    continuation_answered = False
     if fix is None or (turn_no, role) in lease.completed_turns:
         if (
             wt_cont is None
@@ -1286,6 +1287,7 @@ def _run_verdict_turn(
             # accepted (e.g. its artifacts failed validation). Resume that
             # session, not the read-only one it started from.
             wt_cont = _WorktreeContinuation(turn_no, role, prompt_digest, lease.repo_for_agent)
+            continuation_answered = True
         if wt_cont is None or (turn_no, role) in lease.completed_turns:
             if (turn_no, role) not in lease.completed_turns:
                 lease.worktree_turns.discard((turn_no, role))
@@ -1310,6 +1312,16 @@ def _run_verdict_turn(
             base_session = f.fdir / f"turn{turn_no:02d}_{role}.resume.json"
             resume_session = base_session if base_session.is_file() and not base_session.is_symlink() else None
             continuation_role = f"{role}-worktree"
+            own_session = f.fdir / f"turn{turn_no:02d}_{continuation_role}.resume.json"
+            if (
+                continuation_answered
+                and resumelib.manual_mode()
+                and own_session.is_file()
+                and not own_session.is_symlink()
+            ):
+                # Continue the worktree session itself, with the usual manual-resume
+                # prompt that points the agent at why its answer was not accepted.
+                resume_session = None
             continuation_prompt = prompt_worktree_ready(
                 cfg,
                 f,

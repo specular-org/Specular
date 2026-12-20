@@ -6785,6 +6785,9 @@ class TestRepoIsolation(ConfirmCase):
                 "turn01_A-worktree.prompt.md resume=s1-wt",
             ],
         )
+        resumed_prompt = (ws.work_dir("T") / "confirmation" / "MC-1" / "turn01_A-worktree.prompt.md").read_text()
+        self.assertIn("The previous run ended before this work was accepted", resumed_prompt)
+        self.assertNotIn("is ready", resumed_prompt)
 
     def test_resume_rejects_shared_worktree_rebuilt_from_other_source(self) -> None:
         ws = self.seed(
