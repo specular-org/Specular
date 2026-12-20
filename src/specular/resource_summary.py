@@ -1031,12 +1031,9 @@ def render_summary(
     model = _markdown_optional(details.model)
     lines += [
         "",
-        "<details>",
-        "<summary>Run details and resource usage</summary>",
+        "## Run details",
         "",
         f"- Run status: **{'Complete' if state.run_complete else 'Incomplete'}**",
-        "",
-        "### Run details",
         "",
         "| Item | Value |",
         "|---|---|",
@@ -1046,7 +1043,7 @@ def render_summary(
         f"| Agent / model | {agent} / {model} |",
         f"| Reasoning effort | {_markdown_optional(details.reasoning_effort)} |",
         "",
-        "### Resource usage",
+        "## Resource usage",
         "",
         "| Phase | Runtime | Tokens | Estimated cost |",
         "|---|---:|---:|---:|",
@@ -1090,7 +1087,7 @@ def render_summary(
             f"{counts.get('compaction', 0)} compaction(s); "
             f"{counts.get('fresh_conversation', 0)} fresh conversation(s)"
         )
-    lines += ["", "</details>", ""]
+    lines.append("")
     return "\n".join(lines)
 
 

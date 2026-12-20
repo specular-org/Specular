@@ -1285,10 +1285,8 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
             "## Validation limits",
             "## What Specular checked",
             "## Reports",
-            "<details>",
-            "### Run details",
-            "### Resource usage",
-            "</details>",
+            "## Run details",
+            "## Resource usage",
         ]
         positions = [text.index(heading) for heading in headings]
         self.assertEqual(positions, sorted(positions))

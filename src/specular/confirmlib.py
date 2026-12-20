@@ -5305,7 +5305,7 @@ def _rendered_entry_body(body: str, work_dir: Path) -> str:
 
     After a repair round the stored body holds the earlier investigation, the
     repair evidence and the new confirmation, in that order. The new
-    confirmation is the result; the rest is folded above it, which keeps the
+    confirmation is the result; the rest is labelled above it, which keeps the
     current Source and Novelty claims last for every parser that reads them.
     """
     text = _relative_paths(body, work_dir)
@@ -5317,15 +5317,7 @@ def _rendered_entry_body(body: str, work_dir: Path) -> str:
     current = _nested_headings(_report_body(text[last.end() :]))
     parts = []
     if earlier:
-        parts += [
-            "<details>",
-            f"<summary>Earlier investigation and repair evidence, before repair round {last.group(1)}</summary>",
-            "",
-            earlier,
-            "",
-            "</details>",
-            "",
-        ]
+        parts += [f"Earlier investigation and repair evidence, before repair round {last.group(1)}:", "", earlier, ""]
     parts += [f"Result after repair round {last.group(1)}:", "", current]
     return "\n".join(parts).strip()
 
