@@ -463,8 +463,8 @@ class TestIndexSafety(OutputIndexCase):
 
         rendered = oi.render_target_index("demo", work_dir)
 
-        self.assertIn("test_bugMC-1_?.py", rendered)
-        self.assertIn("repro/test_bugMC-1_%FF.py", rendered)
+        # The label drops the test_bug<ID>_ prefix; the link keeps the real name.
+        self.assertIn("[?.py](repro/test_bugMC-1_%FF.py)", rendered)
 
 
 class TestAtomicIndexWrite(OutputIndexCase):

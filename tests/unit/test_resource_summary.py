@@ -1271,7 +1271,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn("## Validation limits\n\n- The reproduction used a public API with controlled timing.", text)
         self.assertIn("\n## What Specular checked\n\n", text)
         self.assertIn("- The validation review was skipped.", text)
-        self.assertIn("- 1 candidate finding tested against the real code.", text)
+        self.assertIn("- 1 candidate finding reviewed.", text)
         self.assertIn("| Target | demo |", text)
         self.assertIn("| Original source commit | abc123 |", text)
         self.assertIn("| Current attempt source commit | def456 |", text)
@@ -1614,9 +1614,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
             text,
         )
         self.assertIn("## Validation limits\n\n- Single machine only.", text)
-        self.assertIn(
-            "- 3 candidate findings tested against the real code (1 from model checking, 2 from code review).", text
-        )
+        self.assertIn("- 3 candidate findings reviewed (1 from model checking, 2 from code review).", text)
 
     def test_dropped_findings_are_not_counted_as_ruled_out_and_tables_stay_narrow(self) -> None:
         self.work_dir.mkdir(parents=True)

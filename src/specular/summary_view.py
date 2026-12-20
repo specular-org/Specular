@@ -269,7 +269,7 @@ def candidate_counts(view: FindingsView) -> str:
     }
     parts = [f"{count} from {label}" for label, count in by_source.items() if count]
     detail = f" ({', '.join(parts)})" if parts else ""
-    return f"{total} candidate {'finding' if total == 1 else 'findings'} tested against the real code{detail}."
+    return f"{total} candidate {'finding' if total == 1 else 'findings'} reviewed{detail}."
 
 
 def _counts_line(view: FindingsView) -> str:
