@@ -158,7 +158,7 @@ export SPECULAR_SANDBOX_EXTRA_WRITE="/path/to/source:$HOME/.cache"
 specular run --artifact=/path/to/source "name|owner/repository|language|reference"
 ```
 
-The sandbox is a guardrail, not a security boundary: its default policy restricts writes but leaves reads and network access open. Kiro CLI and Pi do not run in it; they print a warning and run without it. The first sandboxed run copies the default policy to `~/.specular/sandbox.json` unless a policy already exists there or in `.specular/sandbox.json` in the launch directory. Read the [sandbox guide](../scripts/launch/sandbox/README.md) before enabling it or tightening the policy.
+The sandbox is a guardrail, not a security boundary: its default policy restricts writes but leaves reads and network access open. Kiro CLI does not run in it; it prints a warning and runs without it. The first sandboxed run copies the default policy to `~/.specular/sandbox.json` unless a policy already exists there or in `.specular/sandbox.json` in the launch directory. Read the [sandbox guide](../scripts/launch/sandbox/README.md) before enabling it or tightening the policy.
 
 ### First run
 

@@ -1,6 +1,6 @@
 # Pi
 
-Pi (`--agent=pi`) can run models from many providers. It does not run in Specular's sandbox, and `specular setup` does not register MCP servers for it.
+Pi (`--agent=pi`) can run models from many providers. `specular setup` does not register MCP servers for it.
 
 ## Setup
 
@@ -14,7 +14,9 @@ Specular's Pi adapter also reads `PI_MODEL` and `PI_EFFORT`. Model names take Pi
 
 ## Sandbox
 
-Pi does not run in the sandbox. With `SPECULAR_SANDBOX=on`, Specular prints a warning and runs Pi without it.
+In the sandbox, Pi uses `specular-sandbox` inside its agent directory as its agent directory, and can write only there. Specular links everything else in the agent directory into it, so Pi reads your settings, models, extensions and skills but cannot change them. `auth.json`, `models-store.json` and `mcp-auth.json` are hard links to your files, so a login or token refresh reaches them; if one of them is on another file system than the agent directory, Specular stops before starting Pi.
+
+Sandboxed runs keep their sessions in `specular-sandbox/sessions` and ignore `PI_CODING_AGENT_SESSION_DIR`, so `pi --resume` outside the sandbox does not list them.
 
 ## Resource monitoring
 
