@@ -136,7 +136,7 @@ async def test_cursor_offers_confirmation_without_compaction(
     assert json.loads((tmp_path / "request.json").read_text())["action"] == "confirm"
 
 
-@pytest.mark.parametrize("agent", ["cursor-cli", "kiro-cli"])
+@pytest.mark.parametrize("agent", ["cursor-cli", "unknown"])
 def test_unsupported_compaction_script_does_not_yield(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agent: str
 ) -> None:
@@ -150,8 +150,10 @@ def test_unsupported_compaction_script_does_not_yield(
     assert not (tmp_path / "request.json").exists()
 
 
-@pytest.mark.parametrize(("agent", "argument"), [("pi", "handoff.md"), ("kiro-cli", "--confirm")])
-def test_request_script_keeps_pi_compaction_and_kiro_confirmation(
+@pytest.mark.parametrize(
+    ("agent", "argument"), [("pi", "handoff.md"), ("kiro-cli", "handoff.md"), ("kiro-cli", "--confirm")]
+)
+def test_request_script_dispatches_supported_actions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agent: str, argument: str
 ) -> None:
     work = configure(monkeypatch, tmp_path)
@@ -164,7 +166,7 @@ def test_request_script_keeps_pi_compaction_and_kiro_confirmation(
     result = subprocess.run([sys.executable, str(script), argument], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     request = json.loads((tmp_path / "request.json").read_text())
-    if agent == "pi":
+    if argument == "handoff.md":
         assert request["handoff_path"] == str(work / "handoff.md")
     else:
         assert request["action"] == "confirm"
@@ -466,7 +468,7 @@ def mock_process(monkeypatch: pytest.MonkeyPatch, handler: Any) -> tuple[list[li
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sandbox", ["on", "On", "off", ""])
-@pytest.mark.parametrize("agent", ["agy", "claude-code", "codex", "copilot-cli", "opencode", "pi"])
+@pytest.mark.parametrize("agent", ["agy", "claude-code", "codex", "copilot-cli", "kiro-cli", "opencode", "pi"])
 async def test_compactor_never_starts_a_sandboxed_cli_outside_the_sandbox(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -482,7 +484,7 @@ async def test_compactor_never_starts_a_sandboxed_cli_outside_the_sandbox(
 
         return run
 
-    for name in ("agy", "claude", "codex", "copilot", "opencode", "pi"):
+    for name in ("agy", "claude", "codex", "copilot", "kiro", "opencode", "pi"):
         monkeypatch.setattr(native, name, compactor(name))
     monkeypatch.setenv("SPECULAR_SANDBOX", sandbox)
     state = {"adapter": agent, "session_id": "original", "cwd": str(tmp_path)}
@@ -708,6 +710,69 @@ async def test_agy_compaction_failures_are_reported(
     agy_stream(monkeypatch, events)
     with pytest.raises(RuntimeError, match=message):
         await native.agy({"session_id": "original"}, tmp_path / "log")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["unsupported", "no-strict-load", "wrong-session", "rejected", "failed", "no-op", "early", "late"]
+)
+async def test_kiro_needs_a_new_summary_in_the_existing_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
+) -> None:
+    monkeypatch.setattr("specular.adapters.kiro_cli.supports_compaction", lambda: True)
+    method = "_kiro/session/compact"
+    state = {"adapter": "kiro-cli", "session_id": "original", "cwd": str(tmp_path)}
+
+    def update(kind: str, session: str = "original", *, replay: bool = False) -> dict[str, Any]:
+        meta = {"kind": kind, "replay": replay, "conversationSummary": "private text"}
+        body = {"sessionUpdate": "session_info_update", "_meta": {"kiro": meta}}
+        return {"method": "session/update", "params": {"sessionId": session, "update": body}}
+
+    def handler(message: dict[str, Any]) -> list[dict[str, Any]]:
+        assert message["jsonrpc"] == "2.0"
+        key = message["id"]
+        if message["method"] == "initialize":
+            features = {
+                "extensionMethods": [] if case == "unsupported" else [method],
+                "strictSessionLoad": case != "no-strict-load",
+            }
+            caps = {"loadSession": True, "_meta": {"kiro": features}}
+            return [{"id": key, "result": {"agentCapabilities": caps}}]
+        if message["method"] == "session/load":
+            assert message["params"] == {
+                "sessionId": "original",
+                "cwd": str(tmp_path),
+                "mcpServers": [],
+                "_meta": {"kiro": {"requireExisting": True}},
+            }
+            loaded = "other" if case == "wrong-session" else "original"
+            return [update("summarization_completed"), {"id": key, "result": {"_meta": {"id": loaded}}}]
+        assert message["method"] == method and message["params"] == {"sessionId": "original"}
+        reply = {"id": key, "result": {"success": case != "rejected"}}
+        if case == "no-op":
+            return [update("summarization_completed", "other"), update("summarization_completed", replay=True), reply]
+        done = update("summarization_failed" if case == "failed" else "summarization_completed")
+        return [update("summarization_started"), *([reply, done] if case == "late" else [done, reply])]
+
+    commands, inputs = mock_process(monkeypatch, handler)
+    if case in ("wrong-session", "rejected", "failed"):
+        with pytest.raises(RuntimeError, match="Kiro"):
+            await native.compact(state, tmp_path / "log")
+        if case == "wrong-session":
+            assert len(inputs[0].messages) == 2
+        return
+    result = await native.compact(state, tmp_path / "log")
+    assert commands == [["kiro-cli", "acp", "--agent-engine", "v3", "--workspace-trust", "untrusted"]]
+    if case in ("unsupported", "no-strict-load"):
+        assert len(inputs[0].messages) == 1
+        assert result["status"] == "skipped"
+    elif case == "no-op":
+        assert result["status"] == "skipped"
+    else:
+        assert result == {
+            "status": "completed",
+            "evidence": {"sessionId": "original", "kind": "summarization_completed"},
+        }
 
 
 @pytest.mark.asyncio

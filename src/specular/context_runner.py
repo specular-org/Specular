@@ -129,11 +129,13 @@ def publish_usage(path: Path, agent: str, session_id: str | None, records: list[
     complete = all(record is not None and record.complete for record in records)
     cost_known = all(record is not None and record.cost_usd is not None for record in records)
     tokens_known = all(record is not None and record.total_tokens is not None for record in records)
+    credits = [r.credits for r in observed if r.credits is not None]
     write_json(
         path,
         {
             "agent": agent,
             "session_id": session_id,
+            **({"credits": sum(credits)} if credits else {}),
             "total_cost_usd": sum(r.cost_usd or 0 for r in observed) if cost_known else None,
             "usage": {
                 "total_tokens": sum(r.total_tokens or 0 for r in observed) if tokens_known else None,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pi's tool bridge to the same CI-scoped request handler as MCP."""
+"""Shell bridge to the same context request handler as MCP."""
 
 import json
 import os
