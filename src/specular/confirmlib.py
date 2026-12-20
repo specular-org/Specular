@@ -248,6 +248,15 @@ class _IssueFix:
     evidence: dict[str, str] | None = None
 
 
+@dataclass(frozen=True)
+class _LocalChanges:
+    """Local source changes copied into a worktree, as recorded when it was made."""
+
+    revision: str  # the commit the worktree was checked out at
+    patch: bytes  # `git diff --binary HEAD` of the source checkout
+    untracked: tuple[Path, ...]  # untracked paths copied from the source tree
+
+
 @dataclass
 class _SharedWorktree:
     """One shared read-only worktree per target, snapshotting the source at Phase 4 start."""
@@ -1525,30 +1534,73 @@ def _worktree_git_root(cfg: ConfirmConfig, wt: Path, fallback_repo: str) -> tupl
     return Path(fallback_repo).resolve(), False
 
 
+_SHARED_CHANGES_DIR = ".shared-worktree-changes"
+_SHARED_CHANGES_VERSION = 1
+
+
+def _shared_changes_dir(shared_wt: Path) -> Path:
+    return shared_wt.parent / _SHARED_CHANGES_DIR / shared_wt.name
+
+
+def _save_shared_changes(shared_wt: Path, changes: _LocalChanges) -> None:
+    """Record the local changes copied into the shared worktree, for writable worktrees made later."""
+    record_dir = _shared_changes_dir(shared_wt)
+    _remove_path(record_dir)
+    record_dir.mkdir(parents=True)
+    (record_dir / "local.patch").write_bytes(changes.patch)
+    record = {
+        "version": _SHARED_CHANGES_VERSION,
+        "worktree": str(shared_wt),
+        "revision": changes.revision,
+        "untracked": [os.fsdecode(path) for path in changes.untracked],
+    }
+    # Written last: a complete record.json implies a complete patch.
+    (record_dir / "record.json").write_text(json.dumps(record, indent=2) + "\n")
+
+
+def _load_shared_changes(shared_wt: Path) -> _LocalChanges | None:
+    """Return the recorded snapshot changes of *shared_wt*, or None when no usable record exists."""
+    record_dir = _shared_changes_dir(shared_wt)
+    try:
+        record = json.loads((record_dir / "record.json").read_text())
+        patch = (record_dir / "local.patch").read_bytes()
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if (
+        not isinstance(record, dict)
+        or record.get("version") != _SHARED_CHANGES_VERSION
+        or record.get("worktree") != str(shared_wt)
+        or not isinstance(record.get("revision"), str)
+        or not re.fullmatch(r"[0-9a-f]{40,64}", record["revision"])
+        or not isinstance(record.get("untracked"), list)
+        or not all(isinstance(path, str) for path in record["untracked"])
+    ):
+        return None
+    return _LocalChanges(record["revision"], patch, tuple(Path(path) for path in record["untracked"]))
+
+
 def _create_shared_worktree(cfg: ConfirmConfig) -> _SharedWorktree:
     """Create the target's single shared read-only worktree from the source checkout."""
     repo = str(Path(cfg.repo_dir).absolute())
     repo_identity = _repo_cache_identity(cfg)
     sentinel = Finding({"id": cfg.name}, cfg.ws.work_dir(cfg.name).absolute() / "confirmation")
     base_wt = _shared_worktree_base(cfg)
+    captured: list[_LocalChanges] = []
     try:
-        # Stage the copied local changes: writable worktrees are later made from
-        # this tree's `git diff HEAD`, which must still see files that only the
-        # index tracks (e.g. a force-added file matching .gitignore).
-        path_str, cleanup = _setup_worktree(
-            cfg, sentinel, repo, base_wt=base_wt, label=cfg.name, stage_local_changes=True
-        )
+        path_str, cleanup = _setup_worktree(cfg, sentinel, repo, base_wt=base_wt, label=cfg.name, captured=captured)
     except ConfirmationFailed:
         raise
     except Exception as exc:
         raise ConfirmationFailed(f"{cfg.name}: worktree isolation failed: {exc}") from exc
+    wt_path = Path(path_str)
     try:
         if repo_identity not in _repo_cache_identities(cfg):
             raise ConfirmationFailed(f"{cfg.name}: inputs changed while preparing the confirmation snapshot; retry")
+        if captured:
+            _save_shared_changes(wt_path, captured[0])
     except BaseException:
         cleanup()
         raise
-    wt_path = Path(path_str)
     _log(f"  [{cfg.name}] created shared read-only worktree: {wt_path}")
     return _SharedWorktree(path=wt_path, repo_identity=repo_identity)
 
@@ -1577,6 +1629,23 @@ def _setup_worktree_from_shared(
 
     shared_env = _dispatcher_git_env(shared_wt)
     root_env = _dispatcher_git_env(git_root)
+    recorded = _load_shared_changes(shared_wt)
+    if recorded is not None:
+        # Rebuild exactly the snapshot the shared worktree started from, so a
+        # read-only turn's stray edits there never reach a writable worktree.
+        return _materialize_git_worktree(
+            cfg,
+            f.id,
+            shared_wt,
+            shared_env,
+            git_root,
+            root_env,
+            base_wt,
+            recorded.revision,
+            log_local_changes=False,
+            changes=recorded,
+        )
+    _log(f"  WARNING: {f.id}: no snapshot record for {shared_wt}; copying its current state")
     head = subprocess.run(
         ["git", "-C", str(shared_wt), "rev-parse", "HEAD"],
         env=shared_env,
@@ -2026,35 +2095,45 @@ def _materialize_git_worktree(
     revision: str = "HEAD",
     *,
     log_local_changes: bool = True,
-    stage_local_changes: bool = False,
+    changes: _LocalChanges | None = None,
+    captured: list[_LocalChanges] | None = None,
 ) -> tuple[str, Callable[[], None]]:
-    """Create a detached worktree of *git_root* at *revision* with local changes from *source_tree*."""
-    # Ignore only this dispatcher's own output. Every other tracked or
-    # untracked change is copied into the isolated worktree below.
-    pathspec, untracked_paths = _worktree_inputs(cfg, source_tree, source_env)
-    dirty = subprocess.run(
-        ["git", "-C", str(source_tree), "status", "--porcelain", "--untracked-files=all", *pathspec],
-        env=source_env,
-        capture_output=True,
-        text=True,
-    )
-    if dirty.returncode != 0:
-        raise ConfirmationFailed(f"{label}: could not inspect repository state: {dirty.stderr.strip()}")
-    patch = subprocess.run(
-        ["git", "-C", str(source_tree), "diff", "--binary", "HEAD", *pathspec],
-        env=source_env,
-        capture_output=True,
-    )
-    if patch.returncode != 0:
-        raise ConfirmationFailed(f"{label}: could not snapshot local repository changes")
+    """Create a detached worktree of *git_root* at *revision* with local changes from *source_tree*.
+
+    With *changes*, apply that recorded patch and copy its recorded untracked
+    paths from *source_tree* instead of inspecting *source_tree* again. With
+    *captured*, append the changes this worktree received."""
+    if changes is None:
+        # Ignore only this dispatcher's own output. Every other tracked or
+        # untracked change is copied into the isolated worktree below.
+        pathspec, untracked_paths = _worktree_inputs(cfg, source_tree, source_env)
+        dirty = subprocess.run(
+            ["git", "-C", str(source_tree), "status", "--porcelain", "--untracked-files=all", *pathspec],
+            env=source_env,
+            capture_output=True,
+            text=True,
+        )
+        if dirty.returncode != 0:
+            raise ConfirmationFailed(f"{label}: could not inspect repository state: {dirty.stderr.strip()}")
+        diff = subprocess.run(
+            ["git", "-C", str(source_tree), "diff", "--binary", "HEAD", *pathspec],
+            env=source_env,
+            capture_output=True,
+        )
+        if diff.returncode != 0:
+            raise ConfirmationFailed(f"{label}: could not snapshot local repository changes")
+        patch, has_local_changes = diff.stdout, bool(dirty.stdout.strip())
+    else:
+        patch, untracked_paths = changes.patch, list(changes.untracked)
+        has_local_changes = bool(patch or untracked_paths)
     wt = _add_worktree(cfg, label, base_wt, git_root, root_env, revision)
 
     try:
-        if patch.stdout:
+        if patch:
             applied = subprocess.run(
-                ["git", "-C", str(wt), "apply", "--binary", *(["--index"] if stage_local_changes else []), "-"],
+                ["git", "-C", str(wt), "apply", "--binary", "-"],
                 env=_dispatcher_git_env(wt),
-                input=patch.stdout,
+                input=patch,
                 capture_output=True,
             )
             if applied.returncode != 0:
@@ -2063,6 +2142,16 @@ def _materialize_git_worktree(
                     f"{applied.stderr.decode(errors='replace').strip()[:200]}"
                 )
         _copy_untracked_paths(source_tree, wt, untracked_paths)
+        if captured is not None:
+            head = subprocess.run(
+                ["git", "-C", str(wt), "rev-parse", "HEAD"],
+                env=_dispatcher_git_env(wt),
+                capture_output=True,
+                text=True,
+            )
+            if head.returncode != 0:
+                raise ConfirmationFailed(f"{label}: could not resolve isolated worktree commit")
+            captured.append(_LocalChanges(head.stdout.strip(), patch, tuple(untracked_paths)))
     except Exception:
         subprocess.run(
             ["git", "-C", str(git_root), "worktree", "remove", "--force", str(wt)],
@@ -2071,7 +2160,7 @@ def _materialize_git_worktree(
         )
         raise
 
-    if log_local_changes and dirty.stdout.strip():
+    if log_local_changes and has_local_changes:
         _log(f"  [{label}] copied tracked/untracked local changes into isolated worktree")
 
     return str(wt), _retained_worktree_cleanup(git_root, wt, label, _dispatcher_git_env(git_root))
@@ -2084,7 +2173,7 @@ def _setup_worktree(
     *,
     base_wt: Path | None = None,
     label: str | None = None,
-    stage_local_changes: bool = False,
+    captured: list[_LocalChanges] | None = None,
 ) -> tuple[str, Callable[[], None]]:
     """Detached git worktree with the launch dir's local changes copied in.
     Raises on any failure; the finding then remains uncached and retryable."""
@@ -2112,9 +2201,7 @@ def _setup_worktree(
     if root_result.returncode != 0:
         raise ConfirmationFailed(f"{wt_label}: could not resolve repository root: {root_result.stderr.strip()}")
     root = Path(root_result.stdout.strip()).resolve()
-    return _materialize_git_worktree(
-        cfg, wt_label, root, git_env, root, git_env, destination, stage_local_changes=stage_local_changes
-    )
+    return _materialize_git_worktree(cfg, wt_label, root, git_env, root, git_env, destination, captured=captured)
 
 
 def _worktree_candidates(base: Path) -> list[Path]:

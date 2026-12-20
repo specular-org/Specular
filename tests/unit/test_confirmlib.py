@@ -6637,6 +6637,87 @@ class TestRepoIsolation(ConfirmCase):
         self.assertTrue(writable.is_relative_to(ws.work_dir("T").absolute() / "confirmation" / "MC-1"))
         self.assertEqual([in_shared, in_writable], ["N = 4\n", "N = 4\n"])
 
+    def test_writable_worktree_ignores_stray_edits_in_shared_worktree(self) -> None:
+        ws = self.seed(
+            "T",
+            [
+                {"id": "MC-1", "source": "model-checking", "title": "stray", "summary": "s1"},
+                {"id": "MC-2", "source": "model-checking", "title": "writer", "summary": "s2"},
+            ],
+        )
+        repo = _git_repo(Path(self.tmp) / "repo")
+        (repo / "tracked.txt").write_text("user local edit\n")
+        (repo / "untracked.txt").write_text("user untracked file\n")
+        trees: list[Path] = []
+
+        def agent(
+            _adapter: Path, _prompt: str, _prompt_file: Path, log_file: Path, **_kwargs: object
+        ) -> tuple[int, str]:
+            fid = log_file.parent.name
+            tree = Path(cfg._finding_leases[fid].repo_for_agent)
+            if fid == "MC-1":  # a read-only turn that does not stay read-only
+                subprocess.run(["git", "-C", str(tree), "stash"], check=True, capture_output=True)
+                (tree / "scratch.py").write_text("print('scratch')\n")
+                return 0, _response("ENV_LIMITED")
+            trees.append(tree)
+            if len(trees) == 1:
+                return 0, "Need writable checkout.\nWORKTREE: REQUEST\n"
+            return 0, _response("ENV_LIMITED")
+
+        cfg = C.ConfirmConfig(name="T", ws=ws, adapter=Path("/x"), repo_dir=str(repo), worktree=True, max_parallel=1)
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        [shared, writable] = trees
+        self.assertTrue(C._is_shared_worktree_path(cfg, shared))
+        self.assertEqual((writable / "tracked.txt").read_text(), "user local edit\n")
+        self.assertEqual((writable / "untracked.txt").read_text(), "user untracked file\n")
+        self.assertFalse((writable / "scratch.py").exists())
+
+    def test_nested_checkout_file_matching_gitignore_reaches_on_demand_worktree(self) -> None:
+        ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
+        repo = _git_repo(Path(self.tmp) / "repo")
+        nested = repo / "vendor"
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        (nested / ".gitignore").write_text("*.gen\n")
+        (nested / "lib.c").write_text("int x;\n")
+        (nested / "table.gen").write_text("generated but tracked\n")
+        subprocess.run(["git", "-C", str(nested), "add", ".gitignore", "lib.c"], check=True)
+        subprocess.run(["git", "-C", str(nested), "add", "-f", "table.gen"], check=True)
+        self._commit(nested, ".gitignore")
+        seen: list[bool] = []
+
+        def agent(*_args: object, **_kwargs: object) -> tuple[int, str]:
+            tree = Path(cfg._finding_leases["MC-1"].repo_for_agent)
+            seen.append((tree / "vendor" / "table.gen").is_file())
+            if len(seen) == 1:
+                return 0, "Need writable checkout.\nWORKTREE: REQUEST\n"
+            return 0, _response("ENV_LIMITED")
+
+        cfg = C.ConfirmConfig(name="T", ws=ws, adapter=Path("/x"), repo_dir=str(repo), worktree=True, max_parallel=1)
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        self.assertEqual(seen, [True, True])
+
+    def test_writable_worktree_without_snapshot_record_copies_shared_state(self) -> None:
+        ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
+        repo = _git_repo(Path(self.tmp) / "repo")
+        (repo / "tracked.txt").write_text("user local edit\n")
+        trees: list[Path] = []
+
+        def agent(*_args: object, **_kwargs: object) -> tuple[int, str]:
+            tree = Path(cfg._finding_leases["MC-1"].repo_for_agent)
+            trees.append(tree)
+            if len(trees) == 1:
+                self.assertIsNotNone(C._load_shared_changes(tree))
+                shutil.rmtree(C._shared_changes_dir(tree))  # e.g. a record lost before a resume
+                return 0, "Need writable checkout.\nWORKTREE: REQUEST\n"
+            return 0, _response("ENV_LIMITED")
+
+        cfg = C.ConfirmConfig(name="T", ws=ws, adapter=Path("/x"), repo_dir=str(repo), worktree=True, max_parallel=1)
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        self.assertEqual((trees[1] / "tracked.txt").read_text(), "user local edit\n")
+
     def test_manual_resume_on_shared_worktree_then_escalates_on_demand(self) -> None:
         ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
         root = Path(self.tmp)
