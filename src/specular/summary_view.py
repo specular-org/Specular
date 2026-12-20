@@ -56,10 +56,10 @@ _HIDDEN_STATUS = {
 _OTHER_STATUS = {
     "FALSE POSITIVE": "ruled out (not a bug)",
     "DROPPED": "already reported upstream, so not re-tested",
-    "NEEDS MORE INFO": "unresolved: needs more information",
-    "PENDING REPAIR": "unresolved: waiting for a model repair",
-    "DEFERRED": "unresolved: the repair loop ran out of rounds",
-    "INCOMPLETE": "unresolved: confirmation did not finish; a rerun retries it",
+    "NEEDS MORE INFO": "unresolved (needs more information)",
+    "PENDING REPAIR": "unresolved (waiting for a model repair)",
+    "DEFERRED": "unresolved (the repair loop ran out of rounds)",
+    "INCOMPLETE": "unresolved (confirmation did not finish; a rerun retries it)",
     "FIXED": "fixed",
 }
 _TABLE_HEADER = "| Entry | Finding | Status | Counts as final bug? |"
