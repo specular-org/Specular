@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from specular import brief as modeling_brief
-from specular import confirm_first, persistent_findings, quota, resumelib
+from specular import confirm_first, persistent_findings, quota, resumelib, summary_view
 from specular.finding_reports import clear_classification, without_severity_fields
 from specular.notes import worker_notes_identity, worker_notes_section
 from specular.phaselib import (
@@ -2357,7 +2357,7 @@ def _validate_turn_output(f: Finding, status: str | None, text: str) -> str:
 
 # Captured output can legitimately be empty. Keep it in the evidence fingerprint,
 # but require a separate test even when the logs contain output.
-_REPRO_LOG_SUFFIXES = {".log", ".stdout", ".stderr", ".out", ".err", ".output"}
+_REPRO_LOG_SUFFIXES = set(summary_view.OUTPUT_SUFFIXES)
 
 
 def _validate_final_artifacts(cfg: ConfirmConfig, f: Finding, status: str) -> None:
@@ -5339,9 +5339,16 @@ def _entry_files(work_dir: Path, finding: Finding) -> list[str]:
             links.append(f"[{label}](<{fdir / name}>)")
     repro = work_dir / "repro"
     if repro.is_dir():
-        for path in sorted(repro.glob(f"test_bug{finding.id}_*")):
-            if path.is_file() and not path.name.endswith(".log"):
-                links.append(f"[{path.name}](<repro/{path.name}>)")
+        prefix = f"test_bug{finding.id}_"
+        files = [path for path in sorted(repro.glob(f"{prefix}*")) if path.is_file()]
+        outputs = [path for path in files if summary_view.is_output(path.name)]
+        links += [
+            f"[{path.name.removeprefix(prefix)}](<repro/{path.name}>)"
+            for path in files
+            if not summary_view.is_output(path.name)
+        ]
+        if outputs:
+            links.append(f"[logs ({len(outputs)})](<repro/>)")
     return links
 
 

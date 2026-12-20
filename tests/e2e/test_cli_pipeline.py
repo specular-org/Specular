@@ -782,9 +782,10 @@ echo '{"installed": []}'
         summary = (wd / "summary.md").read_text()
         self.assertIn("- Run status: **Complete**", summary)
         self.assertIn("No impact-bearing findings were recorded.", summary)
-        self.assertIn("# footest: no bugs confirmed", summary)
+        self.assertIn("# footest — no confirmed bugs", summary)
         self.assertIn("## Bugs", summary)
-        self.assertIn("## Validation limits", summary)
+        # The fixture records no run-wide limits, so the section is left out.
+        self.assertNotIn("## Validation limits", summary)
         self.assertIn("## Reports", summary)
         self.assertIn("## Resource usage", summary)
         self.assertEqual(list((run / ".specular-resume" / "active").glob("*.json")), [])

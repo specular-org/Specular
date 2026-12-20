@@ -5529,7 +5529,7 @@ class TestEvidenceAndRendering(ConfirmCase):
         self.assertIn("- **Debate**: consensus in 2 round(s)", report)
         self.assertIn(
             f"- **Files**: [investigation](<confirmation/{f.id}/investigation.md>) · "
-            f"[test_bug{f.id}_overlap.sh](<repro/test_bug{f.id}_overlap.sh>) · "
+            f"[overlap.sh](<repro/test_bug{f.id}_overlap.sh>) · [logs (1)](<repro/>) · "
             f"[debate](<confirmation/{f.id}/debate.md>)",
             report,
         )

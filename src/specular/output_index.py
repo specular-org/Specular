@@ -182,7 +182,33 @@ def _findings_view(work_dir: Path) -> summary_view.FindingsView | None:
             raise OSError(f"not a regular file under the output folder: {path}")
         return path.read_text(errors="replace")
 
-    return summary_view.load(work_dir, read, None)
+    try:
+        fragment: str | None = read(work_dir / ".summary-findings.md")
+    except OSError:
+        fragment = None
+    return summary_view.load(work_dir, read, fragment)
+
+
+def _evidence_links(work_dir: Path, finding_dir: Path) -> list[str]:
+    """Investigation, each reproduction test, then one link for all captured output."""
+    links: list[str] = []
+    investigation = finding_dir / "investigation.md"
+    if _is_file_under(work_dir, investigation):
+        links.append(_link("investigation", investigation, work_dir))
+    prefix = f"test_bug{finding_dir.name}_"
+    reproduction = _reproduction_files(work_dir, finding_dir.name)
+    outputs = [path for path in reproduction if summary_view.is_output(path.name)]
+    links += [
+        _link(path.name.removeprefix(prefix), path, work_dir)
+        for path in reproduction
+        if not summary_view.is_output(path.name)
+    ]
+    if outputs:
+        links.append(_link(f"logs ({len(outputs)})", work_dir / "repro", work_dir))
+    debate = finding_dir / "debate.md"
+    if _debate_ran(work_dir, debate):
+        links.append(_link("debate", debate, work_dir))
+    return links
 
 
 def _confirmation_rows(work_dir: Path) -> list[str]:
@@ -198,14 +224,7 @@ def _confirmation_rows(work_dir: Path) -> list[str]:
     for finding_dir in finding_dirs:
         if finding_dir.name.startswith(".") or not _is_dir_under(work_dir, finding_dir):
             continue
-        links: list[str] = []
-        investigation = finding_dir / "investigation.md"
-        if _is_file_under(work_dir, investigation):
-            links.append(_link("investigation", investigation, work_dir))
-        links += [_link(path.name, path, work_dir) for path in _reproduction_files(work_dir, finding_dir.name)]
-        debate = finding_dir / "debate.md"
-        if _debate_ran(work_dir, debate):
-            links.append(_link("debate", debate, work_dir))
+        links = _evidence_links(work_dir, finding_dir)
         if links:
             files[finding_dir.name] = links
 
@@ -218,8 +237,8 @@ def _confirmation_rows(work_dir: Path) -> list[str]:
         severity = finding.severity if finding.impact_bearing and finding.severity else _NONE
         evidence = " · ".join(files.get(finding.id, [])) or _NOT_AVAILABLE
         rows.append(
-            f"| {_markdown_text(finding.id)} | {_markdown_text(summary_view.status_label(finding.status))} | "
-            f"{_markdown_text(severity)} | {_markdown_text(summary_view.short_title(finding.title))} | {evidence} |"
+            f"| {summary_view.entry_link(finding)} | {_markdown_text(summary_view.status_label(finding.status))} | "
+            f"{_markdown_text(severity)} | {_markdown_text(summary_view.display_title(finding))} | {evidence} |"
         )
     # Findings without a report row yet (an unfinished confirmation) keep their evidence links.
     for finding_id, links in files.items():

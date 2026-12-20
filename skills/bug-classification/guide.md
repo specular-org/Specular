@@ -113,47 +113,45 @@ Before finishing, verify:
 - Every `REPRODUCED`, `ENV_LIMITED`, or `MASKED` row has a four-tier Severity.
 - Every `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, or `INCOMPLETE` row has Severity `—`.
 - Every non-`—` Reasoning names at least one consequence (what goes wrong) and one surface (where it's triggerable from).
-- Summary entry classes add up to Total entries, and severity counts add up to reproduced bugs plus severity-bearing findings.
+- Summary entry classes add up to Total entries, and severity counts add up to reproduced bugs plus masked or environment-limited findings.
 - `confirmed-bugs.md` is unchanged (mtime not bumped, content not edited).
 
 Only after every check above passes, write `.summary-findings.md`.
 
 ## Findings summary
 
-The findings fragment gives a reader the final result without repeating the full confirmation report. Base it only on statements explicitly supported by `confirmed-bugs.md`. Do not use `bug-severity.md` as a source for this fragment.
+The findings fragment lets a developer see in seconds what broke, how, and how solid each result is. Specular prints the counts, severities, links, and prior reports itself; the fragment supplies only the words. Base it only on statements explicitly supported by `confirmed-bugs.md`. Do not use `bug-severity.md` as a source for this fragment.
 
 Include every entry whose leading canonical Status is `REPRODUCED`, `MASKED`, or `ENV_LIMITED`. For each entry, provide:
 
 - the stable finding ID;
-- the title;
-- the canonical Status;
-- one sentence describing the practical impact; and
-- one short evidence note when the report explicitly states how the result was reproduced, constrained, or masked.
+- a short title that says what goes wrong, in plain words a developer of the target understands: at most 10 words, for example "A delayed vote can elect two leaders in the same term" or "Shutting down a leader can crash the server". Name the effect, not the mechanism: leave function names, variable names, and line numbers to the confirmation report;
+- the canonical Status; and
+- a caveat, when the report records a condition that limits what the result shows: for example that it was reproduced only rarely (give the count), needed controlled timing or a modified copy of the code, or is currently hidden by a named mechanism. At most 15 words. Omit `Caveat:` when the result needed nothing beyond the public interface.
 
-Count all other dispositions together. Do not list or describe those entries individually.
+Do not list or describe other dispositions; Specular lists them from the report.
 
-Evidence notes must use plain language. For example, state that a result was exercised through a public API, required controlled timing or component state, could not be exercised because a named dependency was unavailable, or is repaired by a named existing mechanism. Do not use internal reproduction tiers or levels.
+Use plain language. Do not use internal reproduction tiers or levels.
 
 ### Findings fragment schema
 
 Write `.summary-findings.md` with exactly this section order:
 
 ```markdown
-<one short paragraph stating the final status counts and the main practical conclusion supported by the report>
+<one or two sentences on what breaks in practice and when, without repeating counts or listing findings one by one>
 
 ## Findings
 
-- **<ID> — <title>** — Status: `<REPRODUCED | MASKED | ENV_LIMITED>`. Impact: <one sentence>. Evidence: <explicit evidence note>.
-- Other dispositions: <N>.
+- **<ID> — <short title>** — Status: `<REPRODUCED | MASKED | ENV_LIMITED>`. Caveat: <short phrase>.
 
 ## Validation limits
 
-- <important limitation explicitly recorded in confirmed-bugs.md>
+- <limitation recorded in confirmed-bugs.md that applies to the run as a whole, not to one finding>
 ```
 
-Omit `Evidence:` from an item when `confirmed-bugs.md` does not support a clear evidence note. When there are no impact-bearing entries, say so under `## Findings` and still report the disposition count. When the input records no finding-specific validation limits, write `No finding-specific validation limits were recorded.` under `## Validation limits`.
+When there are no impact-bearing entries, write `No bugs were confirmed.` under `## Findings`. When the input records no run-wide validation limits, write `No run-wide validation limits were recorded.` under `## Validation limits`. A limitation that concerns one finding is that finding's caveat, not a validation limit.
 
-The validation-limits section may summarize unavailable dependencies, component-only validation, controlled preconditions or timing, and named masking or recovery behavior already recorded in the input. Do not inspect logs or modeling artifacts to infer additional limitations.
+The validation-limits section may summarize unavailable dependencies or tools, component-only validation, and similar conditions already recorded in the input. Do not inspect logs or modeling artifacts to infer additional limitations.
 
 ### Findings fragment boundaries
 
@@ -163,17 +161,17 @@ The validation-limits section may summarize unavailable dependencies, component-
 - Do not add trigger steps, code locations, repair advice, or new technical analysis.
 - Do not choose only the most important findings; include every `REPRODUCED`, `MASKED`, and `ENV_LIMITED` entry.
 - Do not soften `MASKED` or `ENV_LIMITED` into `REPRODUCED`; preserve the canonical Status.
-- Do not copy detailed report prose when one clear sentence will do.
+- Do not restate a finding's caveat as a validation limit.
 
 ## Findings summary validation checklist
 
 Before finishing, verify:
 
-- A short paragraph with the final status counts and main practical conclusion appears before `## Findings`.
+- One or two sentences on what breaks appear before `## Findings`, without counts.
 - `## Findings` appears before `## Validation limits`.
-- Every `REPRODUCED`, `MASKED`, and `ENV_LIMITED` input entry appears exactly once with its ID, title, Status, and practical impact.
-- Other dispositions appear only as a combined count.
-- Every evidence statement and validation limit is explicitly supported by `confirmed-bugs.md`.
+- Every `REPRODUCED`, `MASKED`, and `ENV_LIMITED` input entry appears exactly once with its ID, a short title of at most 10 words, and its Status.
+- Every caveat and validation limit is explicitly supported by `confirmed-bugs.md`, and no limitation appears both as a caveat and as a validation limit.
+- No other disposition is listed or counted.
 - No Severity, internal reproduction level, URL, or Markdown link appears in the fragment.
 - `bug-severity.md` remains complete and unchanged after its validation.
 - `confirmed-bugs.md` remains unchanged.

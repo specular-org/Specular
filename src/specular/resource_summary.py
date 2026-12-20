@@ -992,13 +992,13 @@ def render_summary(
     target = _markdown_text(state.target)
 
     if view is not None:
-        lines = [f"# {target}: {summary_view.headline(view)}", "", *summary_view.render(view)]
+        lines = [f"# {target} — {summary_view.headline(view)}", "", *summary_view.render(view)]
     elif findings is not None:
-        lines = [f"# {target}: results", "", findings.rstrip(), ""]
+        lines = [f"# {target} — results", "", findings.rstrip(), ""]
     else:
         title = "results unavailable" if state.run_complete else "run incomplete"
         lines = [
-            f"# {target}: {title}",
+            f"# {target} — {title}",
             "",
             "## Findings",
             "",

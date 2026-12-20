@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import textwrap
 import unittest
@@ -257,20 +258,19 @@ class TestTargetIndex(OutputIndexCase):
         self.write(work_dir, "confirmation/MC-10/debate.md", "# Debate\n\n## A (turn 1)\nlog\n\n## B (turn 2)\nlog\n")
         self.write(work_dir, "repro/test_bugMC-1_z.py")
         self.write(work_dir, "repro/test_bugMC-1_a.py")
+        self.write(work_dir, "repro/test_bugMC-1_a.log")
+        self.write(work_dir, "repro/test_bugMC-1_run2.out")
         self.write(work_dir, "repro/test_bugMC-2_case.py")
         self.write(work_dir, "repro/test_bugMC-10_other.py")
         self.write(work_dir, "repro/unrelated.py")
 
         rendered = oi.render_target_index("demo", work_dir)
         self.assertIn("## Findings\n\n| Finding | Result | Severity | Bug | Evidence |", rendered)
-        mc1 = "| MC-1 | — | — | — | [test_bugMC-1_a.py](repro/test_bugMC-1_a.py) · [test_bugMC-1_z.py](repro/test_bugMC-1_z.py) |"
-        mc2 = (
-            "| MC-2 | — | — | — | [investigation](confirmation/MC-2/investigation.md) · "
-            "[test_bugMC-2_case.py](repro/test_bugMC-2_case.py) |"
-        )
+        # Tests are named without their test_bug<ID>_ prefix; captured output is one link to repro/.
+        mc1 = "| MC-1 | — | — | — | [a.py](repro/test_bugMC-1_a.py) · [z.py](repro/test_bugMC-1_z.py) · [logs (2)](repro) |"
+        mc2 = "| MC-2 | — | — | — | [investigation](confirmation/MC-2/investigation.md) · [case.py](repro/test_bugMC-2_case.py) |"
         mc10 = (
-            "| MC-10 | — | — | — | [test_bugMC-10_other.py](repro/test_bugMC-10_other.py) · "
-            "[debate](confirmation/MC-10/debate.md) |"
+            "| MC-10 | — | — | — | [other.py](repro/test_bugMC-10_other.py) · [debate](confirmation/MC-10/debate.md) |"
         )
         for row in (mc1, mc2, mc10):
             self.assertIn(row, rendered)
@@ -304,14 +304,29 @@ class TestTargetIndex(OutputIndexCase):
         findings = rendered.split("## Findings", 1)[1].split("\n## ", 1)[0]
         rows = [line for line in findings.splitlines() if line.startswith("| ") and " | Result |" not in line]
         self.assertLess(rendered.index("## Findings"), rendered.index("## Supporting Analysis"))
-        self.assertEqual([row.split(" | ")[0] for row in rows], ["| MC-3", "| MC-1", "| CR-2", "| MC-4", "| MC-9"])
-        self.assertTrue(rows[0].startswith("| MC-3 | Confirmed | Critical | Critical bug with a very long title"))
-        self.assertIn("… | [investigation](confirmation/MC-3/investigation.md) |", rows[0])
-        self.assertEqual(rows[1], "| MC-1 | Confirmed | Medium | Medium bug | Not available |")
-        self.assertEqual(
-            rows[2], "| CR-2 | Already reported upstream, so not re-tested | — | Already reported | Not available |"
+        ids = [re.match(r"\| \[?([A-Z0-9-]+)", row).group(1) for row in rows]  # type: ignore[union-attr]
+        self.assertEqual(ids, ["MC-3", "MC-1", "CR-2", "MC-4", "MC-9"])
+        # Each reported finding links to its entry in the confirmation report.
+        self.assertTrue(
+            rows[0].startswith(
+                "| [MC-3](confirmed-bugs.md#entry-3-critical-bug-with-a-very-long-title-with-a-very-long-title-"
+            )
         )
-        self.assertEqual(rows[3], "| MC-4 | Ruled out (not a bug) | — | Not a bug | Not available |")
+        self.assertIn("| Confirmed | Critical | Critical bug with a very long title", rows[0])
+        self.assertIn("… | [investigation](confirmation/MC-3/investigation.md) |", rows[0])
+        self.assertEqual(
+            rows[1],
+            "| [MC-1](confirmed-bugs.md#entry-1-medium-bug) | Confirmed | Medium | Medium bug | Not available |",
+        )
+        self.assertEqual(
+            rows[2],
+            "| [CR-2](confirmed-bugs.md#entry-2-already-reported) | Already reported upstream, so not re-tested | — "
+            "| Already reported | Not available |",
+        )
+        self.assertEqual(
+            rows[3],
+            "| [MC-4](confirmed-bugs.md#entry-4-not-a-bug) | Ruled out (not a bug) | — | Not a bug | Not available |",
+        )
         self.assertEqual(rows[4], "| MC-9 | — | — | — | [investigation](confirmation/MC-9/investigation.md) |")
 
 
