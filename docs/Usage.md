@@ -391,9 +391,18 @@ runs/<run-id>/
     └── changes.patch   # --keep-original only
 ```
 
-Start from the run-level `index.md`: it links each target's `.specular-output/index.md`, which opens with the target's `summary.md` and then the confirmation and severity reports. `summary.md` is the main results report: run status, confirmed and masked bugs, validation limits, and resource usage. `pipeline-summary.md` is the run's final status, and `runs/latest` points to the newest run.
+Open `runs/latest/index.md` to select a target. Its `.specular-output/` directory contains four reports.
 
-Read `confirmed-bugs.md` for each finding’s status and evidence. Look up its finding ID in `bug-severity.md` for the final impact rating and rationale. With `--skip-classification`, Specular produces no new ratings. A change to the confirmation results invalidates previous ratings.
+| Report | What to look for |
+|---|---|
+| `summary.md` | Start here. Reproduced bugs are grouped by prior reports and sorted by severity within each group. Check the conditions and validation limits before applying a result. |
+| `confirmed-bugs.md` | Follow a finding ID to its impact, trigger, root cause, reproduction, suggested fix and evidence. This report also records the status of each unconfirmed candidate. |
+| `bug-severity.md` | Read the impact rating and rationale. The rating counts include masked and environment-limited findings. Only reproduced bugs count toward the summary headline. |
+| `index.md` | Find models, validation records, per-finding tests, investigations, logs and discussions. |
+
+The reproduction column shows the least assisted method that triggered the problem and the recorded trials when available. A dash means no details were recorded. “Newly identified” reflects the prior reports Specular could find. A bug fixed upstream can still affect the tested revision.
+
+With `--skip-classification`, Specular produces no new ratings. A change to the confirmation results invalidates previous ratings. See `pipeline-summary.md` in the run directory for stage status.
 
 `--keep-original` runs every phase on a private copy of the `--artifact` checkout and writes the source changes to `changes.patch`. It needs roughly one extra copy of the checkout and its Git history, and rejects layouts such as submodules, nested repositories, and linked worktrees. Without the sandbox, it does not prevent a command from deliberately writing to the original path.
 

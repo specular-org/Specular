@@ -44,7 +44,7 @@ For `ENV_LIMITED`, use the supported production consequence and name the environ
 
 For each entry in `confirmed-bugs.md`:
 
-1. Read the entry's Status and its available Description, Trigger scenario, Developer intent investigation, Reproduction result, and Recommendation fields.
+1. Read the entry's Status and the available impact, trigger scenario, root cause, reproduction, suggested fix and supporting evidence, including any earlier report format.
 2. If its status is `REPRODUCED`, `ENV_LIMITED`, or `MASKED`, identify the **worst observable consequence** the defect enables under realistic conditions. "Realistic" means: code path is reachable from the system's public interface, faults assumed are within the system's stated fault model, attacker capability (if Byzantine) is within the model's threat model.
 3. For those bugs/findings, explain in 1–2 sentences what triggers the consequence and why its impact warrants this tier. Include the scope or recovery behavior when it affects the decision. For `ENV_LIMITED`, cite the production-impact argument; for `MASKED`, name the mask.
 4. For every other status, use Severity `—` and briefly state that the Phase 4 disposition is not severity-bearing. Do not re-decide it.
@@ -83,7 +83,7 @@ Write to `<work_dir>/bug-severity.md` with exactly this structure:
 - **Finding** column: copy the stable finding id from the matching `Finding` table row or `- **Finding ID**:` field.
 - **Status** column: copy the entry's `Status` field verbatim, including an RR suffix or defer reason when present. Categorize it by its leading canonical status token.
 - **Severity** column: one of `Critical` / `High` / `Medium` / `Low` for `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; exactly `—` for every disposition status.
-- **Reasoning** column: for a bug/finding, name the consequence and trigger surface; for a disposition, briefly state why it has no severity. At most 50 words: the table is read by people, and the full analysis is already in `confirmed-bugs.md`. Avoid restating the entry verbatim.
+- **Reasoning** column: for a bug/finding, name the consequence and trigger surface; for a disposition, briefly state why it has no severity. Keep the reason within 50 words and explain why the impact warrants this rating. Avoid restating the entry verbatim.
 
 Use the exact field names and table columns above. Escape any literal pipe in Reasoning as `\|`. For zero entries, keep the table header and separator and set all counts to zero.
 
@@ -125,9 +125,9 @@ The findings fragment lets a developer see in seconds what broke, how, and how s
 Include every entry whose leading canonical Status is `REPRODUCED`, `MASKED`, or `ENV_LIMITED`. For each entry, provide:
 
 - the stable finding ID;
-- a short title that says what goes wrong, in plain words a developer of the target understands: at most 10 words, for example "A delayed vote can elect two leaders in the same term" or "Shutting down a leader can crash the server". Name the effect, not the mechanism: leave function names, variable names, and line numbers to the confirmation report;
-- the canonical Status; and
-- a caveat, when the report records a condition that limits what the result shows: for example that it was reproduced only rarely (give the count), needed controlled timing or a modified copy of the code, or is currently hidden by a named mechanism. At most 15 words. Omit `Caveat:` when the result needed nothing beyond the public interface.
+- a short, plain title naming the observable effect and trigger. Prefer about 10 words. Keep conditions that determine who is affected, even if the title needs more words. For example, "A leader stepping down can crash clusters of five or more nodes". Leave code identifiers to the detailed report.
+- the canonical Status, and
+- a `Caveat:` when needed. Prefer about 15 words. Preserve material limits such as configuration, timing, rarity, modifications, incomplete searches and named masks. The summary already shows the least assisted successful method and its trial counts from the Method / Reproduced table. Do not repeat those figures. When the table is absent, give the supported method and counts in the caveat. Omit the caveat if nothing needs qualification.
 
 Do not list or describe other dispositions; Specular lists them from the report.
 
@@ -169,7 +169,7 @@ Before finishing, verify:
 
 - One or two sentences on what breaks appear before `## Findings`, without counts.
 - `## Findings` appears before `## Validation limits`.
-- Every `REPRODUCED`, `MASKED`, and `ENV_LIMITED` input entry appears exactly once with its ID, a short title of at most 10 words, and its Status.
+- Every `REPRODUCED`, `MASKED`, and `ENV_LIMITED` input entry appears exactly once with its ID, a concise title that preserves applicability, and its Status.
 - Every caveat and validation limit is explicitly supported by `confirmed-bugs.md`, and no limitation appears both as a caveat and as a validation limit.
 - No other disposition is listed or counted.
 - No Severity, internal reproduction level, URL, or Markdown link appears in the fragment.

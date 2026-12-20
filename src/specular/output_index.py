@@ -7,6 +7,7 @@ directory scans; it never walks runtime trees recursively.
 
 from __future__ import annotations
 
+import contextlib
 import html
 import os
 import re
@@ -17,6 +18,7 @@ from urllib.parse import quote_from_bytes
 
 from specular import confirm_first, output_contract, summary_view
 from specular.ci_init import BASELINE_FILENAME
+from specular.finding_reports import entry_links
 from specular.notes import INDEX_FILENAME as NOTES_INDEX_FILENAME
 from specular.notes import enabled as notes_enabled
 from specular.notes import index_path
@@ -148,18 +150,6 @@ def _trace_coverage_description(work_dir: Path) -> str:
     return f"{description}. {_markdown_text(headline)}" if headline else description
 
 
-def _reproduction_files(work_dir: Path, finding_id: str) -> list[Path]:
-    repro_dir = work_dir / "repro"
-    if not _is_dir_under(work_dir, repro_dir):
-        return []
-    prefix = f"test_bug{finding_id}_"
-    try:
-        entries = sorted(repro_dir.iterdir(), key=lambda path: path.name)
-    except OSError:
-        return []
-    return [path for path in entries if path.name.startswith(prefix) and _is_file_under(work_dir, path)]
-
-
 def _debate_ran(work_dir: Path, debate: Path) -> bool:
     """The debate index lists one section per turn; a lone first turn means no debate."""
     if not _is_file_under(work_dir, debate):
@@ -176,74 +166,38 @@ def _natural_key(name: str) -> list[tuple[int, int | str]]:
     return [(0, int(part)) if part.isdigit() else (1, part) for part in re.split(r"(\d+)", name)]
 
 
-def _findings_view(work_dir: Path) -> summary_view.FindingsView | None:
-    def read(path: Path) -> str:
-        if not _is_file_under(work_dir, path):
-            raise OSError(f"not a regular file under the output folder: {path}")
-        return path.read_text(errors="replace")
-
-    try:
-        fragment: str | None = read(work_dir / ".summary-findings.md")
-    except OSError:
-        fragment = None
-    return summary_view.load(work_dir, read, fragment)
-
-
-def _evidence_links(work_dir: Path, finding_dir: Path) -> list[str]:
-    """Investigation, each reproduction test, then one link for all captured output."""
-    links: list[str] = []
-    investigation = finding_dir / "investigation.md"
-    if _is_file_under(work_dir, investigation):
-        links.append(_link("investigation", investigation, work_dir))
-    prefix = f"test_bug{finding_dir.name}_"
-    reproduction = _reproduction_files(work_dir, finding_dir.name)
-    outputs = [path for path in reproduction if summary_view.is_output(path.name)]
-    links += [
-        _link(path.name.removeprefix(prefix), path, work_dir)
-        for path in reproduction
-        if not summary_view.is_output(path.name)
-    ]
-    if outputs:
-        links.append(_link(f"logs ({len(outputs)})", work_dir / "repro", work_dir))
-    debate = finding_dir / "debate.md"
-    if _debate_ran(work_dir, debate):
-        links.append(_link("debate", debate, work_dir))
-    return links
-
-
 def _confirmation_rows(work_dir: Path) -> list[str]:
-    """One row per finding, in the summary's order: bugs by severity, then other results."""
-    files: dict[str, list[str]] = {}
-    confirmation_dir = work_dir / "confirmation"
-    finding_dirs: list[Path] = []
-    if _is_dir_under(work_dir, confirmation_dir):
-        try:
-            finding_dirs = sorted(confirmation_dir.iterdir(), key=lambda path: _natural_key(path.name))
-        except OSError:
-            finding_dirs = []
-    for finding_dir in finding_dirs:
-        if finding_dir.name.startswith(".") or not _is_dir_under(work_dir, finding_dir):
-            continue
-        links = _evidence_links(work_dir, finding_dir)
-        if links:
-            files[finding_dir.name] = links
-
-    view = _findings_view(work_dir)
-    ordered = [*view.impact, *view.others] if view is not None else []
-    rows: list[str] = []
-    listed: set[str] = set()
-    for finding in ordered:
-        listed.add(finding.id)
-        severity = finding.severity if finding.impact_bearing and finding.severity else _NONE
-        evidence = " · ".join(files.get(finding.id, [])) or _NOT_AVAILABLE
-        rows.append(
-            f"| {summary_view.entry_link(finding)} | {_markdown_text(summary_view.status_label(finding.status))} | "
-            f"{_markdown_text(severity)} | {_markdown_text(summary_view.display_title(finding))} | {evidence} |"
-        )
-    # Findings without a report row yet (an unfinished confirmation) keep their evidence links.
-    for finding_id, links in files.items():
-        if finding_id not in listed:
-            rows.append(f"| {_markdown_text(finding_id)} | {_NONE} | {_NONE} | {_NONE} | {' · '.join(links)} |")
+    """A file directory, independent of classification and the summary fragment."""
+    links: dict[str, str] = {}
+    report = work_dir / "confirmed-bugs.md"
+    if _is_file_under(work_dir, report):
+        with contextlib.suppress(OSError):
+            links = {fid: link for link, fid in entry_links(report.read_text(errors="replace")).items()}
+    root = work_dir / "confirmation"
+    ids = set(links)
+    if _is_dir_under(work_dir, root):
+        with contextlib.suppress(OSError):
+            ids.update(
+                path.name for path in root.iterdir() if not path.name.startswith(".") and _is_dir_under(work_dir, path)
+            )
+    rows = []
+    for fid in sorted(ids, key=_natural_key):
+        investigation = root / fid / "investigation.md"
+        debate = root / fid / "debate.md"
+        tests: list[str] = []
+        logs: list[str] = []
+        for path in summary_view.reproduction_files(work_dir, fid):
+            name = path.name.removeprefix(f"test_bug{fid}_")
+            target = logs if summary_view.is_output(path.name) else tests
+            target.append(_link(name, path, work_dir))
+        cells = [
+            _link("View", investigation, work_dir) if _is_file_under(work_dir, investigation) else _NONE,
+            " · ".join(tests) or _NONE,
+            " · ".join(logs) or _NONE,
+            _link("View", debate, work_dir) if _debate_ran(work_dir, debate) else _NONE,
+        ]
+        if fid in links or any(cell != _NONE for cell in cells):
+            rows.append("| " + " | ".join([links.get(fid, _markdown_text(fid)), *cells]) + " |")
     return rows
 
 
@@ -251,19 +205,19 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
     """Render the approved human-facing target navigation."""
     spec_dir = work_dir / "spec"
     lines = [
-        f"# {_markdown_text(name)} Results",
+        f"# {_markdown_text(name)} — Output Index",
         "",
-        "## Final Reports",
+        "## Reports",
         "",
         (
             f"- {_document('Summary', work_dir / 'summary.md', work_dir)} "
-            "— Results, validation limits, run details, and resource usage"
+            "— Start here for findings, reproduction methods and validation limits"
         ),
         (
             f"- {_document('Confirmation report', work_dir / 'confirmed-bugs.md', work_dir)} "
-            "— Confirmation results and supporting evidence"
+            "— Bug reports, reproduction instructions and evidence"
         ),
-        (f"- {_document('Severity report', work_dir / 'bug-severity.md', work_dir)} — Impact assessment"),
+        (f"- {_document('Severity report', work_dir / 'bug-severity.md', work_dir)} — Impact ratings and rationale"),
     ]
 
     byom_report = work_dir / BYOM_REPORT_FILENAME
@@ -286,24 +240,7 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
         "> Availability means that a document exists. It does not imply review approval",
         "> or confirmation of every finding.",
     ]
-    confirmation_rows = _confirmation_rows(work_dir)
-    if confirmation_rows:
-        lines += [
-            "",
-            "## Findings",
-            "",
-            "| Finding | Result | Severity | Bug | Evidence |",
-            "|---|---|---|---|---|",
-            *confirmation_rows,
-        ]
-
-    lines += [
-        "",
-        "## Supporting Analysis",
-        "",
-        "| Step | Document | What it contains |",
-        "|---:|---|---|",
-    ]
+    lines += ["", "## Analysis and modeling", "", "| Step | Document | What it contains |", "|---:|---|---|"]
     # A single-session main session (unless SPECULAR_STRICT_OUTPUTS=on) writes the
     # advisory documents only when useful: omit absent ones, not "Not available".
     optional = not output_contract.strict() and _is_file_under(work_dir, work_dir / output_contract.MAIN_STATE_FILE)
@@ -320,11 +257,6 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
             ),
             "How the analysis was translated into the model",
         ),
-        (
-            (("Trace coverage", work_dir / output_contract.TRACE_COVERAGE_FILE, True),),
-            _trace_coverage_description(work_dir),
-        ),
-        ((("Validation changelog", spec_dir / "changelog.md", True),), "Model corrections and validation history"),
         ((("Model-checking report", spec_dir / "bug-report.md", False),), "Candidate findings from model checking"),
     )
     step = 0
@@ -338,33 +270,57 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
             step += 1
             lines.append(f"| {step} | {' · '.join(shown)} | {description} |")
 
-    technical: list[str] = []
     models = [
         _link(path.name, path, work_dir)
         for path in (spec_dir / "base.tla", spec_dir / "MC.tla", spec_dir / "Trace.tla")
         if _is_file_under(work_dir, path)
     ]
     if models:
-        technical.append(f"- TLA+ models: {' · '.join(models)}")
-    harness_guide = work_dir / "harness" / "INSTRUMENTATION.md"
-    if _is_file_under(work_dir, harness_guide):
-        technical.append(f"- Harness guide: {_link('INSTRUMENTATION.md', harness_guide, work_dir)}")
-    repair_ledger = spec_dir / "repair-ledger.md"
-    if _is_file_under(work_dir, repair_ledger):
-        technical.append(f"- Repair history: {_link('repair-ledger.md', repair_ledger, work_dir)}")
-    notes_index = index_path(work_dir)
-    if notes_enabled() and _is_file_under(work_dir, notes_index):
-        technical.append(f"- Working notes: {_link(NOTES_INDEX_FILENAME, notes_index, work_dir)}")
-    if technical:
-        lines += ["", "## Technical Details", "", *technical]
+        lines.append("")
+        lines.append(f"- TLA+ models: {' · '.join(models)}")
+    validation: list[str] = []
+    for label, relative, description in (
+        ("Harness guide", "harness/INSTRUMENTATION.md", "Trace collection and execution"),
+        ("Trace coverage", output_contract.TRACE_COVERAGE_FILE, _trace_coverage_description(work_dir)),
+        ("Validation changelog", "spec/changelog.md", "Model corrections and validation history"),
+        ("Repair history", "spec/repair-ledger.md", "Model repair requests and outcomes"),
+    ):
+        path = work_dir / relative
+        if _is_file_under(work_dir, path) or (not optional and label in {"Trace coverage", "Validation changelog"}):
+            validation.append(f"- {_document(label, path, work_dir)} — {description}")
+    if validation:
+        lines += ["", "## Validation", "", *validation]
 
-    if pipeline_log is not None and _is_file(pipeline_log):
+    evidence = _confirmation_rows(work_dir)
+    if evidence:
         lines += [
             "",
-            "## Troubleshooting",
+            "## Evidence by finding",
             "",
-            f"- Full pipeline log: {_link('pipeline.log', pipeline_log, work_dir)}",
+            "| Finding | Investigation | Reproduction | Logs | Discussion |",
+            "|---|---|---|---|---|",
+            *evidence,
         ]
+
+    diagnostics: list[str] = []
+    if pipeline_log is not None and _is_file(pipeline_log):
+        diagnostics.append(f"- Full pipeline log: {_link('pipeline.log', pipeline_log, work_dir)}")
+    for label, filename in (
+        ("Main session", "main.log"),
+        ("Analysis", "agent.log"),
+        ("Model generation", "spec-gen.log"),
+        ("Harness", "harness-gen.log"),
+        ("Validation", "spec-validation.log"),
+        ("Confirmation", "bug-confirmation.log"),
+        ("Classification", "bug-classification.log"),
+    ):
+        if _is_file_under(work_dir, work_dir / filename):
+            diagnostics.append(f"- {_link(label, work_dir / filename, work_dir)}")
+    notes_index = index_path(work_dir)
+    if notes_enabled() and _is_file_under(work_dir, notes_index):
+        diagnostics.append(f"- Working notes: {_link(NOTES_INDEX_FILENAME, notes_index, work_dir)}")
+    if diagnostics:
+        lines += ["", "## Diagnostics", "", *diagnostics]
 
     return "\n".join(lines) + "\n"
 

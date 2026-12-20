@@ -72,6 +72,59 @@ def confirmation_entries(content: str) -> dict[str, ConfirmationEntry] | None:
     return entries
 
 
+def entry_anchor(number: int, title: str) -> str:
+    """The anchor GitHub and common previews give the report heading ``## Entry N: title``.
+
+    Lowercase the rendered text, drop punctuation other than ``-`` and ``_``, and
+    turn each space into ``-`` (repeated hyphens are kept).
+    """
+    text = re.sub(r"\\(.)", r"\1", f"Entry {number}: {' '.join(title.split())}").strip().lower()
+    return "".join(ch for ch in text if ch.isalnum() or ch in " -_").replace(" ", "-")
+
+
+def unfenced(text: str) -> str:
+    """Keep verbatim test output out of report metadata."""
+    return re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)", "", text)
+
+
+def entry_links(confirmed: str) -> dict[str, str]:
+    """Map each exact generated Markdown link to the corresponding stable ID."""
+    entries = confirmation_entries(confirmed) or {}
+    headings = dict(re.findall(r"(?m)^## Entry (\d+):[ \t]*(.*)$", unfenced(confirmed)))
+    return {
+        f"[{fid}](confirmed-bugs.md#{entry_anchor(int(row.number), headings[row.number])})": fid
+        for fid, row in entries.items()
+        if row.number in headings
+    }
+
+
+_RUBRIC = (
+    "**Critical** — severe loss of correctness, data integrity or availability. "
+    "**High** — substantial but bounded harm. "
+    "**Medium** — limited impact or a concrete downstream risk. "
+    "**Low** — negligible practical impact."
+)
+
+
+def render_severity(report: str, confirmed: str) -> str:
+    """Decorate a validated table without changing any rating, status or reason."""
+    links = {fid: link for link, fid in entry_links(confirmed).items()}
+    if not links:
+        return report
+    lines = report.splitlines(keepends=True)
+    in_table = False
+    for i, line in enumerate(lines):
+        if line.strip() == "## Summary" and _RUBRIC not in report:
+            lines[i] = f"{_RUBRIC}\n\n{line}"
+        if line.strip() == "## Per-entry classification":
+            in_table = True
+        if in_table and (row := re.match(r"^(\s*\|\s*\d+\s*\|\s*)([A-Za-z0-9._-]+)(?=\s*\|)", line)):
+            fid = row[2]
+            if fid in links:
+                lines[i] = row[1] + links[fid] + line[row.end() :]
+    return "".join(lines)
+
+
 def severity_report_issue(report: str, confirmed: str) -> str | None:
     """Check the Phase 4b table and counts against Phase 4a, without re-rating any finding."""
     expected = confirmation_entries(confirmed)
@@ -93,7 +146,9 @@ def severity_report_issue(report: str, confirmed: str) -> str | None:
 
     counts: Counter[str] = Counter()
     seen: set[str] = set()
-    for number, fid, rendered, rating, reason in cells[2:]:
+    links = entry_links(confirmed)
+    for number, cell, rendered, rating, reason in cells[2:]:
+        fid = links.get(cell, cell)
         entry = expected.get(fid)
         if entry is None or fid in seen:
             return f"unknown or duplicate finding {fid!r}"

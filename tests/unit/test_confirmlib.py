@@ -31,7 +31,7 @@ from typing import Any
 from unittest import mock
 
 from specular import confirmlib as C
-from specular import notes, persistent_findings, resumelib, rules, tlc_tasks
+from specular import notes, persistent_findings, resumelib, rules, summary_view, tlc_tasks
 from specular import phaselib as PhaseLib
 from specular import pipelinelib as PL
 from specular import prompts as P
@@ -3819,6 +3819,56 @@ class TestAggregate(ConfirmCase):
         self.assertFalse((work / "bug-severity.md").exists())
         self.assertFalse((work / ".summary-findings.md").exists())
 
+    def test_maintainer_report_after_repair_keeps_current_evidence_and_titles(self) -> None:
+        ws = self.seed("T", [])
+        cfg = self.cfg(ws, "T")
+        work = ws.work_dir("T")
+        finding = C.Finding({"id": "CR-4", "title": "candidate title"}, work / "confirmation/CR-4")
+        (work / "repro").mkdir(exist_ok=True)
+        (work / "repro/test_bugCR-4_case.sh").write_text("run")
+        earlier = "- **Novelty**: NEW\n\n## Reproduction\n\n| Method | Reproduced |\n|---|---|\n| Public API | 1/1 |"
+        current = """- **Title**: A delayed reply can roll back a write
+- **Source**: Code Review
+- **Novelty**: PARTIALLY KNOWN (cite: case-1; known: site; new: trigger)
+
+## Impact
+The caller sees stale data.
+
+## Trigger scenario
+Delay the reply.
+
+## Root cause
+A late reply overwrites the result.
+
+## Reproduction
+| Method | Reproduced |
+|---|---|
+| Controlled timing | 3/5 |
+
+## Suggested fix
+Check the generation.
+
+## Supporting evidence
+```
+- **Novelty**: NEW
+| Method | Reproduced |
+|---|---|
+| Public API | 5/5 |
+```"""
+        body = C._merge_repair_evidence(C.Outcome(finding, "REPRODUCED", True, 0, earlier), "Repair", current, 1)
+        C.aggregate(cfg, [C.Outcome(finding, "REPRODUCED", True, 0, body, bug_no=1)])
+        report = (work / "confirmed-bugs.md").read_text()
+        self.assertIn("## Entry 1: A delayed reply can roll back a write", report)
+        self.assertNotIn("- **Title**:", report)
+        self.assertIn("0 NEW + 1 PARTIALLY KNOWN", report)
+        self.assertIn("| Public API | 5/5 |", report)
+        self.assertLess(report.index("### Suggested fix"), report.index("- **Files**:"))
+        view = summary_view.load(work, Path.read_text, None)
+        assert view
+        self.assertEqual(view.findings[0].reproduction, "Controlled timing · 3/5")
+        self.assertEqual(view.findings[0].tests, ("repro/test_bugCR-4_case.sh",))
+        self.assertIn("## Partially known bugs", summary_view.render(view))
+
     def test_heading_is_entry_n_not_finding_id(self) -> None:
         cb = self._confirmed_bugs("- **Novelty**: NEW\nVERDICT: REPRODUCED")
         self.assertIn("## Entry 1: the bug", cb)  # Phase 4b parses integer "## Entry N:"
@@ -5528,12 +5578,12 @@ class TestEvidenceAndRendering(ConfirmCase):
         report = (work / "confirmed-bugs.md").read_text()
 
         self.assertIn("read [summary.md](summary.md)", report)
-        self.assertIn("\n- Reproduced bugs: 1 = 0 NEW + 1 KNOWN-unfixed", report)
+        self.assertIn("\n- Reproduced bugs: 1 = 0 NEW + 0 PARTIALLY KNOWN + 1 KNOWN-unfixed", report)
         self.assertIn("\n- Dispositions: 1 total = 1 reproduced", report)
         self.assertIn("- **Debate**: consensus in 2 round(s)", report)
         self.assertIn(
             f"- **Files**: [investigation](<confirmation/{f.id}/investigation.md>) · "
-            f"[overlap.sh](<repro/test_bug{f.id}_overlap.sh>) · [logs (1)](<repro/>) · "
+            f"[overlap.sh](<repro/test_bug{f.id}_overlap.sh>) · [overlap.log](<repro/test_bug{f.id}_overlap.log>) · "
             f"[debate](<confirmation/{f.id}/debate.md>)",
             report,
         )

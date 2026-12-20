@@ -665,7 +665,7 @@ class TestDryRunCommand(PhaseCase):
         self.assertNotIn("REPRODUCTION FAILED", guide)
         self.assertIn("- Total entries: N", guide)
         self.assertIn("- Reproduced bugs: N", guide)
-        self.assertIn("- Masked or environment-limited findings: N", guide)
+        self.assertIn("- Severity-bearing findings: N", guide)
         self.assertIn("- No-severity dispositions: N", guide)
         self.assertIn("## Findings summary", guide)
         self.assertIn("## Findings", guide)
@@ -2388,6 +2388,32 @@ class TestBugClassificationOutputs(PhaseCase):
         )
         tracker.initialize(resume=False)
         tracker.complete_run((name,))
+
+    def test_classification_publishes_linked_ratings_without_changing_confirmation(self) -> None:
+        self.seed_complete_summary()
+        confirmed = self.CONFIRMED.rstrip() + (
+            "\n| 1 | MC-1 | REPRODUCED | yes |\n\n## Entry 1: Requests time out\n\n"
+            "- **Finding ID**: MC-1\n- **Status**: REPRODUCED\n- **Novelty**: NEW\n\n"
+            "### Reproduction\n\n| Method | Reproduced |\n|---|---|\n| Public API | 1/5 |\n"
+        )
+        (self.work_dir() / "confirmed-bugs.md").write_text(confirmed)
+        self.write_adapter(
+            self.write_output("bug-severity.md", self.ONE_HIGH)
+            + self.write_output(
+                ".summary-findings.md",
+                "One request times out.\n\n## Findings\n\n- **MC-1 — Requests time out** — Status: `REPRODUCED`."
+                " Caveat: five nodes required.\n\n## Validation limits\n\nNone.\n",
+            )
+        )
+        rc, output = self.run_classification()
+        self.assertEqual(rc, 0, output)
+        link = "[MC-1](confirmed-bugs.md#entry-1-requests-time-out)"
+        self.assertIn(link, (self.work_dir() / "bug-severity.md").read_text())
+        self.assertIn(
+            f"| {link} | High | Requests time out | Public API · 1/5 · five nodes required |",
+            (self.work_dir() / "summary.md").read_text(),
+        )
+        self.assertEqual((self.work_dir() / "confirmed-bugs.md").read_text(), confirmed)
 
     def test_missing_findings_fragment_is_fail_soft(self) -> None:
         self.write_adapter(self.write_output("bug-severity.md", self.SEVERITY))

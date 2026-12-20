@@ -24,47 +24,31 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-TITLE_LIMIT = 90  # characters of a long title shown when the agent gave no short one
+from specular.finding_reports import (
+    IMPACT_STATUSES,
+    SEVERITIES,
+    confirmation_entries,
+    entry_anchor,
+    entry_links,
+    unfenced,
+)
+
 NONE = "—"  # a value that does not apply
 REPORT = "confirmed-bugs.md"
 # Captured output beside a reproduction test; the test itself is any other file.
 OUTPUT_SUFFIXES = (".log", ".stdout", ".stderr", ".out", ".err", ".output")
 
-IMPACT_STATUSES = ("REPRODUCED", "ENV_LIMITED", "MASKED")
-_SEVERITIES = ("Critical", "High", "Medium", "Low")
-_REPORT_STATUSES = (
-    "PENDING REPAIR",
-    "FALSE POSITIVE",
-    "NEEDS MORE INFO",
-    "ENV_LIMITED",
-    "REPRODUCED",
-    "INCOMPLETE",
-    "DEFERRED",
-    "DROPPED",
-    "FIXED",
-    "MASKED",
-)
-_SHORT_STATUS = {
-    "REPRODUCED": "Confirmed",
-    "ENV_LIMITED": "Likely",
-    "MASKED": "Masked",
-}
-_HIDDEN_STATUS = {
-    "ENV_LIMITED": "likely, but this environment could not run the full scenario",
-    "MASKED": "real, but another mechanism currently hides its effect",
-}
+_METHODS = ("Public API", "Controlled timing", "State injection", "Source timing hook")
 _OTHER_STATUS = {
-    "FALSE POSITIVE": "ruled out (not a bug)",
+    "FALSE POSITIVE": "ruled out",
     "DROPPED": "already reported upstream, so not re-tested",
     "NEEDS MORE INFO": "unresolved (needs more information)",
     "PENDING REPAIR": "unresolved (waiting for a model repair)",
     "DEFERRED": "unresolved (the repair loop ran out of rounds)",
-    "INCOMPLETE": "unresolved (confirmation did not finish; a rerun retries it)",
+    "INCOMPLETE": "unresolved (confirmation incomplete, retry on rerun)",
     "FIXED": "fixed",
 }
-_TABLE_HEADER = "| Entry | Finding | Status | Counts as final bug? |"
-_ENTRY_RE = re.compile(r"(?m)^##\s+(?:Bug|Entry)\s+(\d+)\s*:\s*(.*)$")
-_FINDING_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_ENTRY_RE = re.compile(r"(?m)^##[ \t]+(?:Bug|Entry)[ \t]+(\d+)[ \t]*:[ \t]*(.*)$")
 _FRAGMENT_ITEM_RE = re.compile(
     r"^[-*+]\s+\*\*`?(?P<id>[A-Za-z0-9._-]+?)`?(?:(?:\s*[—–:]\s*|\s+-+\s+|\s+)(?P<title>.*?))?\*\*"
     r"\s*(?:[—–:-]+)?\s*Status:\s*`?(?P<status>[A-Z_ ]+?)`?(?=[.\s]|$)\.?\s*(?P<rest>.*)$"
@@ -80,7 +64,7 @@ _TEST_PATH_RE = re.compile(r"^repro/test_bug[A-Za-z0-9._-]+$")
 class Prior:
     """What confirmation found about an earlier report of the same defect."""
 
-    novelty: str  # NEW, KNOWN or UNKNOWN
+    novelty: str  # NEW, PARTIALLY KNOWN, KNOWN or UNKNOWN
     url: str | None = None
     fixed: bool | None = None
 
@@ -98,6 +82,7 @@ class Finding:
     prior: Prior | None = None
     source: str = ""
     tests: tuple[str, ...] = ()
+    reproduction: str | None = None
 
     @property
     def impact_bearing(self) -> bool:
@@ -132,19 +117,21 @@ def load(work_dir: Path, read: Reader, fragment: str | None) -> FindingsView | N
         report = read(work_dir / "confirmed-bugs.md")
     except (OSError, UnicodeError):
         return None
-    rows = _disposition_rows(report)
+    rows = confirmation_entries(report)
     if rows is None:
         return None
-    entries = _entries(report)
-    severities = _severities(_optional(read, work_dir / "bug-severity.md"))
+    entries = _entries(unfenced(report))
+    severities = _severities(_optional(read, work_dir / "bug-severity.md"), entry_links(report))
     items, takeaway, limits = _fragment(fragment)
 
     findings: list[Finding] = []
-    for number, finding_id, status in rows:
+    for finding_id, row in rows.items():
+        number, status = int(row.number), row.status
         if status == "FIXED":
             # A fixed finding from an earlier run is not a result of this one.
             continue
         block_title, block = entries.get(number, ("", ""))
+        block = current_result(block)
         record = _issue_record(read, work_dir, finding_id) if status in IMPACT_STATUSES else {}
         short, caveat = items.get(finding_id, (None, None))
         findings.append(
@@ -152,18 +139,15 @@ def load(work_dir: Path, read: Reader, fragment: str | None) -> FindingsView | N
                 entry=number,
                 id=finding_id,
                 status=status,
-                title=_text(record.get("title")) or block_title or finding_id,
+                title=block_title or _text(record.get("title")) or finding_id,
                 heading=block_title,
                 short_title=short,
                 caveat=caveat,
                 severity=severities.get(finding_id),
-                prior=_prior(block) if status in IMPACT_STATUSES else None,
+                prior=prior_report(block) if status in IMPACT_STATUSES else None,
                 source=_source(block, record, finding_id),
-                tests=tuple(
-                    path
-                    for path in _evidence_paths(record.get("evidence"))
-                    if _TEST_PATH_RE.fullmatch(path) and not is_output(path)
-                ),
+                reproduction=_reproduction(block) if status == "REPRODUCED" else None,
+                tests=_tests(work_dir, finding_id, record) if status == "REPRODUCED" else (),
             )
         )
     return FindingsView(tuple(findings), takeaway, limits)
@@ -172,25 +156,9 @@ def load(work_dir: Path, read: Reader, fragment: str | None) -> FindingsView | N
 # ── rendering ────────────────────────────────────────────────────────────────
 
 
-def short_title(title: str, limit: int = TITLE_LIMIT) -> str:
-    """One line, cut at a word boundary so a table stays readable; full titles appear elsewhere."""
-    one_line = " ".join(title.split())
-    if len(one_line) <= limit:
-        return one_line
-    return one_line[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:(") + "…"
-
-
 def display_title(finding: Finding) -> str:
-    """The agent's short title, else the report's; cut to fit either way (older agents wrote long ones)."""
-    return short_title(finding.short_title or finding.title)
-
-
-def status_label(status: str) -> str:
-    """The plain result name a reader sees for one disposition."""
-    if status in _SHORT_STATUS:
-        return _SHORT_STATUS[status]
-    label = _OTHER_STATUS.get(status, status.lower())
-    return label[:1].upper() + label[1:]
+    # A trailing qualifier (for example the minimum cluster size) can change applicability.
+    return " ".join((finding.short_title or finding.title).split())
 
 
 def is_output(path: str) -> bool:
@@ -250,16 +218,6 @@ def absolute_links(text: str, root: Path) -> str:
     return map_prose(text, lambda prose: _LINK_TARGET_RE.sub(anchor, prose))
 
 
-def entry_anchor(number: int, title: str) -> str:
-    """The anchor GitHub and common previews give the report heading ``## Entry N: title``.
-
-    Lowercase the rendered text, drop punctuation other than ``-`` and ``_``, and
-    turn each space into ``-`` (repeated hyphens are kept).
-    """
-    text = re.sub(r"\\(.)", r"\1", f"Entry {number}: {' '.join(title.split())}").strip().lower()
-    return "".join(ch for ch in text if ch.isalnum() or ch in " -_").replace(" ", "-")
-
-
 def entry_link(finding: Finding, label: str | None = None) -> str:
     """A link from a file beside the report to the finding's entry in it."""
     return f"[{_cell(label or finding.id)}]({REPORT}#{entry_anchor(finding.entry, finding.heading)})"
@@ -272,39 +230,67 @@ def headline(view: FindingsView) -> str:
     return f"{confirmed} confirmed {'bug' if confirmed == 1 else 'bugs'}"
 
 
+# Presentation order is independent of the order in the confirmation report.
+_GROUPS = (
+    ("NEW", "Newly identified bugs", "newly identified"),
+    ("PARTIALLY KNOWN", "Partially known bugs", "partially known"),
+    ("KNOWN-unfixed", "Previously reported, unfixed bugs", "reported upstream but unfixed"),
+    ("UNKNOWN", "Bugs with unknown prior-report status", "with unknown prior-report status"),
+    ("KNOWN-fixed", "Already fixed upstream", "already fixed upstream"),
+)
+
+
+def novelty(prior: Prior | None) -> str:
+    if prior is None:
+        return "UNKNOWN"
+    if prior.novelty != "KNOWN":
+        return prior.novelty
+    if prior.fixed is None:
+        return "UNKNOWN"
+    return "KNOWN-fixed" if prior.fixed else "KNOWN-unfixed"
+
+
 def render(view: FindingsView) -> list[str]:
-    """Lines from the severity line through the validation limits."""
+    """Group only reproduced bugs by novelty. Others keep their own status."""
     lines: list[str] = []
-    counts = _counts_line(view)
-    if counts:
-        lines += [counts, ""]
+    confirmed: dict[str, list[Finding]] = {}
+    hidden: list[Finding] = []
+    for finding in view.impact:
+        if finding.status == "REPRODUCED":
+            confirmed.setdefault(novelty(finding.prior), []).append(finding)
+        else:
+            hidden.append(finding)
+
+    if confirmed:
+        counts = " · ".join(f"{len(confirmed[key])} {label}" for key, _, label in _GROUPS if key in confirmed)
+        lines += [f"**{counts}**", ""]
+        ratings = [f.severity for group in confirmed.values() for f in group]
+        if all(rating in SEVERITIES for rating in ratings):
+            lines += [" · ".join(f"{ratings.count(tier)} {tier}" for tier in SEVERITIES if tier in ratings), ""]
     if view.takeaway:
         lines += [_inline(view.takeaway), ""]
+    for key, heading, _ in _GROUPS:
+        if key in confirmed:
+            lines += [f"## {heading}", "", *_bug_table(confirmed[key])]
 
-    confirmed = [finding for finding in view.impact if finding.status == "REPRODUCED"]
-    lines += ["## Bugs", ""]
-    lines += _bug_table(confirmed) if confirmed else ["No bugs were confirmed.", ""]
-
-    hidden = [finding for finding in view.impact if finding.status != "REPRODUCED"]
     if hidden:
-        lines += ["## Other defects", ""]
+        lines += ["## Other findings", "", "| ID | Status | Severity | Finding | Limitation |", "|---|---|---|---|---|"]
         for finding in hidden:
-            severity = f" · {finding.severity}" if finding.severity else ""
-            caveat = f" {_inline(_sentence(finding.caveat))}" if finding.caveat else ""
+            masked = finding.status == "MASKED"
+            status = "Masked" if masked else "Environment limited"
+            limit = finding.caveat or ("Impact currently masked" if masked else "Could not reproduce here")
             lines.append(
-                f"- {entry_link(finding)}{severity} — {_inline(_sentence(display_title(finding)))} "
-                f"Status: {_HIDDEN_STATUS[finding.status]}.{caveat}"
+                f"| {entry_link(finding)} | {status} | {finding.severity or NONE} | "
+                f"{_cell(display_title(finding))} | {_cell(limit)} |"
             )
         lines.append("")
-
-    others = view.others
-    if others:
+    if view.others:
         lines += ["## Other results", ""]
         groups: dict[str, list[Finding]] = {}
-        for finding in others:
-            groups.setdefault(status_label(finding.status), []).append(finding)
+        for finding in view.others:
+            groups.setdefault(_OTHER_STATUS.get(finding.status, finding.status.lower()), []).append(finding)
         for label, members in groups.items():
-            lines.append(f"- {label}: " + ", ".join(entry_link(finding) for finding in members))
+            lines.append(f"- {len(members)} {label} — " + ", ".join(entry_link(finding) for finding in members))
         lines.append("")
 
     if view.limits:
@@ -324,47 +310,22 @@ def candidate_counts(view: FindingsView) -> str:
     return f"{total} candidate {'finding' if total == 1 else 'findings'} reviewed{detail}."
 
 
-def _counts_line(view: FindingsView) -> str:
-    """Severity of the confirmed bugs and how many were already known; the title has the total."""
-    confirmed = [finding for finding in view.findings if finding.status == "REPRODUCED"]
-    if not confirmed:
-        return ""
-    parts: list[str] = []
-    severities = [finding.severity for finding in confirmed]
-    if all(severity in _SEVERITIES for severity in severities):
-        levels = " · ".join(f"{severities.count(level)} {level}" for level in _SEVERITIES if level in severities)
-        parts.append(f"**{levels}**")
-    known = [finding.prior for finding in confirmed if finding.prior and finding.prior.novelty == "KNOWN"]
-    fixed = sum(prior.fixed is True for prior in known)
-    unfixed = sum(prior.fixed is False for prior in known)
-    unclear = len(known) - fixed - unfixed
-    if fixed:
-        parts.append(f"{fixed} already fixed upstream")
-    if unfixed:
-        # "Unfixed", not "open": an upstream issue can be closed without a fix.
-        parts.append(f"{unfixed} reported upstream but unfixed")
-    if unclear:
-        parts.append(f"{unclear} reported upstream")
-    return " · ".join(parts)
-
-
 def _bug_table(findings: list[Finding]) -> list[str]:
-    columns = ["ID", "Severity", "Finding"]
-    caveats = any(finding.caveat for finding in findings)
-    tests = any(finding.tests for finding in findings)
-    if caveats:
-        columns.append("Conditions")
+    columns = ["ID", "Severity", "Finding", "Reproduction"]
+    tests = any(f.tests for f in findings)
+    references = any(f.prior and f.prior.novelty in {"KNOWN", "PARTIALLY KNOWN"} for f in findings)
     if tests:
         columns.append("Test")
-    columns.append("Prior report")
+    if references:
+        columns.append("Prior report")
     lines = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
     for finding in findings:
-        cells = [entry_link(finding), _cell(finding.severity or NONE), _cell(display_title(finding))]
-        if caveats:
-            cells.append(_cell(finding.caveat or NONE))
+        evidence = " · ".join(part for part in (finding.reproduction, finding.caveat) if part)
+        cells = [entry_link(finding), finding.severity or NONE, _cell(display_title(finding)), _cell(evidence or NONE)]
         if tests:
             cells.append(_test_link(finding))
-        cells.append(_prior_label(finding.prior))
+        if references:
+            cells.append(_prior_label(finding.prior))
         lines.append("| " + " | ".join(cells) + " |")
     lines.append("")
     return lines
@@ -387,10 +348,13 @@ def _prior_label(prior: Prior | None) -> str:
         return NONE
     if prior.novelty == "NEW":
         return "None found"
-    label = "Reported"
+    partial = prior.novelty == "PARTIALLY KNOWN"
+    label = "Partly reported" if partial else "Reported"
     if prior.url:
         match = re.search(r"github\.com/[^/\s]+/[^/\s]+/(?:issues|pull)/(\d+)", prior.url)
-        label = f"[#{match.group(1)}](<{prior.url}>)" if match else f"[Reported](<{prior.url}>)"
+        label = f"[#{match.group(1)}](<{prior.url}>)" if match else f"[{label}](<{prior.url}>)"
+        if partial and match:
+            label += " · Partly reported"
     if prior.fixed is True:
         return f"{label} · Fixed"
     if prior.fixed is False:
@@ -398,41 +362,51 @@ def _prior_label(prior: Prior | None) -> str:
     return label
 
 
-def _sentence(text: str) -> str:
-    text = " ".join(text.split())
-    text = text[:1].upper() + text[1:]
-    return text if text.endswith((".", "!", "?")) else f"{text}."
+def current_result(block: str) -> str:
+    """Earlier repair evidence cannot supply a missing result in the latest round."""
+    return re.split(
+        r"(?m)^(?:## Phase 4 confirmation after repair round \d+|Result after repair round \d+:)[ \t]*$", block
+    )[-1]
 
 
-# ── parsing ──────────────────────────────────────────────────────────────────
+def _reproduction(block: str) -> str | None:
+    """Read only the latest confirmation's explicit, successful trial rows.
 
-
-def _disposition_rows(report: str) -> list[tuple[int, str, str]] | None:
-    first_entry = _ENTRY_RE.search(report)
-    lines = report[: first_entry.start() if first_entry else len(report)].splitlines()
-    headers = [index for index, line in enumerate(lines) if line.strip() == _TABLE_HEADER]
-    if len(headers) != 1:
+    Control runs and earlier attempts cannot establish the method used to
+    reproduce the defect. Older reports still have their narrative caveats.
+    """
+    # Later headings contain checklists, controls or historical results.
+    sections = re.split(r"(?im)^#{2,6} Reproduction[ \t]*$", block)
+    if len(sections) == 1:
         return None
-    rows: list[tuple[int, str, str]] = []
-    seen: set[str] = set()
-    for line in lines[headers[0] + 2 :]:
-        if not line.strip():
-            break
+    results = re.split(r"(?m)^#{1,6} ", sections[-1], maxsplit=1)[0]
+    tables = re.findall(
+        r"(?m)^\| *Method *\| *Reproduced *\|[ \t]*\n"
+        r"\| *:?-{3,}:? *\| *:?-{3,}:? *\|[ \t]*\n((?:^\|.*\|[ \t]*(?:\n|$))+)",
+        results,
+    )
+    if len(tables) != 1:
+        return None
+    batches: dict[str, list[str]] = {}
+    successful: set[str] = set()
+    for line in tables[0].splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) != 4 or not cells[0].isdigit():
-            return None
-        finding_id = cells[1]
-        if not _FINDING_ID_RE.fullmatch(finding_id) or finding_id in seen:
-            return None
-        seen.add(finding_id)
-        status = next(
-            (s for s in _REPORT_STATUSES if cells[2] == s or cells[2].startswith(f"{s} (")),
-            None,
-        )
-        if status is None:
-            return None
-        rows.append((int(cells[0]), finding_id, status))
-    return rows
+        if len(cells) != 2 or cells[0] not in _METHODS:
+            continue
+        method, result = cells
+        if result == "Yes":
+            successful.add(method)
+        elif match := re.fullmatch(r"(0|[1-9]\d{0,8})/([1-9]\d{0,8})", result):
+            hits, trials = int(match[1]), int(match[2])
+            if hits <= trials:
+                batches.setdefault(method, []).append(result)
+                if hits:
+                    successful.add(method)
+    for method in _METHODS:
+        if method in successful:
+            counts = ", ".join(batches.get(method, []))
+            return f"{method} · {counts}" if counts else method
+    return None
 
 
 def _entries(report: str) -> dict[int, tuple[str, str]]:
@@ -444,7 +418,7 @@ def _entries(report: str) -> dict[int, tuple[str, str]]:
     return entries
 
 
-def _severities(text: str | None) -> dict[str, str]:
+def _severities(text: str | None, links: dict[str, str]) -> dict[str, str]:
     if not text:
         return {}
     severities: dict[str, str] = {}
@@ -457,8 +431,8 @@ def _severities(text: str | None) -> dict[str, str]:
         if len(cells) >= 4 and cells[:4] == ["Entry", "Finding", "Status", "Severity"]:
             in_table = True
             continue
-        if in_table and len(cells) >= 4 and cells[0].isdigit() and cells[3] in _SEVERITIES:
-            severities.setdefault(cells[1], cells[3])
+        if in_table and len(cells) >= 4 and cells[0].isdigit() and cells[3] in SEVERITIES:
+            severities.setdefault(links.get(cells[1], cells[1]), cells[3])
     return severities
 
 
@@ -478,6 +452,9 @@ def _fragment(fragment: str | None) -> tuple[dict[str, tuple[str | None, str | N
             continue
         title = " ".join((match.group("title") or "").split()) or None
         caveat = re.search(r"Caveat:\s*(.*?)\s*$", match.group("rest"))
+        # Earlier classifiers used Evidence for the same finding-specific qualifications.
+        if not caveat:
+            caveat = re.search(r"Evidence:\s*(.*?)\s*$", match.group("rest"))
         items[match.group("id")] = (title, caveat.group(1).rstrip(".").strip() or None if caveat else None)
     limits_text = fragment[limits.end() :]
     limit_lines = [re.sub(r"^[-*+]\s+", "", line) for line in _bullets(limits_text)]
@@ -499,6 +476,33 @@ def _bullets(text: str) -> list[str]:
     return items
 
 
+def reproduction_files(work_dir: Path, finding_id: str) -> list[Path]:
+    """Collect just this finding's test files and logs, without following symlinks."""
+    directory = work_dir / "repro"
+    prefix = f"test_bug{finding_id}_"
+    try:
+        if work_dir.is_symlink() or directory.is_symlink() or not directory.is_dir():
+            return []
+        return sorted(
+            path
+            for path in directory.iterdir()
+            if path.name.startswith(prefix) and not path.is_symlink() and path.is_file()
+        )
+    except OSError:
+        return []
+
+
+def _tests(work_dir: Path, finding_id: str, record: dict[str, object]) -> tuple[str, ...]:
+    """Prefer the recorded tests. Legacy reports may have tests but no issue record."""
+    available = [
+        f"repro/{p.name}"
+        for p in reproduction_files(work_dir, finding_id)
+        if not is_output(p.name) and _TEST_PATH_RE.fullmatch(f"repro/{p.name}")
+    ]
+    cited = [path for path in _evidence_paths(record.get("evidence")) if path in available]
+    return tuple(cited or available)
+
+
 def _issue_record(read: Reader, work_dir: Path, finding_id: str) -> dict[str, object]:
     text = _optional(read, work_dir / "confirmation" / finding_id / "issue.json")
     if not text:
@@ -512,34 +516,37 @@ def _issue_record(read: Reader, work_dir: Path, finding_id: str) -> dict[str, ob
     return data
 
 
-def _prior(block: str) -> Prior | None:
-    """The entry's last Novelty claim: NEW, or KNOWN with its citation and fix status."""
+def prior_report(block: str) -> Prior | None:
+    """The entry's last Novelty claim: NEW, PARTIALLY KNOWN with its citation, or KNOWN with its citation and fix status."""
     claims = re.findall(r"(?im)^\s*-?\s*\*\*Novelty\*\*:\s*([^\r\n]+)", block)
     if not claims:
         return None
     claim = claims[-1]
-    match = re.match(r"\s*(NEW|KNOWN|UNKNOWN)(?:-(fixed|unfixed))?\b", claim, re.IGNORECASE)
+    match = re.match(r"\s*(NEW|KNOWN|UNKNOWN|PARTIALLY[ -]KNOWN)(?:-(fixed|unfixed))?\b", claim, re.IGNORECASE)
     if match is None:
         return None
-    novelty = match.group(1).upper()
-    if novelty != "KNOWN":
+    novelty = match.group(1).upper().replace("-", " ")
+    if novelty in {"NEW", "UNKNOWN"}:
         return Prior(novelty)
+    # A URL in backticks, bold or at a sentence end must not keep that punctuation.
+    urls = [url.rstrip("`*_.'\"!?") for url in _URL_RE.findall(claim)]
+    url = next((u for u in urls if re.search(r"/(?:issues|pull)/\d+$", u)), urls[0] if urls else None)
+    if novelty == "PARTIALLY KNOWN":
+        # Confirmation counts a partial claim without a citation as UNKNOWN; so does the summary.
+        return Prior(novelty, url) if re.search(r"(?i)cite:\s*\S", claim) else Prior("UNKNOWN")
     state = (match.group(2) or "").lower()
     if not state:
         stated = re.search(r"(?i)fix[- ]status:\s*([a-z-]+)", claim)
         state = stated.group(1).lower() if stated else ""
     fixed = True if state == "fixed" else False if state in {"unfixed", "open", "not-fixed"} else None
-    # A URL in backticks, bold or at a sentence end must not keep that punctuation.
-    urls = [url.rstrip("`*_.'\"!?") for url in _URL_RE.findall(claim)]
-    url = next((u for u in urls if re.search(r"/(?:issues|pull)/\d+$", u)), urls[0] if urls else None)
+    if fixed:
+        url = next((u for u in urls if re.search(r"/pull/\d+$", u)), url)
     return Prior("KNOWN", url, fixed)
 
 
 def _source(block: str, record: dict[str, object], finding_id: str) -> str:
-    source = _text(record.get("source")) or ""
-    if not source:
-        claims = re.findall(r"(?im)^\s*-\s*\*\*Source\*\*:\s*([^\r\n]+)", block)
-        source = claims[-1].strip() if claims else ""
+    claims = re.findall(r"(?im)^\s*-\s*\*\*Source\*\*:\s*([^\r\n]+)", block)
+    source = claims[-1].strip() if claims else _text(record.get("source")) or ""
     lowered = source.lower()
     if lowered.startswith(("mc", "model")) or (not lowered and finding_id.startswith("MC-")):
         return "model checking"
@@ -572,14 +579,14 @@ def _text(value: object) -> str | None:
 
 
 def _rank(finding: Finding) -> tuple[int, int, int]:
-    severity = _SEVERITIES.index(finding.severity) if finding.severity in _SEVERITIES else len(_SEVERITIES)
-    return severity, IMPACT_STATUSES.index(finding.status), finding.entry
+    severity = SEVERITIES.index(finding.severity) if finding.severity in SEVERITIES else len(SEVERITIES)
+    return severity, ("REPRODUCED", "ENV_LIMITED", "MASKED").index(finding.status), finding.entry
 
 
 def _inline(text: str) -> str:
     """One line of reader text: no raw HTML, links, headings or table breaks."""
     one_line = " ".join(text.split())
-    return one_line.replace("<", "&lt;").replace("[", "\\[").replace("]", "\\]")
+    return one_line.replace("\\", "\\\\").replace("<", "&lt;").replace("[", "\\[").replace("]", "\\]")
 
 
 def _cell(text: str) -> str:

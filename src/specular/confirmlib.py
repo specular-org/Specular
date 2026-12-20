@@ -42,10 +42,11 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote_from_bytes
 
 from specular import brief as modeling_brief
 from specular import confirm_first, persistent_findings, quota, resumelib, summary_view
-from specular.finding_reports import clear_classification, without_severity_fields
+from specular.finding_reports import clear_classification, unfenced, without_severity_fields
 from specular.notes import worker_notes_identity, worker_notes_section
 from specular.phaselib import (
     DEFAULT_POLICY_RETRIES,
@@ -5220,27 +5221,8 @@ def _consolidate_after_scenarios(cfg: ConfirmConfig) -> None:
 
 
 def _novelty(body: str) -> str:
-    """Parse the Reproducer's per-bug Novelty: NEW / PARTIALLY KNOWN /
-    KNOWN-unfixed / KNOWN-fixed. Missing claims stay UNKNOWN; absence is not
-    evidence that a bug is new."""
-    claims = re.findall(r"(?im)^\s*-?\s*\*\*Novelty\*\*:\s*([^\r\n]+)", body)
-    if not claims:
-        return "UNKNOWN"
-    claim = claims[-1]
-    kind = re.match(r"\s*(NEW|KNOWN|PARTIALLY[ -]KNOWN)\b", claim, re.IGNORECASE)
-    if not kind:
-        return "UNKNOWN"
-    if kind.group(1).upper() == "NEW":
-        return "NEW"
-    if kind.group(1).upper().startswith("PARTIALLY"):
-        # A partial claim must name what is already known.
-        return "PARTIALLY KNOWN" if re.search(r"cite:\s*\S", claim, re.IGNORECASE) else "UNKNOWN"
-    # Bind fix-status to the same (last) Novelty declaration. An older claim's
-    # metadata must not leak into a debate correction.
-    fix = re.search(r"fix-status:\s*(unfixed|fixed)", claim, re.IGNORECASE)
-    if not fix:
-        return "UNKNOWN"
-    return "KNOWN-fixed" if fix.group(1).lower() == "fixed" else "KNOWN-unfixed"
+    current = summary_view.current_result(unfenced(body))
+    return summary_view.novelty(summary_view.prior_report(current))
 
 
 def _report_body(body: str) -> str:
@@ -5350,18 +5332,12 @@ def _entry_files(work_dir: Path, finding: Finding) -> list[str]:
     for name, label in (("investigation.md", "investigation"), ("issue.json", "record")):
         if _plain_file(work_dir, fdir / name):
             links.append(f"[{label}](<{fdir / name}>)")
-    repro = work_dir / "repro"
-    if repro.is_dir() and not repro.is_symlink():
-        prefix = f"test_bug{finding.id}_"
-        files = [path for path in sorted(repro.glob(f"{prefix}*")) if _plain_file(work_dir, Path("repro") / path.name)]
-        outputs = [path for path in files if summary_view.is_output(path.name)]
-        links += [
-            f"[{path.name.removeprefix(prefix)}](<repro/{path.name}>)"
-            for path in files
-            if not summary_view.is_output(path.name)
-        ]
-        if outputs:
-            links.append(f"[logs ({len(outputs)})](<repro/>)")
+    prefix = f"test_bug{finding.id}_"
+    files = summary_view.reproduction_files(work_dir, finding.id)
+    for path in sorted(files, key=lambda p: summary_view.is_output(p.name)):
+        label = path.name.removeprefix(prefix).encode("utf-8", errors="replace").decode()
+        label = label.replace("[", "\\[").replace("]", "\\]").replace("\n", " ")
+        links.append(f"[{label}](<repro/{quote_from_bytes(os.fsencode(path.name))}>)")
     return links
 
 
@@ -5495,7 +5471,15 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
         else:
             rr = f" ({o.rr})" if o.rr else ""
             rendered_status = f"{status}{rr}"
-        title = re.sub(r"[\r\n]+", " ", str(o.finding.data.get("title", ""))).strip()
+        # A confirmed title describes the observed consequence, which can differ
+        # from the candidate hypothesis. Legacy workers only carry a candidate title.
+        title = " ".join(str(o.finding.data.get("title", "")).split()) or o.finding.id
+        current = summary_view.current_result(o.body)
+        headline = re.match(r"\s*- \*\*Title\*\*:[ \t]*([^\r\n]+)", current)
+        body = o.body
+        if headline and headline[1].strip():
+            title = " ".join(headline[1].split())
+            body = o.body[: len(o.body) - len(current)] + current[headline.end() :]
         lines.append(f"## Entry {o.bug_no}: {title}")
         lines.append("")
         lines.append(f"- **Finding ID**: {o.finding.id}")
@@ -5506,10 +5490,14 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
             lines.append(f"- **Debate**: {verdict} in {o.rounds} round(s)")
             if _plain_file(work_dir, Path("confirmation") / o.finding.id / "debate.md"):
                 files.append(f"[debate](<confirmation/{o.finding.id}/debate.md>)")
+        rendered = _rendered_entry_body(body, work_dir)
+        if not rendered.startswith("- **Source**:"):
+            lines.append("")
+        lines.append(rendered)
         if files:
-            lines.append(f"- **Files**: {' · '.join(files)}")
-        lines.append("")
-        lines.append(_rendered_entry_body(o.body, work_dir))
+            if not re.search(r"(?im)^#{3,6} Supporting evidence[ \t]*$", unfenced(rendered)):
+                lines += ["", "### Supporting evidence"]
+            lines += ["", f"- **Files**: {' · '.join(files)}"]
         lines.append("")
         lines.append("---")
         lines.append("")

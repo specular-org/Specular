@@ -1021,7 +1021,9 @@ def render_summary(
         "## Reports",
         "",
         *_report_links(
-            work_dir, complete=state.run_complete, classification_skipped=CLASSIFICATION_SKIPPED_LIMIT in limits
+            work_dir,
+            complete=state.run_complete,
+            classification_skipped=CLASSIFICATION_SKIPPED_LIMIT in state.validation_limits,
         ),
     ]
     if work_dir is not None and _safe_regular_file(work_dir, work_dir / "index.md"):
@@ -1104,6 +1106,8 @@ def _coverage_limits(state: TargetState) -> tuple[str, ...]:
     recorded their work before."""
     ran = {key for key in state.phases if _phase_recorded(state.phases.get(key))}
     hidden = {text for text, phases in SKIPPED_STAGE_LIMITS.values() if ran & set(phases)}
+    if not state.findings_summary_enabled:
+        hidden.discard(CLASSIFICATION_SKIPPED_LIMIT)
     return tuple(limit for limit in state.validation_limits if limit not in hidden)
 
 

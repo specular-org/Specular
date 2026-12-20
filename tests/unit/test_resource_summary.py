@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import cast
 from unittest import mock
 
-from specular import summary_view
+from specular import finding_reports, summary_view
 from specular.resource_summary import (
     FINDINGS_SUMMARY_FILENAME,
     INVOCATION_DIRNAME,
@@ -1264,9 +1264,12 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
 
         text = self.summary(self.work_dir)
         self.assertIn("- Run status: **Complete**", text)
-        # No severity or prior report is recorded, so the title is followed by the agent's sentences.
-        self.assertIn("# demo — 1 confirmed bug\n\nThe run reproduced one issue and found one mitigated issue.", text)
-        self.assertIn("| ID | Severity | Finding | Prior report |", text)
+        # Missing prior-report metadata cannot establish novelty.
+        self.assertIn(
+            "# demo — 1 confirmed bug\n\n**1 with unknown prior-report status**\n\nThe run reproduced one issue and found one mitigated issue.",
+            text,
+        )
+        self.assertIn("| ID | Severity | Finding | Reproduction |", text)
         self.assertIn("| [F-1](confirmed-bugs.md#entry-1) | — | Delayed update | — |", text)
         self.assertNotIn("A delayed update can replace current state.", text)
         self.assertIn("## Validation limits\n\n- The reproduction used a public API with controlled timing.", text)
@@ -1282,7 +1285,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn("- [Severity report](bug-severity.md)", text)
         headings = [
             "# demo — 1 confirmed bug",
-            "## Bugs",
+            "## Bugs with unknown prior-report status",
             "## Validation limits",
             "## What Specular checked",
             "## Reports",
@@ -1481,8 +1484,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         # The title is whatever the agent wrote after the ID, punctuation included.
         self.assertIn("| [MC-1](confirmed-bugs.md#entry-1) | — | another title | — |", text)
         self.assertIn(
-            "## Other defects\n\n- [CR-2](confirmed-bugs.md#entry-2) — \\[title punctuation changed\\]. "
-            "Status: real, but another mechanism currently hides its effect.",
+            "| [CR-2](confirmed-bugs.md#entry-2) | Masked | — | \\[title punctuation changed\\] | ",
             text,
         )
         self.assertIn("- Anything supported by the report.", text)
@@ -1570,6 +1572,8 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         )
         record = self.work_dir / "confirmation" / "MC-1"
         record.mkdir(parents=True)
+        (self.work_dir / "repro").mkdir()
+        (self.work_dir / "repro/test_bugMC-1_vote.sh").write_text("run")
         (record / "issue.json").write_text(
             json.dumps(
                 {
@@ -1595,14 +1599,15 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.complete_run()
 
         text = self.summary(self.work_dir)
-        # The title has the total; the line below it adds only severity and prior reports.
         self.assertIn(
-            "# demo — 2 confirmed bugs\n\n**1 Critical · 1 Medium** · 1 reported upstream but unfixed\n\n"
-            "Two bugs remain.\n\n## Bugs\n\n"
-            "| ID | Severity | Finding | Conditions | Test | Prior report |\n"
+            "# demo — 2 confirmed bugs\n\n**1 newly identified · 1 reported upstream but unfixed**\n\n"
+            "1 Critical · 1 Medium\n\nTwo bugs remain.\n\n## Newly identified bugs\n\n"
+            "| ID | Severity | Finding | Reproduction |\n"
+            "|---|---|---|---|\n"
+            "| [CR-2](confirmed-bugs.md#entry-2-snapshot-skips-commit) | Critical | Commits can be lost | — |\n\n"
+            "## Previously reported, unfixed bugs\n\n"
+            "| ID | Severity | Finding | Reproduction | Test | Prior report |\n"
             "|---|---|---|---|---|---|\n"
-            "| [CR-2](confirmed-bugs.md#entry-2-snapshot-skips-commit) | Critical | Commits can be lost | — | — "
-            "| None found |\n"
             "| [MC-1](confirmed-bugs.md#entry-1-stale-vote-survives-restart) | Medium | A node can vote twice in one term "
             "| needed controlled timing | [vote.sh](<repro/test_bugMC-1_vote.sh>) "
             "| [#48](<https://github.com/acme/raft/issues/48>) · Unfixed |\n",
@@ -1611,13 +1616,13 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertNotIn("MC-1.log", text)
         self.assertNotIn("Two leaders", text)
         self.assertIn(
-            "## Other results\n\n- Ruled out (not a bug): [CR-3](confirmed-bugs.md#entry-3-heartbeat-looks-late)\n",
+            "## Other results\n\n- 1 ruled out — [CR-3](confirmed-bugs.md#entry-3-heartbeat-looks-late)\n",
             text,
         )
         self.assertIn("## Validation limits\n\n- Single machine only.", text)
         self.assertIn("- 3 candidate findings reviewed (1 from model checking, 2 from code review).", text)
 
-    def test_dropped_findings_are_not_counted_as_ruled_out_and_tables_stay_narrow(self) -> None:
+    def test_dropped_findings_are_separate_and_titles_preserve_qualifiers(self) -> None:
         self.work_dir.mkdir(parents=True)
         long_title = "A restarted follower votes twice " + "because the vote record is written late " * 4
         (self.work_dir / "confirmed-bugs.md").write_text(
@@ -1629,7 +1634,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         (record / "issue.json").write_text(
             json.dumps({"id": "MC-1", "sites": [f"src/raft/node{n}.go:handle" for n in range(5)]})
         )
-        # A fragment from an older classifier repeats the long report title; it is cut to fit the table.
+        # Even with an older classifier, preserve the complete trigger conditions.
         (self.work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
             f"One bug.\n\n## Findings\n\n- **MC-1 — {long_title}** — Status: `REPRODUCED`. Impact: Two leaders.\n"
             "- Other dispositions: 2.\n\n## Validation limits\n\nNone.\n"
@@ -1639,17 +1644,16 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.complete_run()
 
         text = self.summary(self.work_dir)
-        self.assertIn("# demo — 1 confirmed bug\n\nOne bug.\n\n## Bugs", text)
+        self.assertIn("One bug.\n\n## Bugs with unknown prior-report status", text)
         self.assertIn(
             "## Other results\n\n"
-            "- Already reported upstream, so not re-tested: [CR-2](confirmed-bugs.md#entry-2-known-race)\n"
-            "- Ruled out (not a bug): [CR-3](confirmed-bugs.md#entry-3-not-a-race)\n",
+            "- 1 already reported upstream, so not re-tested — [CR-2](confirmed-bugs.md#entry-2-known-race)\n"
+            "- 1 ruled out — [CR-3](confirmed-bugs.md#entry-3-not-a-race)\n",
             text,
         )
         row = next(line for line in text.splitlines() if line.startswith("| [MC-1]"))
         title = row.split(" | ")[2]
-        self.assertTrue(title.endswith("…"))
-        self.assertLessEqual(len(title), 90)
+        self.assertEqual(title, long_title.strip())
         self.assertNotIn("## Validation limits", text)
 
     def test_stage_skip_lines_are_dropped_for_stages_that_recorded_work(self) -> None:
@@ -2108,7 +2112,7 @@ class SummaryViewParts(unittest.TestCase):
         }
         for (number, title), anchor in cases.items():
             with self.subTest(title=title):
-                self.assertEqual(summary_view.entry_anchor(number, title), anchor)
+                self.assertEqual(finding_reports.entry_anchor(number, title), anchor)
 
     def test_prior_report_reads_the_last_novelty_claim(self) -> None:
         cases = {
@@ -2130,15 +2134,23 @@ class SummaryViewParts(unittest.TestCase):
             "- **Novelty**: KNOWN-fixed (**https://github.com/a/b/pull/7**)": summary_view.Prior(
                 "KNOWN", "https://github.com/a/b/pull/7", True
             ),
+            "- **Novelty**: PARTIALLY KNOWN (cite: https://github.com/a/b/issues/9; known: x; new: y)": (
+                summary_view.Prior("PARTIALLY KNOWN", "https://github.com/a/b/issues/9")
+            ),
+            "- **Novelty**: PARTIALLY KNOWN": summary_view.Prior("UNKNOWN"),
             "no claim": None,
         }
         for block, prior in cases.items():
             with self.subTest(block=block):
-                self.assertEqual(summary_view._prior(block), prior)
+                self.assertEqual(summary_view.prior_report(block), prior)
         self.assertEqual(
             summary_view._prior_label(summary_view.Prior("KNOWN", "https://x.test/r")), "[Reported](<https://x.test/r>)"
         )
         self.assertEqual(summary_view._prior_label(summary_view.Prior("KNOWN")), "Reported")
+        self.assertEqual(
+            summary_view._prior_label(summary_view.Prior("PARTIALLY KNOWN", "https://github.com/a/b/issues/9")),
+            "[#9](<https://github.com/a/b/issues/9>) · Partly reported",
+        )
 
     def test_fragment_items_the_validator_accepts_keep_their_title_and_caveat(self) -> None:
         report = (
@@ -2199,11 +2211,12 @@ class SummaryViewParts(unittest.TestCase):
         )
         lines = summary_view.render(summary_view.FindingsView((finding,), None, ()))
         self.assertIn(
-            "- [CR-4](confirmed-bugs.md#entry-3-timer-restarts) · High — Elections can take longer. "
-            "Status: real, but another mechanism currently hides its effect. Randomized timeouts limit the delay.",
+            "| [CR-4](confirmed-bugs.md#entry-3-timer-restarts) | Masked | High | Elections can take longer "
+            "| randomized timeouts limit the delay |",
             lines,
         )
-        self.assertIn("No bugs were confirmed.", lines)
+        self.assertIn("## Other findings", lines)
+        self.assertNotIn("## Newly identified bugs", lines)
 
 
 if __name__ == "__main__":

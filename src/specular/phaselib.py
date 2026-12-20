@@ -49,7 +49,12 @@ from specular.adapters.utils.switches import on as switch_on
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC, TRANSIENT_FAILURE_RC
 from specular.agent_config import codex_profile_name_error
 from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES
-from specular.finding_reports import clear_classification, severity_report_issue, without_severity_fields
+from specular.finding_reports import (
+    clear_classification,
+    render_severity,
+    severity_report_issue,
+    without_severity_fields,
+)
 from specular.notes import notes_section
 from specular.output_index import BYOM_REPORT_FILENAME, PIPELINE_LOG_ENV, is_safe_target_name, write_target_index
 from specular.policy_recovery import Ladder, Step
@@ -3244,6 +3249,13 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                                 report.replace(work / "bug-severity.invalid.md")
                             except OSError as exc:
                                 issues.append(f"cannot set aside invalid report: {exc}")
+                        else:
+                            rendered = render_severity(report_text, confirmed_text)
+                            if rendered != report_text:
+                                try:
+                                    _atomic_write(work, report, rendered)
+                                except OSError as exc:
+                                    issues.append(f"cannot publish severity report: {exc}")
 
             fragment_issue: str | None = None
             fragment = ws.work_dir(name) / ".summary-findings.md"
@@ -3317,9 +3329,9 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                 text = report.read_text(errors="replace")  # bash grep is byte-safe
                 total = _grep_num(text, "- Total entries:")
                 bugs = _grep_num(text, "- Reproduced bugs:")
-                findings = _grep_num(text, "- Masked or environment-limited findings:")
-                if findings == "?":  # the label before 2026-12
-                    findings = _grep_num(text, "- Severity-bearing findings:")
+                findings = _grep_num(text, "- Severity-bearing findings:")
+                if findings == "?":
+                    findings = _grep_num(text, "- Masked or environment-limited findings:")
                 critical = _grep_num(text, "- Critical:")
                 high = _grep_num(text, "- High:")
                 medium = _grep_num(text, "- Medium:")

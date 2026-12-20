@@ -783,7 +783,7 @@ echo '{"installed": []}'
         self.assertIn("- Run status: **Complete**", summary)
         self.assertIn("No impact-bearing findings were recorded.", summary)
         self.assertIn("# footest — no confirmed bugs", summary)
-        self.assertIn("## Bugs", summary)
+        self.assertNotIn("## Newly identified bugs", summary)
         # The fixture records no run-wide limits, so the section is left out.
         self.assertNotIn("## Validation limits", summary)
         self.assertIn("## Reports", summary)
@@ -894,10 +894,10 @@ echo '{"installed": []}'
         self.assertNotIn("run.json", run_index)
         self.assertNotIn("tlc-resources.json", run_index)
 
-        self.assertIn("# footest Results", target_index)
-        self.assertIn("## Final Reports", target_index)
+        self.assertIn("# footest — Output Index", target_index)
+        self.assertIn("## Reports", target_index)
         self.assertIn("[Summary](summary.md)", target_index)
-        self.assertIn("## Supporting Analysis", target_index)
+        self.assertIn("## Analysis and modeling", target_index)
         self.assertIn("Modeling brief: Not available", target_index)
         self.assertIn("[pipeline.log](../../pipeline.log)", target_index)
         self.assertNotIn("## Reviews", target_index)
@@ -925,9 +925,9 @@ echo '{"installed": []}'
         self.assertIn("| beta | [Open results](beta/.specular-output/index.md) |", run_index)
         alpha = (run / "alpha" / ".specular-output" / "index.md").read_text()
         beta = (run / "beta" / ".specular-output" / "index.md").read_text()
-        self.assertIn("# alpha Results", alpha)
+        self.assertIn("# alpha — Output Index", alpha)
         self.assertNotIn("beta", alpha)
-        self.assertIn("# beta Results", beta)
+        self.assertIn("# beta — Output Index", beta)
         self.assertNotIn("alpha", beta)
         self.assertTrue((run / "alpha" / ".specular-output" / "summary.md").is_file())
         self.assertTrue((run / "beta" / ".specular-output" / "summary.md").is_file())
@@ -1130,9 +1130,9 @@ echo '{"installed": []}'
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
         index = (work / ".specular-output" / "index.md").read_text()
-        self.assertIn("# nocase Results", index)
-        self.assertIn("## Final Reports", index)
-        self.assertIn("## Supporting Analysis", index)
+        self.assertIn("# nocase — Output Index", index)
+        self.assertIn("## Reports", index)
+        self.assertIn("## Analysis and modeling", index)
         self.assertNotIn("# Specular Run", index)
         self.assertIn("[pipeline.log](pipeline.log)", index)
         self.assertTrue((work / ".specular-output" / "summary.md").is_file())
@@ -1148,7 +1148,7 @@ echo '{"installed": []}'
         target_index = (target_dir / "index.md").read_text()
         pipeline_log = work / ".specular-output" / "pipeline.log"
         relative_log = os.path.relpath(pipeline_log, start=target_dir).replace(os.sep, "/")
-        self.assertIn("# footest Results", target_index)
+        self.assertIn("# footest — Output Index", target_index)
         self.assertIn(f"[pipeline.log]({relative_log})", target_index)
         self.assertTrue((target_dir / "pipeline-summary.md").is_file())
         self.assertTrue((target_dir / "summary.md").is_file())
@@ -1174,8 +1174,8 @@ echo '{"installed": []}'
         self.assertIn("# Specular Run", run_index)
         self.assertIn("[Open results](../alpha/.specular-output/index.md)", run_index)
         self.assertIn("[Open results](../beta/.specular-output/index.md)", run_index)
-        self.assertIn("# alpha Results", (work / "alpha" / ".specular-output" / "index.md").read_text())
-        self.assertIn("# beta Results", (work / "beta" / ".specular-output" / "index.md").read_text())
+        self.assertIn("# alpha — Output Index", (work / "alpha" / ".specular-output" / "index.md").read_text())
+        self.assertIn("# beta — Output Index", (work / "beta" / ".specular-output" / "index.md").read_text())
 
     # ── batch (scheduler) dry-run ────────────────────────────────────────────
     def test_batch_preflight_keeps_single_session_defaults_out_of_phased_jobs(self) -> None:
