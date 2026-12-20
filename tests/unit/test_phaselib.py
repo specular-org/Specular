@@ -665,7 +665,7 @@ class TestDryRunCommand(PhaseCase):
         self.assertNotIn("REPRODUCTION FAILED", guide)
         self.assertIn("- Total entries: N", guide)
         self.assertIn("- Reproduced bugs: N", guide)
-        self.assertIn("- Severity-bearing findings: N", guide)
+        self.assertIn("- Masked or environment-limited findings: N", guide)
         self.assertIn("- No-severity dispositions: N", guide)
         self.assertIn("## Findings summary", guide)
         self.assertIn("## Findings", guide)
@@ -5468,6 +5468,23 @@ class TestSummarize(PhaseCase):
                 )
             },
             "want": [f"{NAME}: entries=9  bugs=2 findings=2  C=1 H=1 M=1 L=1  dispositions=5"],
+        },
+        {
+            "name": "bug_classification/severity-current-label",
+            "phase": "bug_classification",
+            "files": {
+                "bug-severity.md": (
+                    "- Total entries: 4\n"
+                    "- Reproduced bugs: 2\n"
+                    "- Masked or environment-limited findings: 1\n"
+                    "- Critical: 1\n"
+                    "- High: 1\n"
+                    "- Medium: 0\n"
+                    "- Low: 1\n"
+                    "- No-severity dispositions: 1\n"
+                )
+            },
+            "want": [f"{NAME}: entries=4  bugs=2 findings=1  C=1 H=1 M=0 L=1  dispositions=1"],
         },
         {
             "name": "bug_classification/no-report",

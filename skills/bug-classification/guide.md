@@ -83,7 +83,7 @@ Write to `<work_dir>/bug-severity.md` with exactly this structure:
 - **Finding** column: copy the stable finding id from the matching `Finding` table row or `- **Finding ID**:` field.
 - **Status** column: copy the entry's `Status` field verbatim, including an RR suffix or defer reason when present. Categorize it by its leading canonical status token.
 - **Severity** column: one of `Critical` / `High` / `Medium` / `Low` for `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; exactly `—` for every disposition status.
-- **Reasoning** column: for a bug/finding, name the consequence and trigger surface; for a disposition, briefly state why it has no severity. Avoid restating the entry verbatim.
+- **Reasoning** column: for a bug/finding, name the consequence and trigger surface; for a disposition, briefly state why it has no severity. At most 50 words: the table is read by people, and the full analysis is already in `confirmed-bugs.md`. Avoid restating the entry verbatim.
 
 Use the exact field names and table columns above. Escape any literal pipe in Reasoning as `\|`. For zero entries, keep the table header and separator and set all counts to zero.
 

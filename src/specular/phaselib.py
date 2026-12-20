@@ -3317,7 +3317,9 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                 text = report.read_text(errors="replace")  # bash grep is byte-safe
                 total = _grep_num(text, "- Total entries:")
                 bugs = _grep_num(text, "- Reproduced bugs:")
-                findings = _grep_num(text, "- Severity-bearing findings:")
+                findings = _grep_num(text, "- Masked or environment-limited findings:")
+                if findings == "?":  # the label before 2026-12
+                    findings = _grep_num(text, "- Severity-bearing findings:")
                 critical = _grep_num(text, "- Critical:")
                 high = _grep_num(text, "- High:")
                 medium = _grep_num(text, "- Medium:")

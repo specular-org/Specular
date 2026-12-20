@@ -24,6 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DETAIL_LIMIT = 10
+TITLE_LIMIT = 90  # characters of a bug title shown in a table
+WHERE_LIMIT = 3  # code locations listed for one bug
+NONE = "—"  # a value that does not apply
 
 IMPACT_STATUSES = ("REPRODUCED", "ENV_LIMITED", "MASKED")
 _SEVERITIES = ("Critical", "High", "Medium", "Low")
@@ -51,7 +54,7 @@ _LONG_STATUS = {
 }
 _OTHER_STATUS = {
     "FALSE POSITIVE": "ruled out (not a bug)",
-    "DROPPED": "dropped (duplicate or out of scope)",
+    "DROPPED": "already reported upstream, so not re-tested",
     "NEEDS MORE INFO": "unresolved: needs more information",
     "PENDING REPAIR": "unresolved: waiting for a model repair",
     "DEFERRED": "unresolved: the repair loop ran out of rounds",
@@ -157,6 +160,14 @@ def load(work_dir: Path, read: Reader, fragment: str | None) -> FindingsView | N
 # ── rendering ────────────────────────────────────────────────────────────────
 
 
+def short_title(title: str, limit: int = TITLE_LIMIT) -> str:
+    """One line, cut at a word boundary so a table stays readable; full titles appear elsewhere."""
+    one_line = " ".join(title.split())
+    if len(one_line) <= limit:
+        return one_line
+    return one_line[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:(") + "…"
+
+
 def status_label(status: str) -> str:
     """The plain result name a reader sees for one disposition."""
     if status in _SHORT_STATUS:
@@ -200,8 +211,7 @@ def render(view: FindingsView) -> list[str]:
     if others:
         lines += ["## Other results", ""]
         for finding in others:
-            label = _OTHER_STATUS.get(finding.status, finding.status.lower())
-            lines.append(f"- **{_inline(finding.id)}** {_inline(finding.title)}: {label}.")
+            lines.append(f"- **{_inline(finding.id)}** — {status_label(finding.status)}: {_inline(finding.title)}")
         lines.append("")
 
     lines += ["## Validation limits", ""]
@@ -235,7 +245,9 @@ def _counts_line(view: FindingsView) -> str:
         parts.append(f"**{len(confirmed)} confirmed {'bug' if len(confirmed) == 1 else 'bugs'}**{breakdown}")
         known = sum(finding.upstream is not None for finding in confirmed)
         if known:
-            parts.append(f"{known} already reported upstream")
+            parts.append(
+                "already reported upstream" if len(confirmed) == 1 else f"{known} of them already reported upstream"
+            )
     else:
         parts.append("**No confirmed bugs**")
     for status, singular, plural in (
@@ -252,9 +264,12 @@ def _counts_line(view: FindingsView) -> str:
     unresolved = view.count("NEEDS MORE INFO", "PENDING REPAIR", "DEFERRED", "INCOMPLETE")
     if unresolved:
         parts.append(f"{unresolved} unresolved")
-    ruled_out = view.count("FALSE POSITIVE", "DROPPED")
+    ruled_out = view.count("FALSE POSITIVE")
     if ruled_out:
         parts.append(f"{ruled_out} ruled out")
+    dropped = view.count("DROPPED")
+    if dropped:
+        parts.append(f"{dropped} not re-tested because already reported upstream")
     return " · ".join(parts)
 
 
@@ -266,10 +281,10 @@ def _bug_table(findings: Iterable[Finding]) -> list[str]:
             + " | ".join(
                 (
                     _cell(finding.id),
-                    _cell(finding.severity or "-"),
+                    _cell(finding.severity or NONE),
                     _SHORT_STATUS.get(finding.status, finding.status),
-                    _cell(finding.title),
-                    f"`{_code(_short_site(finding.sites[0]))}`" if finding.sites else "-",
+                    _cell(short_title(finding.title)),
+                    f"`{_code(_short_site(finding.sites[0]))}`" if finding.sites else NONE,
                     _upstream_label(finding.upstream),
                 )
             )
@@ -291,7 +306,11 @@ def _bug_details(finding: Finding) -> list[str]:
     if finding.trigger:
         lines += [f"**When.** {_inline(finding.trigger)}", ""]
     if finding.sites:
-        lines += ["**Where.** " + ", ".join(f"`{_code(site)}`" for site in finding.sites), ""]
+        shown = ", ".join(f"`{_code(site)}`" for site in finding.sites[:WHERE_LIMIT])
+        more = len(finding.sites) - WHERE_LIMIT
+        if more > 0:
+            shown += f", and {more} more"
+        lines += [f"**Where.** {shown}", ""]
     evidence = []
     if finding.evidence:
         evidence.append(_inline(finding.evidence))
@@ -479,7 +498,7 @@ def _short_site(site: str) -> str:
 
 def _upstream_label(url: str | None) -> str:
     if url is None:
-        return "-"
+        return NONE
     match = re.search(r"github\.com/([^/\s]+)/([^/\s]+)/(?:issues|pull)/(\d+)", url)
     return f"{match.group(1)}/{match.group(2)}#{match.group(3)}" if match else "yes"
 

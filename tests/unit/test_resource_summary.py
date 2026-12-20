@@ -1264,7 +1264,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn("- Run status: **Complete**", text)
         self.assertIn("# demo: 1 bug confirmed\n\n**1 confirmed bug**\n", text)
         self.assertIn("The run reproduced one issue and found one mitigated issue.", text)
-        self.assertIn("| F-1 | - | Confirmed | F-1 | - | - |", text)
+        self.assertIn("| F-1 | — | Confirmed | F-1 | — | — |", text)
         self.assertIn("**What goes wrong.** A delayed update can replace current state.", text)
         self.assertIn("## Validation limits\n\n- The reproduction used a public API with controlled timing.", text)
         self.assertIn("\n## What Specular checked\n\n", text)
@@ -1478,8 +1478,8 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
 
         text = self.summary(self.work_dir)
         self.assertIn("the severity field and Level 3 cache are domain terms.", text)
-        self.assertIn("| MC-1 | - | Confirmed | MC-1 | - | - |", text)
-        self.assertIn("| CR-2 | - | Masked | CR-2 | - | - |", text)
+        self.assertIn("| MC-1 | — | Confirmed | MC-1 | — | — |", text)
+        self.assertIn("| CR-2 | — | Masked | CR-2 | — | — |", text)
         self.assertIn("- Anything supported by the report.", text)
 
     def test_fragment_identity_or_status_conflicts_are_hidden(self) -> None:
@@ -1593,11 +1593,11 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         text = self.summary(self.work_dir)
         self.assertIn(
             "# demo: 2 bugs confirmed\n\n"
-            "**2 confirmed bugs** (1 critical, 1 medium) · 1 already reported upstream · 1 ruled out\n\n"
+            "**2 confirmed bugs** (1 critical, 1 medium) · 1 of them already reported upstream · 1 ruled out\n\n"
             "Two bugs remain.",
             text,
         )
-        self.assertIn("| CR-2 | Critical | Confirmed | Snapshot skips commit | - | - |", text)
+        self.assertIn("| CR-2 | Critical | Confirmed | Snapshot skips commit | — | — |", text)
         self.assertIn(
             "| MC-1 | Medium | Confirmed | A restarted follower votes twice | `node.go:handleVote` | acme/raft#48 |",
             text,
@@ -1609,10 +1609,43 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn("**Evidence.** Exercised through the public API. Test: `repro/test_bugMC-1_vote.sh`", text)
         self.assertNotIn("MC-1.log", text)
         self.assertIn("**Already reported.** <https://github.com/acme/raft/issues/48>", text)
-        self.assertIn("- **CR-3** Heartbeat looks late: ruled out (not a bug).", text)
+        self.assertIn("- **CR-3** — Ruled out (not a bug): Heartbeat looks late", text)
         self.assertIn("## Validation limits\n\n- Single machine only.", text)
         self.assertIn(
             "- 3 candidate findings tested against the real code (1 from model checking, 2 from code review).", text
+        )
+
+    def test_dropped_findings_are_not_counted_as_ruled_out_and_tables_stay_narrow(self) -> None:
+        self.work_dir.mkdir(parents=True)
+        long_title = "A restarted follower votes twice " + "because the vote record is written late " * 4
+        (self.work_dir / "confirmed-bugs.md").write_text(
+            _confirmed_report(("MC-1", "REPRODUCED"), ("CR-2", "DROPPED"), ("CR-3", "FALSE POSITIVE"))
+            + f"\n## Entry 1: {long_title}\n\n## Entry 2: Known race\n\n## Entry 3: Not a race\n"
+        )
+        record = self.work_dir / "confirmation" / "MC-1"
+        record.mkdir(parents=True)
+        (record / "issue.json").write_text(
+            json.dumps({"id": "MC-1", "sites": [f"src/raft/node{n}.go:handle" for n in range(5)]})
+        )
+        (self.work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
+            "One bug.\n\n## Findings\n\n- **MC-1 — vote** — Status: `REPRODUCED`. Impact: Two leaders.\n"
+            "- Other dispositions: 2.\n\n## Validation limits\n\nNone.\n"
+        )
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        tracker.complete_run()
+
+        text = self.summary(self.work_dir)
+        self.assertIn("**1 confirmed bug** · 1 ruled out · 1 not re-tested because already reported upstream\n", text)
+        self.assertIn("- **CR-2** — Already reported upstream, so not re-tested: Known race", text)
+        row = next(line for line in text.splitlines() if line.startswith("| MC-1 |"))
+        title = row.split(" | ")[3]
+        self.assertTrue(title.endswith("…"))
+        self.assertLessEqual(len(title), 90)
+        self.assertIn(f"### MC-1. {' '.join(long_title.split())}", text)
+        self.assertIn(
+            "**Where.** `src/raft/node0.go:handle`, `src/raft/node1.go:handle`, `src/raft/node2.go:handle`, and 2 more",
+            text,
         )
 
     def test_stage_skip_lines_are_dropped_for_stages_that_recorded_work(self) -> None:

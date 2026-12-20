@@ -25,8 +25,7 @@ INDEX_FILENAME = "index.md"
 BYOM_REPORT_FILENAME = "byom-modification-report.md"
 PIPELINE_LOG_ENV = "SPECULAR_PIPELINE_LOG"
 _NOT_AVAILABLE = "Not available"
-_NONE = "—"
-_TITLE_LIMIT = 110
+_NONE = summary_view.NONE
 
 
 @dataclass(frozen=True)
@@ -186,13 +185,6 @@ def _findings_view(work_dir: Path) -> summary_view.FindingsView | None:
     return summary_view.load(work_dir, read, None)
 
 
-def _short_title(title: str) -> str:
-    one_line = " ".join(title.split())
-    if len(one_line) <= _TITLE_LIMIT:
-        return one_line
-    return one_line[: _TITLE_LIMIT - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
-
-
 def _confirmation_rows(work_dir: Path) -> list[str]:
     """One row per finding, in the summary's order: bugs by severity, then other results."""
     files: dict[str, list[str]] = {}
@@ -224,10 +216,10 @@ def _confirmation_rows(work_dir: Path) -> list[str]:
     for finding in ordered:
         listed.add(finding.id)
         severity = finding.severity if finding.impact_bearing and finding.severity else _NONE
-        evidence = " · ".join(files.get(finding.id, [])) or _NONE
+        evidence = " · ".join(files.get(finding.id, [])) or _NOT_AVAILABLE
         rows.append(
             f"| {_markdown_text(finding.id)} | {_markdown_text(summary_view.status_label(finding.status))} | "
-            f"{_markdown_text(severity)} | {_markdown_text(_short_title(finding.title))} | {evidence} |"
+            f"{_markdown_text(severity)} | {_markdown_text(summary_view.short_title(finding.title))} | {evidence} |"
         )
     # Findings without a report row yet (an unfinished confirmation) keep their evidence links.
     for finding_id, links in files.items():
@@ -274,6 +266,19 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
         "",
         "> Availability means that a document exists. It does not imply review approval",
         "> or confirmation of every finding.",
+    ]
+    confirmation_rows = _confirmation_rows(work_dir)
+    if confirmation_rows:
+        lines += [
+            "",
+            "## Findings",
+            "",
+            "| Finding | Result | Severity | Bug | Evidence |",
+            "|---|---|---|---|---|",
+            *confirmation_rows,
+        ]
+
+    lines += [
         "",
         "## Supporting Analysis",
         "",
@@ -313,17 +318,6 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
         if shown:
             step += 1
             lines.append(f"| {step} | {' · '.join(shown)} | {description} |")
-
-    confirmation_rows = _confirmation_rows(work_dir)
-    if confirmation_rows:
-        lines += [
-            "",
-            "## Findings",
-            "",
-            "| Finding | Result | Severity | Bug | Evidence |",
-            "|---|---|---|---|---|",
-            *confirmation_rows,
-        ]
 
     technical: list[str] = []
     models = [

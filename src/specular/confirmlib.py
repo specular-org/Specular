@@ -5427,13 +5427,20 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
     # only triggerable in production (env-limited), or a real anomaly whose
     # consequence a safeguard currently masks. Reported separately so they are
     # neither miscounted as bugs nor lost as false positives.
-    lines.append(f"Masked live findings: {len(masked)}")
-    lines.append(f"Env-limited findings: {len(env_limited)}")
-    lines.append(f"False positives: {status_counts['FALSE POSITIVE']}")
-    lines.append(f"Dropped: {status_counts['DROPPED']}")
-    lines.append(f"Needs more info: {status_counts['NEEDS MORE INFO']}")
+    # Zero counts are left out for readers; the Dispositions line below still
+    # states every category. Pending repair and Deferred always stay, because the
+    # repair loop rewrites those two lines in place.
+    optional_counts = (
+        ("Masked live findings", len(masked)),
+        ("Env-limited findings", len(env_limited)),
+        ("False positives", status_counts["FALSE POSITIVE"]),
+        ("Dropped", status_counts["DROPPED"]),
+        ("Needs more info", status_counts["NEEDS MORE INFO"]),
+    )
+    lines += [f"{label}: {count}" for label, count in optional_counts if count]
     lines.append(f"Pending repair: {status_counts['PENDING REPAIR']}")
-    lines.append(f"Incomplete: {len(incomplete)}")
+    if incomplete:
+        lines.append(f"Incomplete: {len(incomplete)}")
     lines.append(f"Deferred: {deferred_count}")
     lines.append(f"Total disposition entries: {len(outcomes)}")
     lines.append(

@@ -3535,11 +3535,13 @@ class Pipeline:
                 "",
                 f"Updated: {_date_iseconds()}",
                 "",
-                "| Request | Bug | Target | Status | Round |",
+                "| Request | Finding | Target | Status | Round |",
                 "|---------|-----|--------|--------|-------|",
             ]
             for f, is_deferred in files:
-                bug = rr_field(f, "bug_id").replace("|", "\\|")
+                # The stable finding ID matches every other report; older requests
+                # without one keep their "Bug N" label.
+                bug = (rr_field(f, "finding_id") or rr_field(f, "bug_id")).replace("|", "\\|")
                 target = rr_field(f, "target").replace("|", "\\|")
                 # Legacy versions moved an OPEN file into deferred/ without
                 # changing its frontmatter.  Location is authoritative for

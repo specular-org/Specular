@@ -3859,13 +3859,14 @@ class TestAggregate(ConfirmCase):
         cb = self._confirmed_bugs("VERDICT: MASKED")
         self.assertIn("Reproduced bugs: 0 = 0 NEW + 0 PARTIALLY KNOWN + 0 KNOWN-unfixed", cb)  # masked is NOT a bug
         self.assertIn("Masked live findings: 1", cb)  # it is a finding
-        self.assertIn("Env-limited findings: 0", cb)
+        self.assertNotIn("Env-limited findings", cb)  # zero counts are left out
+        self.assertIn("+ 0 env-limited + 1 masked +", cb)
         self.assertIn("| 1 | MC-1 | MASKED |", cb)
 
     def test_env_limited_counted_as_finding(self) -> None:
         cb = self._confirmed_bugs("VERDICT: ENV_LIMITED")
         self.assertIn("Env-limited findings: 1", cb)
-        self.assertIn("Masked live findings: 0", cb)
+        self.assertNotIn("Masked live findings", cb)
 
     def test_disposition_summary_is_exhaustive(self) -> None:
         ws = self.seed("T", [])

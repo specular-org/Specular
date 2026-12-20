@@ -301,14 +301,17 @@ class TestTargetIndex(OutputIndexCase):
         self.write(work_dir, "confirmation/MC-9/investigation.md")
 
         rendered = oi.render_target_index("demo", work_dir)
-        rows = [line for line in rendered.splitlines() if line.startswith("| ") and " | Result |" not in line]
-        rows = rows[rows.index(next(row for row in rows if row.startswith("| MC-3 "))) :]
+        findings = rendered.split("## Findings", 1)[1].split("\n## ", 1)[0]
+        rows = [line for line in findings.splitlines() if line.startswith("| ") and " | Result |" not in line]
+        self.assertLess(rendered.index("## Findings"), rendered.index("## Supporting Analysis"))
         self.assertEqual([row.split(" | ")[0] for row in rows], ["| MC-3", "| MC-1", "| CR-2", "| MC-4", "| MC-9"])
         self.assertTrue(rows[0].startswith("| MC-3 | Confirmed | Critical | Critical bug with a very long title"))
         self.assertIn("… | [investigation](confirmation/MC-3/investigation.md) |", rows[0])
-        self.assertEqual(rows[1], "| MC-1 | Confirmed | Medium | Medium bug | — |")
-        self.assertEqual(rows[2], "| CR-2 | Dropped (duplicate or out of scope) | — | Already reported | — |")
-        self.assertEqual(rows[3], "| MC-4 | Ruled out (not a bug) | — | Not a bug | — |")
+        self.assertEqual(rows[1], "| MC-1 | Confirmed | Medium | Medium bug | Not available |")
+        self.assertEqual(
+            rows[2], "| CR-2 | Already reported upstream, so not re-tested | — | Already reported | Not available |"
+        )
+        self.assertEqual(rows[3], "| MC-4 | Ruled out (not a bug) | — | Not a bug | Not available |")
         self.assertEqual(rows[4], "| MC-9 | — | — | — | [investigation](confirmation/MC-9/investigation.md) |")
 
 

@@ -2555,6 +2555,14 @@ class TestLedger(RRDirCase):
         self.assertIn("| RR-1 | DA-1 \\| pipes | SPEC_REPAIR | OPEN | 1 |", text)
         self.assertIn("| RR-2 | DA-2 | SPEC_REPAIR | CONSUMED | 3 |", text)
 
+    def test_ledger_names_the_finding_when_the_request_records_it(self) -> None:
+        request = make_rr(self.rr_dir, "RR-1", "CONSUMED", bug_id="Bug 3")
+        request.write_text(request.read_text().replace("bug_id: Bug 3", "finding_id: MC-3\nbug_id: Bug 3", 1))
+        self.p.regenerate_ledger()
+        text = (self.tmp / ".specular-output" / "spec" / "repair-ledger.md").read_text()
+        self.assertIn("| Request | Finding | Target | Status | Round |", text)
+        self.assertIn("| RR-1 | MC-3 | SPEC_REPAIR | CONSUMED | 1 |", text)
+
     def test_no_requests_no_ledger(self) -> None:
         self.p.regenerate_ledger()
         self.assertFalse((self.tmp / ".specular-output" / "spec" / "repair-ledger.md").exists())
