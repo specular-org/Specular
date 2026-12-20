@@ -3458,7 +3458,7 @@ class Pipeline:
         deferred = sum(status.startswith("DEFERRED") for status in statuses)
         pattern = re.compile(
             r"(?m)^((?:- )?Dispositions: .*? \+ )\d+ pending-repair"
-            r"( \+ \d+ incomplete)?(?: \+ \d+ deferred)?\s*$"
+            r"( \+ \d+ incomplete)?(?: \+ \d+ deferred)?[ \t]*$"
         )
         text = re.sub(r"(?m)^(- )?Pending repair: \d+[ \t]*$", rf"\g<1>Pending repair: {pending}", text, count=1)
         text = re.sub(r"(?m)^(- )?Deferred: \d+[ \t]*$", rf"\g<1>Deferred: {deferred}", text, count=1)

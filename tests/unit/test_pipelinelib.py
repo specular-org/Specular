@@ -3993,7 +3993,8 @@ class TestDeferredMoves(RRDirCase):
         text = report.read_text()
         self.assertIn("\n- Pending repair: 1\n", text)
         self.assertIn("\n- Deferred: 1\n", text)
-        self.assertIn("+ 1 pending-repair + 0 incomplete + 1 deferred\n", text)
+        # The blank line keeps the table from becoming part of the list item above it.
+        self.assertIn("+ 1 pending-repair + 0 incomplete + 1 deferred\n\n| Entry |", text)
         self.assertIn("\n- Dispositions: 2 total", text)
 
     def test_only_open_moves_consumed_stays_active(self) -> None:
