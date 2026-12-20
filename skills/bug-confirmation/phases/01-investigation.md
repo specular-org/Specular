@@ -38,20 +38,19 @@ Record what you find, verbatim, with cites. **Do NOT classify it bug/not-bug her
 
 ## Step 3: Known-status / precedent — the ONE allowed drop
 
-Classify the finding's novelty from the evidence Step 2 gathered. The test is
-whether the maintainers, reading our report, would say they already know about
-this defect.
+Classify the finding's novelty from the evidence Step 2 gathered, by how much of
+this defect is already on record:
 
-- **`KNOWN`** — an existing **issue / PR / CVE / advisory (or a prior Specular dataset entry) already reports this defect**, in any state: open, fixed, or closed without a fix (stale, not planned, won't fix). A report filed against another component or integration counts when it, or a PR linked to it, identifies the same root cause.
+- **`KNOWN`** — an existing **issue / PR / CVE / advisory (or a prior Specular dataset entry) already reports this defect**, in any state: open, fixed, or closed without a fix (stale, not planned, won't fix). A report filed against another component or integration counts when it, or a PR linked to it, identifies the same root cause, or when it describes the same trigger the finding uses, even without naming the root cause.
 - **`PARTIALLY KNOWN`** — part of the finding is already known and part is not:
   - the bug needs several defects, and an existing report covers some of them;
-  - the same wrong outcome has several trigger paths, and an existing report covers another path;
+  - the same wrong outcome has several trigger paths, and an existing report covers another path. The same wrong outcome means the same operation or state going wrong in the same way; a shared symptom class alone, such as data loss, a crash, or a deadlock, is not enough;
   - a report against another component describes the symptom but not the root cause, and the finding shows an independent trigger path;
   - a code comment or document describes this same failure (for example, a `TODO` / `FIXME` / "known issue" note that names it).
 
   Cite each report or comment, and state which part is known and which part is new.
 - **`NEW`** — none of the above. These do **not** make a finding known or partially known; cite them as evidence where relevant:
-  - a vague comment that does not describe this failure ("not thread-safe", "this might be unsafe", "we don't handle X yet");
+  - a vague comment that does not describe this failure ("not thread-safe", "this might be unsafe", "could be racy");
   - a "known limitation" note about a *different* aspect;
   - a same-shape precedent at a **different** field/message/step with its own consequence — re-verify EACH of the precedent's prerequisites at the new site; a matching shape alone is not the same bug;
   - you spotting the gap yourself.

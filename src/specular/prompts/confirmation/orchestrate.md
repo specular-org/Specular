@@ -58,7 +58,7 @@ If you cannot honestly answer these in the finding's favour, do NOT manufacture 
 | MC | `MASKED`, `ENV_LIMITED`, `PENDING REPAIR`, `NEEDS MORE INFO` | `FALSE POSITIVE`, `DROPPED` |
 | Code Review | `MASKED`, `ENV_LIMITED`, `FALSE POSITIVE`, `DROPPED`, `NEEDS MORE INFO` | `PENDING REPAIR` |
 
-`DROPPED` remains only for the code-review × already-reported pre-filter. Every honest outcome beats a fabricated `REPRODUCED`.
+`DROPPED` remains only for the code-review × `KNOWN` pre-filter. Every honest outcome beats a fabricated `REPRODUCED`.
 
 ## 3. Aggregate
 Write every finding's entry to {{report}} (one `repro/` test per non-dropped

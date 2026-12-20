@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Bug confirmation labels each bug's novelty `NEW`, `PARTIALLY KNOWN`, or `KNOWN`. A bug is partially known when part of it is already reported, such as one of the defects it needs or another path to the same wrong outcome. The search for existing reports now also covers open pull requests, issues closed without a fix, and reports filed against other components. `confirmed-bugs.md` counts partially known bugs separately.
+- Bug confirmation labels each bug's novelty `NEW`, `PARTIALLY KNOWN`, or `KNOWN`, and `confirmed-bugs.md` counts partially known bugs separately. A bug is partially known when part of it is already on record: one of the defects it needs, another path to the same wrong outcome, or a code comment that describes the same failure. Issues closed without a fix, and reports filed against another component that describe the same defect, now make a bug known; a code-review finding they already report is dropped before reproduction.
 
 ## [1.7.1] - 2026-12-19
 
