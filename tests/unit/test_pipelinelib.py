@@ -509,21 +509,6 @@ class TestResourceSummaryPipeline(TmpCwd):
             text=True,
         ).stdout.strip()
 
-    def test_skip_classification_clears_previous_reports_only_on_live_runs(self) -> None:
-        pipeline = make_pipeline(["footest|g|l|r"])
-        work = Path(pipeline.get_work_dir("footest"))
-        work.mkdir(parents=True, exist_ok=True)
-        for name in ("bug-severity.md", ".summary-findings.md", "confirmed-bugs.md"):
-            (work / name).write_text("old report")
-        pipeline.dry_run = True
-        pipeline.skip_phase4b(["footest"])
-        self.assertTrue((work / "bug-severity.md").exists())
-        pipeline.dry_run = False
-        pipeline.skip_phase4b(["footest"])
-        self.assertFalse((work / "bug-severity.md").exists())
-        self.assertFalse((work / ".summary-findings.md").exists())
-        self.assertTrue((work / "confirmed-bugs.md").exists())
-
     def test_grouped_phase_does_not_charge_targets_when_body_fails_before_a_launcher(self) -> None:
         pipeline = make_pipeline(["footest|g|l|r"])
         tracker = _FakeResourceSummary()

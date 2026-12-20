@@ -4038,12 +4038,6 @@ class Pipeline:
         )
         self.publish_repair_phase3_commit(round_, selected)
 
-    def skip_phase4b(self, names: list[str]) -> None:
-        log("Skipping Phase 4b (--skip-classification). Severity was not assessed.")
-        if not self.dry_run:
-            for name in names:
-                clear_classification(Path(self.get_work_dir(name)))
-
     def run_phase4b_classification(self) -> None:
         self._phase(
             "PHASE 4b: BUG CLASSIFICATION (severity tier assignment)",
@@ -4481,12 +4475,12 @@ class Pipeline:
                 out.append(line)
 
             severity = work_dir / "bug-severity.md"
-            if severity.is_file() and severity.stat().st_size > 0:
-                out.append(f"- **Phase 4b (Bug Classification)**: bug-severity.md written ({_wc_l(severity)} lines)")
-            elif severity.is_file():
-                out.append("- **Phase 4b (Bug Classification)**: empty (check log)")
-            else:
+            if self.skip_classification or not severity.is_file():
                 out.append("- **Phase 4b (Bug Classification)**: SKIPPED")
+            elif severity.stat().st_size > 0:
+                out.append(f"- **Phase 4b (Bug Classification)**: bug-severity.md written ({_wc_l(severity)} lines)")
+            else:
+                out.append("- **Phase 4b (Bug Classification)**: empty (check log)")
 
             out += ["", "**Logs:**"]
             # wart fix (step 7): the bash candidate list skipped the phase-2.5
@@ -4787,7 +4781,7 @@ class Pipeline:
                 self.wait_for_phase_quota("classify")
                 self.run_phase4b_classification()
         else:
-            self.skip_phase4b(names)
+            log("Skipping Phase 4b (--skip-classification)")
 
         if not self.dry_run and self.run_dir is not None:
             try:

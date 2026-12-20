@@ -1003,7 +1003,9 @@ def render_summary(
         "",
         "## Detailed reports",
         "",
-        *_report_links(work_dir, complete=state.run_complete),
+        *_report_links(
+            work_dir, complete=state.run_complete, classification_skipped=CLASSIFICATION_SKIPPED_LIMIT in limits
+        ),
         "",
         "## Resource usage",
         "",
@@ -1284,7 +1286,7 @@ def _fragment_finding_statuses(content: str, start: int, end: int) -> dict[str, 
     return statuses if status_fields == len(statuses) else None
 
 
-def _report_links(work_dir: Path | None, *, complete: bool) -> list[str]:
+def _report_links(work_dir: Path | None, *, complete: bool, classification_skipped: bool) -> list[str]:
     reports = (
         ("Confirmation report", "confirmed-bugs.md"),
         ("Severity report", "bug-severity.md"),
@@ -1302,6 +1304,8 @@ def _report_links(work_dir: Path | None, *, complete: bool) -> list[str]:
         lines.append("- [Incremental CI report](ci-report.md)")
     for label, filename in reports:
         if work_dir is not None and _safe_regular_file(work_dir, work_dir / filename):
+            if classification_skipped and filename == "bug-severity.md":
+                label = "Previous severity report"
             lines.append(f"- [{label}]({filename})")
         else:
             lines.append(f"- {label}: -")

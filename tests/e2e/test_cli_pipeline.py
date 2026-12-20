@@ -1098,6 +1098,29 @@ echo '{"installed": []}'
         self.assertTrue((work / ".specular-output" / "pipeline.log").is_file(), "legacy layout not written")
         self.assertFalse((root / "runs").exists(), "--no-isolate must not mint a run dir")
 
+    def test_no_isolate_skipping_confirmation_and_classification_preserves_reports(self) -> None:
+        root = self.specroot(case_dirs=())
+        work = self.workdir()
+        output = work / ".specular-output"
+        output.mkdir()
+        reports = {
+            "confirmed-bugs.md": "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n\n",
+            "bug-severity.md": EMPTY_SEVERITY,
+            ".summary-findings.md": "Earlier result.\n\n## Findings\n\n- Other dispositions: 0.\n\n## Validation limits\n\nNone.\n",
+        }
+        for name, content in reports.items():
+            (output / name).write_text(content)
+
+        proc = self.run_cli(root, ["run", "--no-isolate", *ALL_PHASE_SKIPS, "nocase"], cwd=work)
+
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for name, content in reports.items():
+            self.assertEqual((output / name).read_bytes(), content.encode())
+        self.assertIn("**Phase 4b (Bug Classification)**: SKIPPED", (output / "pipeline-summary.md").read_text())
+        summary = (output / "summary.md").read_text()
+        self.assertNotIn("Earlier result.", summary)
+        self.assertIn("[Previous severity report](bug-severity.md)", summary)
+
     def test_no_isolate_single_target_uses_one_detailed_index(self) -> None:
         root = self.specroot(case_dirs=())
         work = self.workdir()
