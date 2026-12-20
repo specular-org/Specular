@@ -44,7 +44,7 @@ For `ENV_LIMITED`, use the supported production consequence and name the environ
 
 For each entry in `confirmed-bugs.md`:
 
-1. Read the entry's Status and its available Impact, Description, Trigger scenario, Developer intent investigation, Reproduction result, and Recommendation fields.
+1. Read the entry's Status and its available Description, Trigger scenario, Developer intent investigation, Reproduction result, and Recommendation fields.
 2. If its status is `REPRODUCED`, `ENV_LIMITED`, or `MASKED`, identify the **worst observable consequence** the defect enables under realistic conditions. "Realistic" means: code path is reachable from the system's public interface, faults assumed are within the system's stated fault model, attacker capability (if Byzantine) is within the model's threat model.
 3. For those bugs/findings, explain in 1–2 sentences what triggers the consequence and why its impact warrants this tier. Include the scope or recovery behavior when it affects the decision. For `ENV_LIMITED`, cite the production-impact argument; for `MASKED`, name the mask.
 4. For every other status, use Severity `—` and briefly state that the Phase 4 disposition is not severity-bearing. Do not re-decide it.

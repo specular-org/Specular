@@ -64,6 +64,5 @@ findings JSON format. The top-level object uses
 carries `ledger_dispositions` (list, possibly empty).
 
 ## Output
-Omit severity, including ratings from older inputs.
 Write ONLY the JSON to `{{out}}` — MC candidates first, then ledger-row
 candidates, then Scenario candidates. Emit `"findings": []` if both sources are empty. Print nothing else.

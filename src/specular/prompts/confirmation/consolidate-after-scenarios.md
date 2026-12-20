@@ -34,7 +34,6 @@ findings JSON format. The top-level object uses
 `summary` (3-5 self-contained sentences), and `confirm_first_match`.
 
 ## Output
-Omit severity, including ratings from older inputs.
 Write ONLY the JSON to `{{out}}` — model-checking findings only; the dispatcher
 adds the earlier candidates. Emit `"findings": []` if there are no
 model-checking findings. Print nothing else.

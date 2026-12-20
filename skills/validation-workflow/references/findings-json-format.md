@@ -48,8 +48,6 @@ Phase 4 step 0 writes `spec/candidates.json` in this format with `generated_by: 
 
 ## Field rules
 
-Describe potential impact in `summary`. Omit `severity` from findings and consolidated candidates, even when an older input includes it. Final classification assigns severity after confirmation.
-
 Set the top-level boolean `workflow_complete` to `true` only when the required
 validation and hunting steps for the current model are finished. A safety run
 that used its time budget counts as a bounded check. Record inconclusive
