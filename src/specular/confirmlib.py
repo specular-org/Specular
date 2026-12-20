@@ -5172,6 +5172,7 @@ def _consolidate_after_scenarios(cfg: ConfirmConfig) -> None:
                 mc_src=mc_src,
                 scenario_candidates=str(wd / confirm_first.CANDIDATES),
                 scenario_report=str(wd / confirm_first.REPORT),
+                work_dir=str(wd),
                 out=str(raw),
                 validation_workflow_skill=prompt_skill_ids("validation-workflow"),
             )

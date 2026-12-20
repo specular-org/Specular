@@ -312,6 +312,7 @@ class TestAfterScenarios(Case):
         def run(_adapter: Path, prompt: str, prompt_file: Path, *_args: object, **_kwargs: object) -> tuple[int, str]:
             if Path(prompt_file).name == ".consolidate-after-scenarios.prompt.md":
                 self.assertIn(str(self.work / CF.REPORT), prompt)
+                self.assertIn(f"Paths inside that report are relative to `{self.work}`", prompt)
                 findings = [{**self.mc(fid), CF.MATCH_KEY: ids} for fid, ids in matches.items()]
                 (self.work / CF.MODEL_CANDIDATES).write_text(json.dumps({"findings": findings}))
                 return (0, "")
