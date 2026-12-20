@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -5785,6 +5786,7 @@ class TestRepoIsolation(ConfirmCase):
             self.assertEqual(first.status, "FALSE POSITIVE")
             self.assertEqual(json.loads((f.fdir / "verdict.json").read_text())["fingerprint"], original)
             self.assertIsNone(C._load_verdict(f, cfg))
+            cfg.clear_retry_runtime()  # the rerun below is a new Phase 4 run
             # Later bookkeeping and reloads must not rebind the old result.
             stored = C._load_stored_verdict(f)
             assert stored is not None
@@ -5994,7 +5996,7 @@ class TestRepoIsolation(ConfirmCase):
         self.assertIn("Specular snapshot of the source", prompt)
         self.assertEqual(source.read_text(), "original\n")
         self.assertFalse((repo / ".git").exists())
-        self.assertFalse(initial_tree.exists())
+        self.assertTrue(initial_tree.is_dir())  # kept for reproduction scripts
 
     def test_source_outside_a_commit_gets_isolated_snapshot_worktrees(self) -> None:
         for layout in ("plain", "uncommitted", "ignored", "ignored-parent"):
@@ -6224,8 +6226,11 @@ class TestRepoIsolation(ConfirmCase):
         self.assertTrue(C._is_shared_worktree_path(cfg, seen_repo))
         self.assertIn(C.WORKTREE_REQUEST, prompt)
         self.assertFalse((f.fdir / "worktree").exists())
-        self.assertFalse(seen_repo.exists())
-        self.assertEqual(self._worktree_list(repo), worktrees_before)
+        # Kept after the verdict: reproduction scripts may depend on it.
+        self.assertTrue(seen_repo.is_dir())
+        added = self._worktree_list(repo).removeprefix(worktrees_before)
+        self.assertEqual(added.count(b"worktree "), 1)
+        self.assertIn(os.fsencode(seen_repo), added)
 
     def test_worktree_created_on_demand_and_resumes_native_session(self) -> None:
         repo = self._repo()
@@ -6265,7 +6270,8 @@ class TestRepoIsolation(ConfirmCase):
         self.assertNotIn("Previous read-only turn log:", second_prompt)
         self.assertEqual((repo / "tracked.txt").read_text(), "base\n")
         self.assertEqual((second_repo / "tracked.txt").read_text(), "patched in worktree\n")
-        self.assertFalse(first_repo.exists())
+        self.assertTrue(first_repo.is_dir())
+        self.assertEqual((first_repo / "tracked.txt").read_text(), "base\n")
 
     def test_worktree_continuation_without_native_session_includes_fallback_context(self) -> None:
         repo = self._repo()
@@ -6433,7 +6439,7 @@ class TestRepoIsolation(ConfirmCase):
             ],
         )
 
-    def test_parallel_findings_share_one_read_only_worktree_and_clean_it_up(self) -> None:
+    def test_parallel_findings_share_one_read_only_worktree_and_keep_it(self) -> None:
         ws = self.seed(
             "T",
             [
@@ -6471,7 +6477,7 @@ class TestRepoIsolation(ConfirmCase):
         self.assertEqual(len(seen["MC-2"]), 2)
         self.assertEqual(seen["MC-1"][0].resolve(), seen["MC-2"][0].resolve())
         self.assertTrue(C._is_shared_worktree_path(cfg, seen["MC-1"][0]))
-        self.assertFalse(seen["MC-1"][0].exists())
+        self.assertTrue(seen["MC-1"][0].is_dir())
         self.assertFalse((ws.work_dir("T") / "confirmation" / "MC-1" / "worktree").exists())
         self.assertTrue((ws.work_dir("T") / "confirmation" / "MC-2" / "worktree").is_dir())
         self.assertEqual(
@@ -6564,6 +6570,73 @@ class TestRepoIsolation(ConfirmCase):
         self.assertIn("turn01_A.log", debate_text)
         self.assertNotIn("turn01_A-worktree.log", debate_text)
 
+    def test_read_only_repro_still_runs_after_confirmation_and_rerun_refreshes_snapshot(self) -> None:
+        ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
+        repo = _git_repo(Path(self.tmp) / "repo")
+        (repo / "example_math.py").write_text("def add(a, b):\n    return a - b\n")
+        self._commit(repo, "example_math.py")
+        script = ws.work_dir("T") / "repro" / "test_bugMC-1_sum.py"
+        seen: list[tuple[Path, str]] = []
+
+        def replay() -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-B", str(script)], capture_output=True, text=True, timeout=30)
+
+        def agent(*_args: object, **_kwargs: object) -> tuple[int, str]:
+            tree = Path(cfg._finding_leases["MC-1"].repo_for_agent)
+            seen.append((tree, (tree / "example_math.py").read_text()))
+            script.parent.mkdir(parents=True, exist_ok=True)
+            script.write_text(
+                f"import sys\nsys.path.insert(0, {str(tree)!r})\nfrom example_math import add\nprint(add(3, 2))\n"
+            )
+            observed = replay()
+            return 0, _response("REPRODUCED", f"add(3, 2) printed {observed.stdout.strip()}")
+
+        cfg = C.ConfirmConfig(name="T", ws=ws, adapter=Path("/x"), repo_dir=str(repo), worktree=True, max_parallel=1)
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        [(shared, _)] = seen
+        self.assertTrue(C._is_shared_worktree_path(cfg, shared))
+        observed = replay()
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        self.assertEqual(observed.stdout.strip(), "1")
+
+        # The next Phase 4 run snapshots the changed source at the same path.
+        (repo / "example_math.py").write_text("def add(a, b):\n    return a + b\n")
+        self._commit(repo, "example_math.py")
+        cfg = C.ConfirmConfig(name="T", ws=ws, adapter=Path("/x"), repo_dir=str(repo), worktree=True, max_parallel=1)
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[1][0].resolve(), shared.resolve())
+        self.assertIn("a + b", seen[1][1])
+        self.assertEqual(self._worktree_list(repo).count(b"worktree "), 2)  # the checkout + one shared tree
+
+    def test_force_added_ignored_file_reaches_on_demand_worktree(self) -> None:
+        ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
+        repo = _git_repo(Path(self.tmp) / "repo")
+        (repo / ".gitignore").write_text("generated/\n")
+        self._commit(repo, ".gitignore")
+        (repo / "generated").mkdir()
+        (repo / "generated" / "bindings.py").write_text("N = 4\n")
+        subprocess.run(["git", "-C", str(repo), "add", "-f", "generated/bindings.py"], check=True)
+        seen: list[tuple[Path, str | None]] = []
+
+        def agent(*_args: object, **_kwargs: object) -> tuple[int, str]:
+            tree = Path(cfg._finding_leases["MC-1"].repo_for_agent)
+            target = tree / "generated" / "bindings.py"
+            seen.append((tree, target.read_text() if target.exists() else None))
+            if len(seen) == 1:
+                return 0, "Need to build in tree.\nWORKTREE: REQUEST\n"
+            return 0, _response("ENV_LIMITED")
+
+        cfg = C.ConfirmConfig(name="T", ws=ws, adapter=Path("/x"), repo_dir=str(repo), worktree=True, max_parallel=1)
+        with mock.patch.object(C, "run_agent_blocking", side_effect=agent):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        [(shared, in_shared), (writable, in_writable)] = seen
+        self.assertTrue(C._is_shared_worktree_path(cfg, shared))
+        self.assertTrue(writable.is_relative_to(ws.work_dir("T").absolute() / "confirmation" / "MC-1"))
+        self.assertEqual([in_shared, in_writable], ["N = 4\n", "N = 4\n"])
+
     def test_manual_resume_on_shared_worktree_then_escalates_on_demand(self) -> None:
         ws = self.seed("T", [{"id": "MC-1", "source": "model-checking", "title": "t", "summary": "s"}])
         root = Path(self.tmp)
@@ -6632,7 +6705,7 @@ class TestRepoIsolation(ConfirmCase):
         wt_repo = Path((root / "wt-repo").read_text().strip())
         self.assertEqual((root / "a-count").read_text(), "xx")
         self.assertNotEqual(wt_repo.resolve(), shared_repo.resolve())
-        self.assertFalse(shared_repo.exists())
+        self.assertTrue(shared_repo.is_dir())
         self.assertTrue(wt_repo.is_dir())
         self.assertEqual((wt_repo / "tracked.txt").read_text(), "patched")
         self.assertEqual((repo / "tracked.txt").read_text(), "base\n")

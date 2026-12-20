@@ -253,11 +253,7 @@ class _SharedWorktree:
     """One shared read-only worktree per target, snapshotting the source at Phase 4 start."""
 
     path: Path
-    source_repo: str
-    git_root: Path
     repo_identity: dict[str, str]
-    cleanup: Callable[[], None]
-    is_snapshot: bool = False
 
 
 @dataclass
@@ -491,7 +487,7 @@ def _load_lease(cfg: ConfirmConfig, f: Finding) -> _FindingLease:
         )
         if probe.returncode != 0 or probe.stdout.strip() != "true":
             raise ConfirmationFailed(f"{f.id}: retained shared worktree is unavailable")
-        cfg._register_retained_shared_worktree(repo_path, source_repo)
+        cfg._register_retained_shared_worktree(repo_path)
         shared_worktree_path = shared_worktree_path or repo_for_agent
 
         def cleanup() -> None:
@@ -833,7 +829,6 @@ class ConfirmConfig:
     _finding_leases_lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
     _shared_worktree: _SharedWorktree | None = field(default=None, init=False, repr=False, compare=False)
     _shared_worktree_lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
-    _keep_shared_worktree: bool = field(default=False, init=False, repr=False, compare=False)
 
     def acquire_shared_worktree(self) -> _SharedWorktree:
         """Create once or reuse this target's shared read-only worktree."""
@@ -844,41 +839,23 @@ class ConfirmConfig:
             self._shared_worktree = shared
             return shared
 
-    def _register_retained_shared_worktree(self, path: Path, source_repo: str) -> _SharedWorktree:
+    def _register_retained_shared_worktree(self, path: Path) -> _SharedWorktree:
         """Adopt an existing shared read-only worktree restored from a resume lease."""
         with self._shared_worktree_lock:
             if self._shared_worktree is not None and self._shared_worktree.path.resolve() == path.resolve():
                 return self._shared_worktree
-            git_root, is_snapshot = _worktree_git_root(self, path, source_repo)
-            cleanup_env = clean_git_environment() if is_snapshot else _dispatcher_git_env(git_root)
-            shared = _SharedWorktree(
-                path=path,
-                source_repo=source_repo,
-                git_root=git_root,
-                repo_identity=_repo_cache_identity(self),
-                cleanup=_retained_worktree_cleanup(git_root, path, self.name, cleanup_env),
-                is_snapshot=is_snapshot,
-            )
+            shared = _SharedWorktree(path=path, repo_identity=_repo_cache_identity(self))
             self._shared_worktree = shared
             return shared
 
-    def release_shared_worktree(self, *, force: bool = False) -> None:
-        """Remove this target's shared read-only worktree unless an interrupted finding still needs it."""
+    def forget_shared_worktree(self) -> None:
+        """Let the next confirmation run snapshot the source again.
+
+        The worktree itself stays on disk: reproduction scripts written during
+        read-only turns may depend on it, like the per-finding worktrees. The
+        next run replaces it through the stale-worktree path."""
         with self._shared_worktree_lock:
-            shared = self._shared_worktree
-            if shared is None:
-                return
             self._shared_worktree = None
-        if not force and resumelib.has_prefix(("confirm", self.name, "finding")):
-            return
-        try:
-            shared.cleanup()
-        except BaseException as exc:
-            message = f"  WARNING: {self.name}: shared worktree cleanup failed ({exc})"
-            try:
-                _log(message)
-            except OSError:
-                print(message, flush=True)
 
     def policy_state(self, key: tuple[str, ...], prompt: str) -> PolicyRetryState:
         """Return the cursor for one stable logical turn in this target run."""
@@ -973,20 +950,14 @@ class ConfirmConfig:
                     except OSError:
                         print(message, flush=True)
             _remove_lease_state(lease)
-        if not self._keep_shared_worktree:
-            with self._finding_leases_lock:
-                no_active = not self._finding_leases
-            if no_active:
-                self.release_shared_worktree()
 
     def clear_retry_runtime(self) -> None:
         """Release every lease/cursor when no immediate reactive replay follows."""
-        self._keep_shared_worktree = False
         with self._finding_leases_lock:
             finding_ids = list(self._finding_leases)
         for finding_id in finding_ids:
             self.release_finding_lease(finding_id)
-        self.release_shared_worktree()
+        self.forget_shared_worktree()
         self.clear_policy_states()
 
 
@@ -1558,7 +1529,12 @@ def _create_shared_worktree(cfg: ConfirmConfig) -> _SharedWorktree:
     sentinel = Finding({"id": cfg.name}, cfg.ws.work_dir(cfg.name).absolute() / "confirmation")
     base_wt = _shared_worktree_base(cfg)
     try:
-        path_str, cleanup = _setup_worktree(cfg, sentinel, repo, base_wt=base_wt, label=cfg.name)
+        # Stage the copied local changes: writable worktrees are later made from
+        # this tree's `git diff HEAD`, which must still see files that only the
+        # index tracks (e.g. a force-added file matching .gitignore).
+        path_str, cleanup = _setup_worktree(
+            cfg, sentinel, repo, base_wt=base_wt, label=cfg.name, stage_local_changes=True
+        )
     except ConfirmationFailed:
         raise
     except Exception as exc:
@@ -1570,16 +1546,8 @@ def _create_shared_worktree(cfg: ConfirmConfig) -> _SharedWorktree:
         cleanup()
         raise
     wt_path = Path(path_str)
-    git_root, is_snapshot = _worktree_git_root(cfg, wt_path, repo)
     _log(f"  [{cfg.name}] created shared read-only worktree: {wt_path}")
-    return _SharedWorktree(
-        path=wt_path,
-        source_repo=repo,
-        git_root=git_root,
-        repo_identity=repo_identity,
-        cleanup=cleanup,
-        is_snapshot=is_snapshot,
-    )
+    return _SharedWorktree(path=wt_path, repo_identity=repo_identity)
 
 
 def _setup_worktree_from_shared(
@@ -2055,6 +2023,7 @@ def _materialize_git_worktree(
     revision: str = "HEAD",
     *,
     log_local_changes: bool = True,
+    stage_local_changes: bool = False,
 ) -> tuple[str, Callable[[], None]]:
     """Create a detached worktree of *git_root* at *revision* with local changes from *source_tree*."""
     # Ignore only this dispatcher's own output. Every other tracked or
@@ -2080,7 +2049,7 @@ def _materialize_git_worktree(
     try:
         if patch.stdout:
             applied = subprocess.run(
-                ["git", "-C", str(wt), "apply", "--binary", "-"],
+                ["git", "-C", str(wt), "apply", "--binary", *(["--index"] if stage_local_changes else []), "-"],
                 env=_dispatcher_git_env(wt),
                 input=patch.stdout,
                 capture_output=True,
@@ -2112,6 +2081,7 @@ def _setup_worktree(
     *,
     base_wt: Path | None = None,
     label: str | None = None,
+    stage_local_changes: bool = False,
 ) -> tuple[str, Callable[[], None]]:
     """Detached git worktree with the launch dir's local changes copied in.
     Raises on any failure; the finding then remains uncached and retryable."""
@@ -2139,7 +2109,9 @@ def _setup_worktree(
     if root_result.returncode != 0:
         raise ConfirmationFailed(f"{wt_label}: could not resolve repository root: {root_result.stderr.strip()}")
     root = Path(root_result.stdout.strip()).resolve()
-    return _materialize_git_worktree(cfg, wt_label, root, git_env, root, git_env, destination)
+    return _materialize_git_worktree(
+        cfg, wt_label, root, git_env, root, git_env, destination, stage_local_changes=stage_local_changes
+    )
 
 
 def _worktree_candidates(base: Path) -> list[Path]:
@@ -2867,8 +2839,6 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
         if owned_lease:
             lease._closed = True
             lease.cleanup()
-            if lease.shared_worktree and not cfg._keep_shared_worktree and not cfg._finding_leases:
-                cfg.release_shared_worktree()
 
 
 # ── idempotent per-finding verdict cache (survives a rate-limit phase retry) ──
@@ -5788,7 +5758,6 @@ def _drive_confirmation(cfg: ConfirmConfig, *, rate_limit_replay: bool = False) 
     scheduled_findings = findings
     next_finding = 0
     rate_limit_seen = threading.Event()
-    cfg._keep_shared_worktree = True
 
     recovery_ids = _interrupted_finding_ids(cfg)
     if recovery_ids:
