@@ -284,12 +284,13 @@ def _counts_line(view: FindingsView) -> str:
         parts.append(f"**{levels}**")
     known = [finding.prior for finding in confirmed if finding.prior and finding.prior.novelty == "KNOWN"]
     fixed = sum(prior.fixed is True for prior in known)
-    still_open = sum(prior.fixed is False for prior in known)
-    unclear = len(known) - fixed - still_open
+    unfixed = sum(prior.fixed is False for prior in known)
+    unclear = len(known) - fixed - unfixed
     if fixed:
         parts.append(f"{fixed} already fixed upstream")
-    if still_open:
-        parts.append(f"{still_open} reported upstream and still open")
+    if unfixed:
+        # "Unfixed", not "open": an upstream issue can be closed without a fix.
+        parts.append(f"{unfixed} reported upstream but unfixed")
     if unclear:
         parts.append(f"{unclear} reported upstream")
     return " · ".join(parts)
@@ -338,7 +339,7 @@ def _prior_label(prior: Prior | None) -> str:
     if prior.fixed is True:
         return f"{label} · Fixed"
     if prior.fixed is False:
-        return f"{label} · Open"
+        return f"{label} · Unfixed"
     return label
 
 

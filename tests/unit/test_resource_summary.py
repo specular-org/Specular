@@ -1596,7 +1596,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         text = self.summary(self.work_dir)
         # The title has the total; the line below it adds only severity and prior reports.
         self.assertIn(
-            "# demo — 2 confirmed bugs\n\n**1 Critical · 1 Medium** · 1 reported upstream and still open\n\n"
+            "# demo — 2 confirmed bugs\n\n**1 Critical · 1 Medium** · 1 reported upstream but unfixed\n\n"
             "Two bugs remain.\n\n## Bugs\n\n"
             "| ID | Severity | Finding | Caveat | Test | Prior report |\n"
             "|---|---|---|---|---|---|\n"
@@ -1604,7 +1604,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
             "| None found |\n"
             "| [MC-1](confirmed-bugs.md#entry-1-stale-vote-survives-restart) | Medium | A node can vote twice in one term "
             "| needed controlled timing | [test](<repro/test_bugMC-1_vote.sh>) "
-            "| [#48](<https://github.com/acme/raft/issues/48>) · Open |\n",
+            "| [#48](<https://github.com/acme/raft/issues/48>) · Unfixed |\n",
             text,
         )
         self.assertNotIn("MC-1.log", text)
