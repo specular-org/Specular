@@ -777,7 +777,8 @@ echo '{"installed": []}'
             phaselib._MANUAL_SESSION_RESUME_PROMPT,
         )
         self.assertTrue((wd / "confirmed-bugs.md").is_file())
-        self.assertTrue((wd / "bug-severity.md").is_file())
+        self.assertTrue((wd / ".bug-severity.md").is_file())
+        self.assertFalse((wd / "bug-severity.md").exists())
         self.assertTrue((wd / ".summary-findings.md").is_file())
         summary = (wd / "summary.md").read_text()
         self.assertIn("- Run status: **Complete**", summary)
@@ -1121,7 +1122,7 @@ echo '{"installed": []}'
         self.assertIn("**Phase 4b (Bug Classification)**: SKIPPED", (output / "pipeline-summary.md").read_text())
         summary = (output / "summary.md").read_text()
         self.assertNotIn("Earlier result.", summary)
-        self.assertIn("[Previous severity report](bug-severity.md)", summary)
+        self.assertNotIn("bug-severity.md", summary)
 
     def test_no_isolate_single_target_uses_one_detailed_index(self) -> None:
         root = self.specroot(case_dirs=())

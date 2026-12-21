@@ -69,7 +69,7 @@ from specular.agent_config import (
     codex_profile_name_error,
     load_agent_routing,
 )
-from specular.finding_reports import CONFIRMATION, clear_classification, record_path
+from specular.finding_reports import CLASSIFICATION, CONFIRMATION, clear_classification, record_path
 from specular.output_index import (
     INDEX_FILENAME,
     PIPELINE_LOG_ENV,
@@ -97,6 +97,7 @@ from specular.resource_summary import (
     ResourceSummaryTracker,
     RunDetails,
     invalidate_summary,
+    publish_confirmation,
 )
 from specular.snapshotlib import (
     SNAPSHOT_MODE_ENV,
@@ -3505,11 +3506,16 @@ class Pipeline:
                 )
             # Recounting alone can change formatting on resume. A completed
             # classification still applies unless a disposition actually changed.
-            if new_text != old_text:
-                clear_classification(report.parent)
+            changed = new_text != old_text
             new_text = self._reconcile_disposition_counts(new_text)
             if new_text != old_text:
-                self._atomic_replace_text(report, new_text)
+                if changed and report.name == CONFIRMATION:
+                    # Drop invalidated ratings from the public table as well as the record.
+                    publish_confirmation(report.parent, n, new_text)
+                else:
+                    if changed:
+                        clear_classification(report.parent)
+                    self._atomic_replace_text(report, new_text)
                 log(f"  reconciled deferred statuses in {report}")
 
     def regenerate_ledger(self) -> None:
@@ -4470,11 +4476,11 @@ class Pipeline:
                     line += f", {rr_invalid} invalid"
                 out.append(line)
 
-            severity = work_dir / "bug-severity.md"
+            severity = record_path(work_dir, CLASSIFICATION)
             if self.skip_classification or not severity.is_file():
                 out.append("- **Phase 4b (Bug Classification)**: SKIPPED")
             elif severity.stat().st_size > 0:
-                out.append(f"- **Phase 4b (Bug Classification)**: bug-severity.md written ({_wc_l(severity)} lines)")
+                out.append("- **Phase 4b (Bug Classification)**: completed")
             else:
                 out.append("- **Phase 4b (Bug Classification)**: empty (check log)")
 

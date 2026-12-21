@@ -19,7 +19,7 @@ from specular.resource_summary import _read_safe_file
 
 FILENAME = "spec/final-result.json"
 VERSION_KEY = "final_result_version"
-REPORTS = ("ci-report.md", "confirmed-bugs.md", "bug-severity.md", ".summary-findings.md")
+REPORTS = ("ci-report.md", "confirmed-bugs.md", ".summary-findings.md")
 
 
 def enabled(inputs: dict[str, Any]) -> bool:
@@ -50,7 +50,8 @@ def _evidence(work: Path, value: Any) -> list[str]:
             or not path.parts
             or ".." in path.parts
             or not (path.parts[0] in ci_init.ASSET_DIRS or (len(path.parts) == 1 and path.suffix == ".md"))
-            or path.as_posix() in (*REPORTS, CONFIRMATION, CLASSIFICATION, FILENAME, ci_verdict.FILENAME)
+            or path.as_posix()
+            in (*REPORTS, "bug-severity.md", CONFIRMATION, CLASSIFICATION, FILENAME, ci_verdict.FILENAME)
             or path.as_posix().startswith((issues.DIRECTORY + "/", issues.RECEIPTS + "/"))
             or not ci_init._regular_file(work, item)
             or not (work / item).read_bytes().strip()
@@ -238,7 +239,7 @@ def _reports(document: dict[str, Any], work: Path) -> dict[str, str]:
         "",
         f"CI verdict: **{ci_verdict.conclusion(findings)}**.",
         "",
-        "[Findings and evidence](confirmed-bugs.md) · [Severity](bug-severity.md)",
+        "[Confirmed bugs, severity and evidence](confirmed-bugs.md)",
         "",
         "## Validation limits",
         "",
@@ -254,7 +255,6 @@ def _reports(document: dict[str, Any], work: Path) -> dict[str, str]:
         CONFIRMATION: record,
         CLASSIFICATION: ratings,
         "confirmed-bugs.md": summary_view.render_confirmation(name, record, view),
-        "bug-severity.md": summary_view.render_severity(name, view),
         ".summary-findings.md": narrative,
     }
 
@@ -298,6 +298,8 @@ def generate(work: Path, source: Path, run_id: str, previous: Path | None) -> st
             temporary.replace(work / filename)
         finally:
             temporary.unlink(missing_ok=True)
+    # An older baseline may have supplied a standalone severity page.
+    (work / "bug-severity.md").unlink(missing_ok=True)
     write_json(work / ci_verdict.FILENAME, {"version": 1, "run_id": run_id, "findings": verdict_findings})
     return ci_verdict.finalize(work, source, run_id, previous=previous)
 

@@ -144,14 +144,14 @@ def test_novelty_groups_order_and_independent_impact_counts() -> None:
 @pytest.mark.parametrize(
     ("trials", "expected"),
     [
-        ("| Controlled timing | 2/25 |\n| Public API | 1/55 |", "Public API · 1/55"),
+        ("| Controlled timing | 2/25 |\n| Public API | 1/55 |", "Public API"),
         (
             "| Public API | 0/50 |\n| Controlled timing | 6/8 |\n| Controlled timing | 5/8 |",
-            "Controlled timing · 6/8, 5/8",
+            "Controlled timing",
         ),
-        ("| Public API | 0/10 |\n| Public API | 1/12 |", "Public API · 0/10, 1/12"),
+        ("| Public API | 0/10 |\n| Public API | 1/12 |", "Public API"),
         ("| Public API | 5/4 |\n| Controlled timing | 1/0 |\n| State injection | Yes |", "State injection"),
-        ("| Source timing hook | 3/3 |", "Source timing hook · 3/3"),
+        ("| Source timing hook | 3/3 |", "Source timing hook"),
         ("| Public API | 0/55 |\n| Control | 5/5 |", None),
     ],
 )
@@ -238,41 +238,54 @@ None.
 """
     assert severity_report_issue(severity, confirmed) is None
     resource_summary.publish_confirmation(tmp_path, "demo", confirmed)
-    resource_summary.publish_severity(tmp_path, "demo", confirmed, severity, fragment)
+    before = (tmp_path / "confirmed-bugs.md").read_text()
+    assert "| Bug | What happens | Reproduction |" in before
+    assert "Severity" not in before and "Why it matters" not in before
+    (tmp_path / "bug-severity.md").write_text("obsolete")
+    resource_summary.publish_classified_report(tmp_path, "demo", confirmed, severity, fragment)
     (tmp_path / ".summary-findings.md").write_text(fragment)
     report = (tmp_path / "confirmed-bugs.md").read_text()
-    rated = (tmp_path / "bug-severity.md").read_text()
+    assert not (tmp_path / "bug-severity.md").exists()
     assert (tmp_path / ".confirmed-bugs.md").read_text() == confirmed
     assert (tmp_path / ".bug-severity.md").read_text() == severity
-    assert "Specular confirmed 2 bugs in this revision, including 1 already fixed upstream." in report
-    assert "Of the 2 confirmed bugs, 1 is Critical and 1 is High." in rated
+    assert (
+        "Specular confirmed 2 bugs (1 Critical, 1 High) in this revision, including 1 already fixed upstream." in report
+    )
+    overview, details = report.split("## Bug 1:", 1)
+    assert "| Bug | What happens | Reproduction | Severity | Why it matters |" in overview
+    assert "[Bug 1](#bug-1-a-delayed-response-changes-the-result)" in overview
+    assert "| A delayed response causes stale data | Public API | High | A request returns stale data. |" in overview
+    assert "| Writes lost on restart | Controlled timing | Critical | Acknowledged data is lost." in overview
+    assert "3/7" in details and "2/5" in details
     assert "## Bug 1: A delayed response changes the result" in report
     assert "## Bug 2: A restart loses a write" in report
     assert "run --case delayed" in report and "worker.go:7" in report
-    assert "Acknowledged data is lost. Also see Bug 1." in rated
+    assert "Acknowledged data is lost. Also see Bug 1." in report
     summary = resource_summary.render_summary(
         resource_summary.TargetState("demo", run_complete=True), work_dir=tmp_path
     )
     index = output_index.render_target_index("demo", tmp_path)
-    for page in (report, rated):
-        for hidden in (
-            "Source",
-            "MC-",
-            "CR-",
-            "Dispositions",
-            "checklist",
-            "Code Review",
-            "REPRODUCED",
-            "FALSE POSITIVE",
-            "Suppressed effect",
-            "Unrelated observation",
-            "MASKED",
-            "Entry",
-            "Bug 3",
-        ):
-            assert hidden not in page
-        assert "Controlled timing · 2/5" in page and "Public API · 3/7" in page
-    for page in (summary, rated, index):
+    for hidden in (
+        "Source",
+        "MC-",
+        "CR-",
+        "Dispositions",
+        "checklist",
+        "Code Review",
+        "REPRODUCED",
+        "FALSE POSITIVE",
+        "Suppressed effect",
+        "Unrelated observation",
+        "MASKED",
+        "Entry",
+        "Bug 3",
+    ):
+        assert hidden not in report
+    for page in (overview, summary):
+        assert "3/7" not in page and "2/5" not in page
+        assert "| Test |" not in page
+    for page in (summary, index):
+        assert "bug-severity.md" not in page
         assert "[Bug 1](confirmed-bugs.md#bug-1-a-delayed-response-changes-the-result)" in page
         assert "[Bug 2](confirmed-bugs.md#bug-2-a-restart-loses-a-write)" in page
     assert "candidate findings reviewed" not in summary
@@ -291,6 +304,46 @@ def test_no_confirmed_bugs_publish_no_empty_table_or_internal_counts(tmp_path: P
     assert view
     public = (tmp_path / "confirmed-bugs.md").read_text()
     assert "Confirmation is incomplete" in public
-    for text in (public, summary_view.render_severity("demo", view)):
-        assert " | " not in text and "MC-1" not in text and "0" not in text
+    assert " | " not in public and "MC-1" not in public and "0" not in public
     assert len(view.findings) == 4
+
+
+def test_method_links_runner_without_showing_counts_or_changing_evidence(tmp_path: Path) -> None:
+    record = CONFIRMED.replace(
+        "## Entry 2:",
+        """### Reproduction
+| Method | Reproduced |
+|---|---|
+| Public API | 0/21 |
+| Controlled timing | 2/5 |
+
+## Entry 2:""",
+    )
+    tests = tmp_path / "repro"
+    tests.mkdir()
+    (tests / "test_bugCR-4_run.sh").write_text("run")
+    (tests / "test_bugCR-4_a.go").write_text("test")
+    (tests / "test_bugCR-4_run.log").write_text("log")
+    fragment = """A request fails.
+
+## Findings
+- **CR-4 — A delayed response changes an evaluation** — Status: `REPRODUCED`. Caveat: 2/5 with delayed messages.
+- **MC-1 — Masked** — Status: `MASKED`.
+- **MC-2 — Limited** — Status: `ENV_LIMITED`.
+
+## Validation limits
+None.
+"""
+    assert resource_summary.findings_fragment_issue(fragment, record) is None
+    resource_summary.publish_confirmation(tmp_path, "demo", record)
+    resource_summary.publish_classified_report(tmp_path, "demo", record, REPORT, fragment)
+    view = summary_view.load(tmp_path, Path.read_text, fragment)
+    assert view
+    overview, details = (tmp_path / "confirmed-bugs.md").read_text().split("## Bug 1:", 1)
+    for page in (overview, "\n".join(summary_view.render(view))):
+        assert "[Controlled timing](<repro/test_bugCR-4_run.sh>)" in page
+        assert "0/21" not in page and "2/5" not in page and "| Test |" not in page
+    assert "| Public API | 0/21 |" in details
+    assert "| Controlled timing | 2/5 |" in details
+    assert "delayed messages" in details
+    assert not (tmp_path / "bug-severity.md").exists()

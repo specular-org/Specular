@@ -391,16 +391,15 @@ runs/<run-id>/
     └── changes.patch   # --keep-original only
 ```
 
-Open `runs/latest/index.md` to select a target. Its `.specular-output/` directory contains four reports.
+Open `runs/latest/index.md` to select a target. Its `.specular-output/` directory contains three main reports.
 
 | Report | What to look for |
 |---|---|
 | `summary.md` | Start here. Reproduced bugs are grouped by prior reports and sorted by severity within each group. Check the conditions and validation limits before applying a result. |
-| `confirmed-bugs.md` | Follow a bug number to its impact, trigger, root cause, reproduction and suggested fix. |
-| `bug-severity.md` | Compare the confirmed bugs, how they were reproduced, their impact ratings and the reasons for those ratings. |
+| `confirmed-bugs.md` | Compare confirmed bugs, severity and impact. Follow a bug number for the trigger, root cause, evidence and suggested fix. |
 | `index.md` | Find models, validation records, per-finding tests, investigations, logs and discussions. |
 
-Bug numbers match across reports for the same target and run. The reproduction column shows the least assisted method that triggered the problem and the recorded trials when available. “Reproduced” alone means no method or trial count was recorded. “Newly identified” reflects the prior reports Specular could find. A bug fixed upstream can still affect the tested revision.
+Bug numbers match across reports for the same target and run. Select a method in **Reproduction** to open the corresponding test when available. The details retain the observed trial counts. “Reproduced” means the method was not recorded. “Newly identified” reflects the prior reports Specular could find. A bug fixed upstream can still affect the tested revision.
 
 With `--skip-classification`, Specular produces no new ratings. A change to the confirmation results invalidates previous ratings. See `pipeline-summary.md` in the run directory for stage status.
 
@@ -488,7 +487,7 @@ Most users should run `specular run`, which executes every step in order. The co
 | `harness` | Instruments the implementation and runs test scenarios to collect execution traces | Source and generated specifications | `harness/` and `traces/*.ndjson` |
 | `validate` | Checks real traces against the specification, runs TLC, and investigates counterexamples | Source, specifications, harness, and traces | `spec/bug-report.md`, `spec/findings.json`, TLC output, and `spec/changelog.md` |
 | `confirm` | Audits and reproduces each candidate bug against the real implementation | Source, modeling brief, and bug report | `confirmed-bugs.md`, reproduction tests, and any repair requests |
-| `classify` | Assigns severity and prepares the concise findings text used by the target summary | Full confirmation record | `bug-severity.md` and the summary findings section |
+| `classify` | Assigns severity and prepares the concise findings text used by the target summary | Full confirmation record | Ratings in `confirmed-bugs.md` and findings in `summary.md` |
 
 For example, run only the code analysis with Codex:
 

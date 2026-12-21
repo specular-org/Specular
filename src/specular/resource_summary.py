@@ -971,20 +971,18 @@ def publish_confirmation(work: Path, name: str, record: str) -> None:
     _atomic_write(work, work / "confirmed-bugs.md", public)
 
 
-def publish_severity(work: Path, name: str, confirmed: str, ratings: str, fragment: str | None) -> None:
-    """Publish only after validating the full table against the read-only confirmation."""
-    view = summary_view.from_records(
-        work,
-        lambda path: _read_safe_file(work, path),
-        confirmed,
-        ratings,
-        fragment,
-        legacy=record_path(work, CONFIRMATION).name != CONFIRMATION,
-    )
+def publish_classified_report(work: Path, name: str, confirmed: str, ratings: str, fragment: str | None) -> None:
+    """Add validated ratings to the public report, preserving both inputs for resume."""
+    view = summary_view.from_records(work, lambda path: _read_safe_file(work, path), confirmed, ratings, fragment)
     if view is None:
         raise ValueError("invalid confirmation record")
+    public = summary_view.render_confirmation(name, confirmed, view)
+    # A legacy run may have the only copy of the full record at the public path.
+    if record_path(work, CONFIRMATION).name != CONFIRMATION:
+        _atomic_write(work, work / CONFIRMATION, confirmed)
     _atomic_write(work, work / CLASSIFICATION, ratings)
-    _atomic_write(work, work / "bug-severity.md", summary_view.render_severity(name, view))
+    _atomic_write(work, work / "confirmed-bugs.md", public)
+    (work / "bug-severity.md").unlink(missing_ok=True)
 
 
 def publish_findings_summary(target_name: str, work_dir: Path, output_root: Path) -> None:
@@ -1052,15 +1050,7 @@ def render_summary(
     if checked:
         lines += ["## What Specular checked", "", *checked, ""]
 
-    lines += [
-        "## Reports",
-        "",
-        *_report_links(
-            work_dir,
-            complete=state.run_complete,
-            classification_skipped=CLASSIFICATION_SKIPPED_LIMIT in state.validation_limits,
-        ),
-    ]
+    lines += ["## Reports", "", *_report_links(work_dir, complete=state.run_complete)]
     if work_dir is not None and _safe_regular_file(work_dir, work_dir / "index.md"):
         lines.append("- [All outputs](index.md)")
 
@@ -1377,11 +1367,7 @@ def _fragment_finding_statuses(content: str, start: int, end: int) -> dict[str, 
     return statuses if status_fields == len(statuses) else None
 
 
-def _report_links(work_dir: Path | None, *, complete: bool, classification_skipped: bool) -> list[str]:
-    reports = (
-        ("Confirmation report", "confirmed-bugs.md"),
-        ("Severity report", "bug-severity.md"),
-    )
+def _report_links(work_dir: Path | None, *, complete: bool) -> list[str]:
     lines: list[str] = []
     if work_dir is not None and _safe_regular_file(work_dir, work_dir / "ci-verdict.json"):
         from specular import ci_verdict
@@ -1393,13 +1379,10 @@ def _report_links(work_dir: Path | None, *, complete: bool, classification_skipp
         lines.append(f"- CI verdict: **{verdict}** ([finding dispositions](ci-verdict.json))")
     if work_dir is not None and _safe_regular_file(work_dir, work_dir / "ci-report.md"):
         lines.append("- [Incremental CI report](ci-report.md)")
-    for label, filename in reports:
-        if work_dir is not None and _safe_regular_file(work_dir, work_dir / filename):
-            if classification_skipped and filename == "bug-severity.md":
-                label = "Previous severity report"
-            lines.append(f"- [{label}]({filename})")
-        else:
-            lines.append(f"- {label}: -")
+    if work_dir is not None and _safe_regular_file(work_dir, work_dir / "confirmed-bugs.md"):
+        lines.append("- [Confirmation report](confirmed-bugs.md)")
+    else:
+        lines.append("- Confirmation report: -")
     return lines
 
 

@@ -2389,11 +2389,11 @@ class TestBugClassificationOutputs(PhaseCase):
         tracker.initialize(resume=False)
         tracker.complete_run((name,))
 
-    def test_classification_publishes_linked_ratings_without_changing_confirmation(self) -> None:
+    def test_legacy_classification_preserves_full_input_and_publishes_one_report(self) -> None:
         self.seed_complete_summary()
         confirmed = self.CONFIRMED.rstrip() + (
             "\n| 1 | MC-1 | REPRODUCED | yes |\n\n## Entry 1: Requests time out\n\n"
-            "- **Finding ID**: MC-1\n- **Status**: REPRODUCED\n- **Novelty**: NEW\n\n"
+            "- **Finding ID**: MC-1\n- **Status**: REPRODUCED\n- **Novelty**: NEW\n- **Severity**: Low\n\n"
             "### Reproduction\n\n| Method | Reproduced |\n|---|---|\n| Public API | 1/5 |\n"
         )
         (self.work_dir() / "confirmed-bugs.md").write_text(confirmed)
@@ -2407,13 +2407,20 @@ class TestBugClassificationOutputs(PhaseCase):
         )
         rc, output = self.run_classification()
         self.assertEqual(rc, 0, output)
-        link = "[Bug 1](confirmed-bugs.md#entry-1-requests-time-out)"
-        self.assertIn(link, (self.work_dir() / "bug-severity.md").read_text())
+        link = "[Bug 1](confirmed-bugs.md#bug-1-requests-time-out)"
+        report = (self.work_dir() / "confirmed-bugs.md").read_text()
+        self.assertIn("[Bug 1](#bug-1-requests-time-out)", report)
+        self.assertIn("| Requests time out | Public API | High |", report)
+        self.assertNotIn("Low", report)
+        self.assertIn("five nodes required", report)
+        self.assertIn("| Public API | 1/5 |", report)
+        self.assertFalse((self.work_dir() / "bug-severity.md").exists())
         self.assertIn(
-            f"| {link} | High | Requests time out | Public API · 1/5 · five nodes required |",
+            f"| {link} | High | Requests time out | Public API |",
             (self.work_dir() / "summary.md").read_text(),
         )
-        self.assertEqual((self.work_dir() / "confirmed-bugs.md").read_text(), confirmed)
+        self.assertEqual((self.work_dir() / ".confirmed-bugs.md").read_text(), confirmed)
+        self.assertEqual((self.work_dir() / ".bug-severity.md").read_text(), self.ONE_HIGH)
 
     def test_protects_internal_confirmation_and_public_report_during_classification(self) -> None:
         work = self.work_dir()

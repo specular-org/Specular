@@ -71,9 +71,9 @@ from specular.resource_summary import (
     _read_safe_file,
     findings_fragment_issue,
     invalidate_summary,
+    publish_classified_report,
     publish_confirmation,
     publish_findings_summary,
-    publish_severity,
 )
 from specular.rules import rules_block, with_rules
 from specular.skill_refs import materialize_skill_refs, prompt_skill_ids
@@ -3063,7 +3063,7 @@ class BugClassificationPhase(Phase):
     usage = r"""
 Batch launcher: spawn one agent per target system for Phase 4b final reporting.
 Classify the full confirmation record without changing its findings.
-Specular publishes bug-severity.md and the findings in summary.md.
+Specular adds ratings and impact explanations to confirmed-bugs.md and updates summary.md.
 
 Usage:
   specular classify [options] "name" [...]
@@ -3144,7 +3144,7 @@ You are completing the Phase 4 final reports for **{name}**.
 
 ## Methodology
 
-Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For .bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate .bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, URLs, or Markdown links. Do not modify either confirmation file or any Status field. Specular publishes bug-severity.md from your internal table.
+Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For .bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate .bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, URLs, or Markdown links. Do not modify either confirmation file or any Status field. Specular adds your validated ratings to the public confirmed-bugs.md.
 
 Do everything the skill specifies. Do not add, relax, or override any step here.
 """
@@ -3248,19 +3248,19 @@ Compare the supplied artifacts with the final workspace, explain what was reused
             try:
                 report_info = report.lstat()
             except OSError:
-                issues.append("bug-severity.md missing")
+                issues.append(f"{CLASSIFICATION} missing")
             else:
                 if not stat.S_ISREG(report_info.st_mode):
-                    issues.append("bug-severity.md is not a regular file")
+                    issues.append(f"{report.name} is not a regular file")
                 else:
                     try:
                         report_text = _read_safe_file(work, report)
                     except (OSError, UnicodeError):
-                        issues.append("bug-severity.md unreadable")
+                        issues.append(f"{report.name} unreadable")
                     else:
                         issue = severity_report_issue(report_text, confirmed_text) if report_text.strip() else "empty"
                         if issue:
-                            issues.append(f"bug-severity.md {issue}")
+                            issues.append(f"{report.name} {issue}")
                             # Keep diagnostics out of the index of final reports.
                             try:
                                 report.replace(work / "bug-severity.invalid.md")
@@ -3311,11 +3311,11 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                                 issues.append(f"{BYOM_REPORT_FILENAME} empty")
             if not issues:
                 try:
-                    publish_severity(
+                    publish_classified_report(
                         work, name, confirmed_text, report_text, fragment_text if not fragment_issue else None
                     )
                 except (OSError, ValueError) as exc:
-                    issues.append(f"cannot publish severity report: {exc}")
+                    issues.append(f"cannot publish classified bug report: {exc}")
             if issues:
                 print(f"  {name}: Phase 4b output invalid ({'; '.join(issues)})")
                 failures.append((name, 1))
@@ -3348,7 +3348,7 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                 bugs = _grep_num(text, "- Reproduced bugs:")
                 print(f"  {name}: confirmed bugs={bugs}  summary={summary_state}")
             elif report_info is not None and stat.S_ISREG(report_info.st_mode):
-                print(f"  {name}: bug-severity.md empty (check log)")
+                print(f"  {name}: classification empty (check log)")
             else:
                 print(f"  {name}: (no report — check log)")
 

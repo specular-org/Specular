@@ -35,6 +35,7 @@ from specular.finding_reports import (
     heading_anchor,
     record_path,
     unfenced,
+    without_severity_fields,
 )
 
 NONE = "—"  # a value that does not apply
@@ -367,18 +368,17 @@ def render(view: FindingsView) -> list[str]:
 
 def _bug_table(findings: list[Finding]) -> list[str]:
     columns = ["ID", "Severity", "Finding", "Reproduction"]
-    tests = any(f.tests for f in findings)
     references = any(f.prior and f.prior.novelty in {"KNOWN", "PARTIALLY KNOWN"} for f in findings)
-    if tests:
-        columns.append("Test")
     if references:
         columns.append("Prior report")
     lines = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
     for finding in findings:
-        evidence = _reproduction_cell(finding)
-        cells = [entry_link(finding), finding.severity or NONE, _cell(display_title(finding)), _cell(evidence or NONE)]
-        if tests:
-            cells.append(_test_link(finding))
+        cells = [
+            entry_link(finding),
+            finding.severity or NONE,
+            _cell(display_title(finding)),
+            _reproduction_cell(finding),
+        ]
         if references:
             cells.append(_prior_label(finding.prior))
         lines.append("| " + " | ".join(cells) + " |")
@@ -387,7 +387,8 @@ def _bug_table(findings: list[Finding]) -> list[str]:
 
 
 def _reproduction_cell(finding: Finding) -> str:
-    return " · ".join(part for part in (finding.reproduction, finding.caveat) if part) or "Reproduced"
+    method = finding.reproduction or "Reproduced"
+    return _test_link(finding, method) if finding.tests else method
 
 
 def _bug_details(body: str, labels: dict[str, str]) -> str:
@@ -463,22 +464,34 @@ def render_confirmation(name: str, report: str, view: FindingsView) -> str:
     fixed = sum(novelty(f.prior) == "KNOWN-fixed" for f in bugs)
     suffix = f", including {fixed} already fixed upstream" if fixed else ""
     scope = "so far" if incomplete else "in this revision"
-    show_test = any(f.tests for f in bugs)
+    ratings = [f.severity for f in bugs]
+    totals = ", ".join(f"{ratings.count(t)} {t}" for t in SEVERITIES if t in ratings)
+    breakdown = f" ({totals})" if totals and all(ratings) else ""
     lines += [
-        f"Specular confirmed {len(bugs)} {'bug' if len(bugs) == 1 else 'bugs'} {scope}{suffix}.",
+        f"Specular confirmed {len(bugs)} {'bug' if len(bugs) == 1 else 'bugs'}{breakdown} {scope}{suffix}.",
         "",
-        "| Bug | What happens | Reproduction |" + (" Test |" if show_test else ""),
-        "|---|---|---|" + ("---|" if show_test else ""),
     ]
+    # Confirmation can run on its own. Add the final columns only when
+    # classification supplied ratings or impact explanations.
+    classified = any(f.severity or f.reasoning for f in bugs)
+    columns = ["Bug", "What happens", "Reproduction"]
+    if classified:
+        columns += ["Severity", "Why it matters"]
+    lines += ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
     for f in bugs:
-        row = f"| {entry_link(f, local=True)} | {_cell(display_title(f))} | {_cell(_reproduction_cell(f))} |"
-        lines.append(row + (f" {_test_link(f)} |" if show_test else ""))
+        cells = [entry_link(f, local=True), _cell(display_title(f)), _reproduction_cell(f)]
+        if classified:
+            cells += [f.severity or "Unassessed", _cell(f.reasoning or NONE)]
+        lines.append("| " + " | ".join(cells) + " |")
     labels = {f.id: f.label for f in view.findings}
-    entries = _entries(report)
+    # Legacy confirmation inputs can still contain preliminary ratings.
+    entries = _entries(without_severity_fields(report))
     for f in bugs:
         lines += ["", f"## {_bug_heading(f)}", ""]
         if f.prior and f.prior.novelty in {"KNOWN", "PARTIALLY KNOWN"}:
             lines += [f"**Prior report** · {_prior_label(f.prior)}", ""]
+        if f.caveat:
+            lines += [f"**Conditions** · {_inline(f.caveat)}", ""]
         details = _bug_details(entries.get(f.entry, ("", ""))[1], labels)
         if details:
             lines.append(details)
@@ -487,41 +500,7 @@ def render_confirmation(name: str, report: str, view: FindingsView) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_severity(name: str, view: FindingsView) -> str:
-    """Only confirmed bugs contribute to the public distribution."""
-    bugs = view.bugs
-    lines = [f"# Bug severity — {_inline(name)}", ""]
-    if not bugs:
-        return "\n".join([*lines, "No confirmed bugs to rate.", ""])
-    ratings = [f.severity or "unassessed" for f in bugs]
-    parts = [
-        f"{ratings.count(t)} {'is' if ratings.count(t) == 1 else 'are'} {t}"
-        for t in (*SEVERITIES, "unassessed")
-        if t in ratings
-    ]
-    if len(parts) == 1:
-        sentence = (
-            f"All {len(bugs)} confirmed bugs are {ratings[0]}."
-            if len(bugs) > 1
-            else f"The confirmed bug is {ratings[0]}."
-        )
-    else:
-        sentence = f"Of the {len(bugs)} confirmed bugs, {', '.join(parts[:-1])} and {parts[-1]}."
-    lines += [
-        sentence,
-        "",
-        "| Bug | What happens | Reproduction | Severity | Why it matters |",
-        "|---|---|---|---|---|",
-    ]
-    for f in bugs:
-        lines.append(
-            f"| {entry_link(f)} | {_cell(display_title(f))} | {_cell(_reproduction_cell(f))} | "
-            f"{f.severity or 'Unassessed'} | {_cell(f.reasoning or NONE)} |"
-        )
-    return "\n".join(lines) + "\n"
-
-
-def _test_link(finding: Finding) -> str:
+def _test_link(finding: Finding, label: str | None = None) -> str:
     """Link the test a developer would run first, a runner script when there is one, by its name.
 
     The output index lists the remaining files.
@@ -530,7 +509,7 @@ def _test_link(finding: Finding) -> str:
         return NONE
     first = next((path for path in finding.tests if path.endswith(".sh")), finding.tests[0])
     name = first.rsplit("/", 1)[-1].removeprefix(f"test_bug{finding.id}_")
-    return f"[{_cell(name)}](<{first}>)"
+    return f"[{_cell(label or name)}](<{first}>)"
 
 
 def _prior_label(prior: Prior | None) -> str:
@@ -577,7 +556,6 @@ def _reproduction(block: str) -> str | None:
     )
     if len(tables) != 1:
         return None
-    batches: dict[str, list[str]] = {}
     successful: set[str] = set()
     for line in tables[0].splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
@@ -588,15 +566,10 @@ def _reproduction(block: str) -> str | None:
             successful.add(method)
         elif match := re.fullmatch(r"(0|[1-9]\d{0,8})/([1-9]\d{0,8})", result):
             hits, trials = int(match[1]), int(match[2])
-            if hits <= trials:
-                batches.setdefault(method, []).append(result)
-                if hits:
-                    successful.add(method)
-    for method in _METHODS:
-        if method in successful:
-            counts = ", ".join(batches.get(method, []))
-            return f"{method} · {counts}" if counts else method
-    return None
+            if 0 < hits <= trials:
+                successful.add(method)
+    # The detail section preserves the full trial table and any controls.
+    return next((method for method in _METHODS if method in successful), None)
 
 
 def _entries(report: str) -> dict[int, tuple[str, str]]:

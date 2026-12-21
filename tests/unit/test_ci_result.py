@@ -192,7 +192,7 @@ def test_status_semantics_are_unchanged(workspace: tuple[Path, Path, Path], stat
     assert bool(issues.index(work)) == (status in issues.LIVE)
 
 
-def test_only_final_severity_report_rates_live_findings(workspace: tuple[Path, Path, Path]) -> None:
+def test_combined_report_shows_ratings_for_confirmed_bugs_only(workspace: tuple[Path, Path, Path]) -> None:
     source, old, work = workspace
     unrated = finding("MC-2", "MASKED")
     del unrated["severity"]
@@ -204,11 +204,14 @@ def test_only_final_severity_report_rates_live_findings(workspace: tuple[Path, P
     assert "| MC-3 | FALSE POSITIVE | — |" in report
     assert "- High: 1" in report
     assert "- Unassessed unresolved findings: 1" in report
-    public = (work / "bug-severity.md").read_text()
-    assert "[Bug 1](confirmed-bugs.md#bug-1-" in public
+    public = (work / "confirmed-bugs.md").read_text()
+    assert "[Bug 1](#bug-1-" in public
+    assert "| Reproduced | High | A second membership entry" in public
+    assert not (work / "bug-severity.md").exists()
+    assert "bug-severity.md" not in (work / "ci-report.md").read_text()
     assert "MC-2" not in public and "CR-3" not in public
     assert "REPRODUCED" not in public and "unresolved" not in public
-    for name in ("confirmed-bugs.md", ".summary-findings.md"):
+    for name in (".confirmed-bugs.md", ".summary-findings.md"):
         assert "High" not in (work / name).read_text()
 
 

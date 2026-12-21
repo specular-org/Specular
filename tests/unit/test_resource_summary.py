@@ -1212,7 +1212,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn("| Agent / model | - / - |", text)
         self.assertIn("| Reasoning effort | - |", text)
         self.assertIn("- Confirmation report: -", text)
-        self.assertIn("- Severity report: -", text)
+        self.assertNotIn("Severity report", text)
         self.assertIn("| Phase | Runtime | Tokens | Estimated cost |", text)
         for label in ("Phase 1", "Phase 2", "Phase 2.5", "Phase 3", "Phase 4a", "Phase 4b"):
             self.assertIn(f"| {label} | - | - | - |", text)
@@ -1282,7 +1282,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn("| Agent / model | codex / gpt-5.6-sol |", text)
         self.assertIn("| Reasoning effort | high |", text)
         self.assertIn("- [Confirmation report](confirmed-bugs.md)", text)
-        self.assertIn("- [Severity report](bug-severity.md)", text)
+        self.assertNotIn("bug-severity.md", text)
         headings = [
             "# demo — 1 confirmed bug",
             "## Bugs with unknown prior-report status",
@@ -1606,10 +1606,10 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
             "|---|---|---|---|\n"
             "| [Bug 2](confirmed-bugs.md#entry-2-snapshot-skips-commit) | Critical | Commits can be lost | Reproduced |\n\n"
             "## Previously reported, unfixed bugs\n\n"
-            "| ID | Severity | Finding | Reproduction | Test | Prior report |\n"
-            "|---|---|---|---|---|---|\n"
+            "| ID | Severity | Finding | Reproduction | Prior report |\n"
+            "|---|---|---|---|---|\n"
             "| [Bug 1](confirmed-bugs.md#entry-1-stale-vote-survives-restart) | Medium | A node can vote twice in one term "
-            "| needed controlled timing | [vote.sh](<repro/test_bugMC-1_vote.sh>) "
+            "| [Reproduced](<repro/test_bugMC-1_vote.sh>) "
             "| [#48](<https://github.com/acme/raft/issues/48>) · Unfixed |\n",
             text,
         )
@@ -1996,7 +1996,7 @@ class TestSafety(ResourceSummaryCase):
         self.assertIn("The findings summary is unavailable", text)
         self.assertNotIn("[Confirmation report](confirmed-bugs.md)", text)
         self.assertIn("- Confirmation report: -", text)
-        self.assertIn("- [Severity report](bug-severity.md)", text)
+        self.assertNotIn("bug-severity.md", text)
 
     def test_restored_usage_path_cannot_escape_target(self) -> None:
         outside = self.root / "outside-usage.json"

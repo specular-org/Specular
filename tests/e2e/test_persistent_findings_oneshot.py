@@ -253,7 +253,8 @@ class OneShotFindings(unittest.TestCase):
         self.assertFalse(findings.load(work, "MC-1")["reusable"])
         self.assertTrue(findings.load(work, "MC-2")["reusable"])
         self.assertIn("bug_classification", adapter.with_name(adapter.name + ".phases").read_text().splitlines())
-        self.assertTrue((work / "bug-severity.md").is_file())
+        self.assertTrue((work / ".bug-severity.md").is_file())
+        self.assertFalse((work / "bug-severity.md").exists())
 
     def test_invalid_issue_proposal_keeps_verdict_and_reaches_classification(self) -> None:
         fixture, _, work, code = self._invalid_issue_run(interrupt_mc2=False)

@@ -224,9 +224,8 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
         ),
         (
             f"- {_document('Confirmation report', work_dir / 'confirmed-bugs.md', work_dir)} "
-            "— Bug reports, reproduction instructions and evidence"
+            "— Confirmed bugs, reproduction instructions and impact ratings"
         ),
-        (f"- {_document('Severity report', work_dir / 'bug-severity.md', work_dir)} — Impact ratings and rationale"),
     ]
 
     byom_report = work_dir / BYOM_REPORT_FILENAME
@@ -349,8 +348,8 @@ def render_run_index(
         "",
         "## Targets",
         "",
-        "| Target | Results | Confirmation | Severity |",
-        "|---|---|---|---|",
+        "| Target | Results | Confirmed bugs |",
+        "|---|---|---|",
     ]
     for target in targets:
         target_index = target.work_dir / INDEX_FILENAME
@@ -366,13 +365,7 @@ def render_run_index(
             and _is_file(confirmation_report)
             else _NOT_AVAILABLE
         )
-        severity_report = target.work_dir / "bug-severity.md"
-        severity = (
-            _link("Open report", severity_report, run_root)
-            if _path_below_root_is_symlink_free(target.output_root, severity_report) and _is_file(severity_report)
-            else _NOT_AVAILABLE
-        )
-        lines.append(f"| {_markdown_text(target.name)} | {result} | {confirmation} | {severity} |")
+        lines.append(f"| {_markdown_text(target.name)} | {result} | {confirmation} |")
 
     summary_cell = (
         _link("pipeline-summary.md", summary, run_root) if _is_file_under(run_root, summary) else _NOT_AVAILABLE

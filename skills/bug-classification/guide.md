@@ -1,6 +1,6 @@
 # Bug Classification and Findings Summary
 
-Read the complete confirmation record at the input path in the task prompt. Older runs may use `confirmed-bugs.md` for this record. Write the two internal files below in order. Specular uses these records to publish a numbered list of confirmed bugs and their ratings.
+Read the complete confirmation record at the input path in the task prompt. Older runs may use `confirmed-bugs.md` for this record. Write the two internal files below in order. Specular combines these records with the evidence in `confirmed-bugs.md`, the public bug report.
 
 1. Classify every entry by external impact in `.bug-severity.md`.
 2. Write a concise, human-readable findings fragment in `.summary-findings.md`.
@@ -83,7 +83,7 @@ Write to `<work_dir>/.bug-severity.md` with exactly this structure:
 - **Finding** column: copy the stable finding id from the matching `Finding` table row or `- **Finding ID**:` field.
 - **Status** column: copy the entry's `Status` field verbatim, including an RR suffix or defer reason when present. Categorize it by its leading canonical status token.
 - **Severity** column: one of `Critical` / `High` / `Medium` / `Low` for `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; exactly `—` for every disposition status.
-- **Reasoning** column: for a bug/finding, name the consequence and trigger surface; for a disposition, briefly state why it has no severity. Keep the reason within 50 words and explain why the impact warrants this rating. Omit internal IDs, workflow steps and discovery methods from the explanation. Avoid restating the entry verbatim.
+- **Reasoning** column: for a bug/finding, name the consequence and trigger surface; for a disposition, briefly state why it has no severity. Keep the reason within 50 words and explain why the impact warrants this rating. Omit internal IDs, workflow steps, discovery methods and trial counts from the explanation. Avoid restating the entry verbatim.
 
 Use the exact field names and table columns above. Escape any literal pipe in Reasoning as `\|`. For zero entries, keep the table header and separator and set all counts to zero.
 
@@ -127,7 +127,7 @@ Include every entry whose leading canonical Status is `REPRODUCED`, `MASKED`, or
 - the stable finding ID;
 - a short, plain title naming the observable effect and trigger. Prefer about 10 words. Keep conditions that determine who is affected, even if the title needs more words. For example, "A leader stepping down can crash clusters of five or more nodes". Leave code identifiers to the detailed report.
 - the canonical Status, and
-- a `Caveat:` when needed. Prefer about 15 words. Preserve material limits such as configuration, timing, rarity, modifications, incomplete searches and named masks. The summary already shows the least assisted successful method and its trial counts from the Method / Reproduced table. Do not repeat those figures. When the table is absent, give the supported method and counts in the caveat. Omit the caveat if nothing needs qualification.
+- a `Caveat:` when needed. Prefer about 15 words. Preserve material limits such as configuration, timing, rarity, modifications, incomplete searches and named masks. The Reproduction column links the least assisted successful method to its test. Trial counts belong in the detailed evidence. Keep the conditions that determine applicability in the short title. Omit the caveat if nothing needs qualification.
 
 Do not list or describe other dispositions; Specular lists them from the report.
 

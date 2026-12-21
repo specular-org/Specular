@@ -53,10 +53,10 @@ class TestRunIndex(OutputIndexCase):
 
             ## Targets
 
-            | Target | Results | Confirmation | Severity |
-            |---|---|---|---|
-            | beta | [Open results](beta/.specular-output/index.md) | [Open report](beta/.specular-output/confirmed-bugs.md) | [Open report](beta/.specular-output/bug-severity.md) |
-            | alpha | [Open results](alpha/.specular-output/index.md) | [Open report](alpha/.specular-output/confirmed-bugs.md) | [Open report](alpha/.specular-output/bug-severity.md) |
+            | Target | Results | Confirmed bugs |
+            |---|---|---|
+            | beta | [Open results](beta/.specular-output/index.md) | [Open report](beta/.specular-output/confirmed-bugs.md) |
+            | alpha | [Open results](alpha/.specular-output/index.md) | [Open report](alpha/.specular-output/confirmed-bugs.md) |
 
             ## Run Status
 
@@ -124,8 +124,7 @@ class TestTargetIndex(OutputIndexCase):
             ## Reports
 
             - [Summary](summary.md) — Start here for findings, reproduction methods and validation limits
-            - [Confirmation report](confirmed-bugs.md) — Bug reports, reproduction instructions and evidence
-            - [Severity report](bug-severity.md) — Impact ratings and rationale
+            - [Confirmation report](confirmed-bugs.md) — Confirmed bugs, reproduction instructions and impact ratings
             - [BYOM modification report](byom-modification-report.md) — Changes to supplied assets
 
             > Availability means that a document exists. It does not imply review approval

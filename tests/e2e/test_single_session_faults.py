@@ -303,7 +303,8 @@ class SingleSessionFaults(unittest.TestCase):
         self.assertEqual(self.request()["status"], "completed")
         for finding in findings:
             self.assertEqual(self.report_rows(finding), 1, finding)
-        self.assertTrue((self.target() / "bug-severity.md").is_file())
+        self.assertTrue((self.target() / ".bug-severity.md").is_file())
+        self.assertFalse((self.target() / "bug-severity.md").exists())
         self.assertTrue((self.run_dir() / "pipeline-summary.md").is_file())
         self.assertEqual(self.active(), [])
         self.assertTrue(self.lock_is_free())

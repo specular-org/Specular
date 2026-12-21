@@ -3865,7 +3865,7 @@ Check the generation.
         self.assertLess(report.index("### Suggested fix"), report.index("- **Files**:"))
         view = summary_view.load(work, Path.read_text, None)
         assert view
-        self.assertEqual(view.findings[0].reproduction, "Controlled timing · 3/5")
+        self.assertEqual(view.findings[0].reproduction, "Controlled timing")
         self.assertEqual(view.findings[0].tests, ("repro/test_bugCR-4_case.sh",))
         self.assertIn("## Partially known bugs", summary_view.render(view))
 

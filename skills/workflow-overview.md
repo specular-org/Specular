@@ -153,8 +153,7 @@ After all applicable phases have run, assign a Report Tier (A/B/C) based on the 
 
 ### Output
 
-- `confirmed-bugs.md` — Confirmed bugs with reproduction results and detailed evidence
-- `bug-severity.md` — Severity and rationale for each confirmed bug
+- `confirmed-bugs.md` — Confirmed bugs, reproduction tests, severity, impact rationale and evidence
 - `summary.md` — Concise per-target results, validation limits, run details, and resource usage
 - `repro/test_bug*` — Executable reproduction tests
 
@@ -186,8 +185,7 @@ Pauses when API usage exceeds threshold, waits for reset, resumes automatically.
 .specular-output/
 ├── analysis-report.md           # Phase 1
 ├── modeling-brief.md            # Phase 1 → Phase 2 handoff
-├── confirmed-bugs.md            # Phase 4 final confirmation report
-├── bug-severity.md              # Phase 4b severity classification
+├── confirmed-bugs.md            # Confirmed bugs and ratings
 ├── summary.md                   # Final per-target summary
 ├── spec/
 │   ├── base.tla + base.cfg     # Phase 2

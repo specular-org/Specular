@@ -3997,6 +3997,25 @@ class TestDeferredMoves(RRDirCase):
         self.assertIn("+ 1 pending-repair + 0 incomplete + 1 deferred\n\n| Entry |", text)
         self.assertIn("\n- Dispositions: 2 total", text)
 
+    def test_changed_disposition_removes_stale_ratings_from_combined_report(self) -> None:
+        deferred_dir = self.rr_dir / "deferred"
+        deferred_dir.mkdir()
+        make_rr(deferred_dir, "RR-1", "DEFERRED")
+        work = self.rr_dir.parent.parent
+        (work / ".confirmed-bugs.md").write_text(
+            "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n"
+            "| 1 | MC-1 | PENDING REPAIR (RR-1) | no |\n| 2 | CR-2 | REPRODUCED | yes |\n\n"
+            "## Entry 1: Pending\n\n## Entry 2: A request fails\n\nA delayed reply caused a failure.\n"
+        )
+        (work / ".bug-severity.md").write_text("previous classification")
+        (work / "confirmed-bugs.md").write_text("Previous rating: High")
+        quiet(self.p.reconcile_deferred_state)
+        self.assertIn("DEFERRED", (work / ".confirmed-bugs.md").read_text())
+        self.assertFalse((work / ".bug-severity.md").exists())
+        public = (work / "confirmed-bugs.md").read_text()
+        self.assertNotIn("High", public)
+        self.assertIn("## Bug 1: A request fails", public)
+
     def test_only_open_moves_consumed_stays_active(self) -> None:
         consumed = make_rr(self.rr_dir, "RR-1", "CONSUMED")
         opened = make_rr(self.rr_dir, "RR-2", "OPEN")
@@ -4807,7 +4826,7 @@ class TestMainTeeTeardown(TmpCwd):
         run_index = (run / "index.md").read_text()
         target_index = (run / "t" / ".specular-output" / "index.md").read_text()
         self.assertIn(
-            "| t | [Open results](t/.specular-output/index.md) | Not available | Not available |",
+            "| t | [Open results](t/.specular-output/index.md) | Not available |",
             run_index,
         )
         self.assertIn("- Final summary: Not available", run_index)

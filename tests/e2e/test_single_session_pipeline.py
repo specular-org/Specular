@@ -115,7 +115,8 @@ class SingleSessionCLI(unittest.TestCase):
         self.assertEqual(self.state(run, target)["stage"], "complete")
         self.assertEqual(self.request(run, target)["status"], "completed")
         self.assertIn("| CR-1 |", (work / ".confirmed-bugs.md").read_text())
-        self.assertTrue((work / "bug-severity.md").is_file())
+        self.assertTrue((work / ".bug-severity.md").is_file())
+        self.assertFalse((work / "bug-severity.md").exists())
         self.assertEqual(list((run / ".specular-resume/active").glob("*.json")), [])
 
     # ── default flow ──
