@@ -21,7 +21,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from specular import ci_init, ci_verdict, rename_check, resumelib, runtime
+from specular import ci_init, ci_verdict, rename_check, resumelib, runtime, summary_view
 from specular.adapters.utils.run_lock import CI_EVENT_LOCK_FD_ENV
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.ci_identity import check_key
@@ -36,16 +36,20 @@ def _export_evidence_links(destination: Path, included: set[str]) -> None:
     """Refer to evidence kept on the runner without expanding the artifact allowlist."""
 
     def exported(match: re.Match[str]) -> str:
-        relative = match[1]
-        if relative in included:
+        label, target = match.groups()
+        relative = target.strip("<>").partition("#")[0]
+        if not relative or relative in included or re.match(r"^(?:[a-zA-Z][\w+.-]*:|//)", relative):
             return match[0]
-        return f"<code>{html.escape(relative)}</code> (on runner)"
+        if re.fullmatch(r"evidence \d+", label):
+            label = f"<code>{html.escape(relative)}</code>"
+        return f"{label} (on runner)"
 
-    for filename in ("ci-report.md", "confirmed-bugs.md"):
+    links = re.compile(r"\[((?:\\.|[^\]\\])*)\]\((<[^>]+>|[^)\s]+)\)")
+    for filename in ("ci-report.md", "confirmed-bugs.md", "summary.md", "index.md"):
         path = destination / filename
-        if path.is_file():
+        if filename in included:
             original = path.read_text(errors="replace")
-            content = re.sub(r"\[evidence \d+\]\(<([^>\n]+)>\)", exported, original)
+            content = summary_view.map_prose(original, lambda line: links.sub(exported, line))
             if content != original:
                 path.write_text(content)
 

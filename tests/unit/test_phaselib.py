@@ -53,7 +53,7 @@ if str(SRC) not in sys.path:  # test the tree this file lives in, installed or n
 
 import specular.progress as progress_module  # noqa: E402
 import specular.quota as quota  # noqa: E402
-from specular import notes, phaselib, resource_summary, resumelib, snapshotlib, tlc_tasks  # noqa: E402
+from specular import ci_verdict, notes, phaselib, resource_summary, resumelib, snapshotlib, tlc_tasks  # noqa: E402
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC  # noqa: E402
 from specular.adapters.utils.transient import (  # noqa: E402
     AUTH_REFRESH_FAILURE_RC,
@@ -3118,7 +3118,33 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
         self._legacy_fixture("Unparseable report\n")
         rc, out = self._run_legacy()
         self.assertEqual(rc, 1, out)
-        self.assertFalse((work / ".confirmed-bugs.md").exists())
+        self.assertEqual((work / ".confirmed-bugs.md").read_text(), prior)
+        self.assertIn("1 bug", (work / "confirmed-bugs.md").read_text())
+
+    def test_failed_legacy_attempt_cannot_replace_the_last_published_result(self) -> None:
+        work = self.work_dir()
+        self.set_env("LEGACY_NO_RR", "1")
+        self.set_env("LEGACY_ADAPTER_RC", "9")
+        self._legacy_fixture("| Bug | Finding | Status |\n|---|---|---|\n| 1 | MC-1 | FALSE POSITIVE |\n")
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 9, out)
+        self.assertFalse((work / "confirmed-bugs.md").exists())
+        self.assertEqual(ci_verdict.prior_findings(work), {})
+
+        prior = TestBugClassificationOutputs.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n"
+        resource_summary.publish_confirmation(work, NAME, prior)
+        resource_summary.publish_classified_report(work, NAME, prior, TestBugClassificationOutputs.ONE_HIGH, None)
+        (work / "summary.md").write_text("Previous summary")
+        files = [work / name for name in (".confirmed-bugs.md", "confirmed-bugs.md", ".bug-severity.md", "summary.md")]
+        before = [path.read_bytes() for path in files]
+        for mode in ("partial", "no output"):
+            with self.subTest(mode=mode):
+                if mode == "no output":
+                    self.adapter.write_text("#!/bin/sh\nexit 9\n")
+                rc, out = self._run_legacy()
+                self.assertEqual(rc, 9, out)
+                self.assertEqual(ci_verdict.prior_findings(work), {"MC-1": "REPRODUCED"})
+                self.assertEqual([path.read_bytes() for path in files], before)
 
     def test_legacy_report_without_repair_requests_is_a_noop(self) -> None:
         self._legacy_fixture(
@@ -3191,7 +3217,8 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
 
         self.assertEqual(rc, 1, out)
         self.assertIn("RR-001 is OPEN but is not linked", out)
-        self.assertNotIn("RR-001", (work_spec.parent / "confirmed-bugs.md").read_text())
+        # The invalid replacement must not orphan the previous report's open request.
+        self.assertIn("PENDING REPAIR (RR-001)", (work_spec.parent / "confirmed-bugs.md").read_text())
         migrated = request.read_text()
         self.assertIn("finding_id: MC-1", migrated)
         self.assertRegex(migrated, r"(?m)^allocation_key: [0-9a-f]{64}$")

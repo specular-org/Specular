@@ -976,26 +976,30 @@ def publish_confirmation(work: Path, name: str, record: str) -> None:
         invalidate_summary(work, work)
         clear_classification(work)
         _atomic_write(work, path, record)
-    elif _safe_regular_file(work, work / SUMMARY_FILENAME):
-        # A failed classification keeps its partial files for resume but removes
-        # the summary. Only reapply a completed, validated classification.
-        ratings = ""
+    elif _safe_regular_file(work, work / CLASSIFICATION):
+        # A failed run can still write a complete draft and an incomplete summary.
+        # Keep ratings only when they were already published for this confirmation.
         with suppress(OSError, UnicodeError):
             ratings = _read_safe_file(work, work / CLASSIFICATION)
-        if severity_report_issue(ratings, record) is None:
-            fragment = _read_valid_fragment(work, record)
-            publish_classified_report(work, name, record, ratings, fragment)
-            return
+            if severity_report_issue(ratings, record) is None:
+                fragment = _read_valid_fragment(work, record)
+                published = _read_safe_file(work, work / "confirmed-bugs.md")
+                if published == _classified_report(work, name, record, ratings, fragment):
+                    return
         invalidate_summary(work, work)
     write_unrated_report(work, name, record)
 
 
-def publish_classified_report(work: Path, name: str, confirmed: str, ratings: str, fragment: str | None) -> None:
-    """Add validated ratings to the public report, preserving both inputs for resume."""
+def _classified_report(work: Path, name: str, confirmed: str, ratings: str, fragment: str | None) -> str:
     view = summary_view.from_records(work, lambda path: _read_safe_file(work, path), confirmed, ratings, fragment)
     if view is None:
         raise ValueError("invalid confirmation record")
-    public = summary_view.render_confirmation(name, confirmed, view)
+    return summary_view.render_confirmation(name, confirmed, view)
+
+
+def publish_classified_report(work: Path, name: str, confirmed: str, ratings: str, fragment: str | None) -> None:
+    """Add validated ratings to the public report, preserving both inputs for resume."""
+    public = _classified_report(work, name, confirmed, ratings, fragment)
     # A legacy run may have the only copy of the full record at the public path.
     if record_path(work, CONFIRMATION).name != CONFIRMATION:
         _atomic_write(work, work / CONFIRMATION, confirmed)

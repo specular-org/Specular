@@ -390,7 +390,11 @@ def test_ci_export_preserves_navigation_without_copying_private_evidence(
     item = finding("MC-7", "ENV_LIMITED")
     (work / "spec/changelog.md").write_text("Model changes")
     item["evidence"].append("spec/changelog.md")
-    result(work, [item])
+    (work / "repro").mkdir()
+    (work / "repro/test_bugCR-3_run.sh").write_text("test")
+    (work / "spec/base.tla").write_text("model")
+    (work / "bug-confirmation.log").write_text("log")
+    result(work, [item, finding("CR-3")])
     assert ci_result.generate(work, source, "v2", old) == "FAIL"
     (work / "summary.md").write_text(
         resource_summary.render_summary(resource_summary.TargetState("T", run_complete=True), work_dir=work)
@@ -406,6 +410,13 @@ def test_ci_export_preserves_navigation_without_copying_private_evidence(
     bundle = tmp_path / "reports/v2"
     for filename in ("index.md", "summary.md"):
         assert "[Finding 1](ci-report.md#finding-1)" in (bundle / filename).read_text()
+    for filename in ("summary.md", "confirmed-bugs.md"):
+        page = (bundle / filename).read_text()
+        assert "Reproduced (on runner)" in page
+        assert "[Bug 1](" in page
+    index = (bundle / "index.md").read_text()
+    for label in ("run.sh", "base.tla", "Confirmation"):
+        assert f"{label} (on runner)" in index
     report = (bundle / "ci-report.md").read_text()
     assert "<code>spec/confirmation.md</code> (on runner)" in report
     assert "[evidence 2](<spec/changelog.md>)" in report

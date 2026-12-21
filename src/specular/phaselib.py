@@ -894,7 +894,7 @@ class Phase:
     def invalidate_target_output(self, ws: Workspace, name: str) -> None:
         """Remove user-facing output that is stale while a target is unfinished."""
 
-    def discard_target_output(self, ws: Workspace, name: str) -> None:
+    def discard_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
         """Remove unpublished results after failure or interruption."""
         self.invalidate_target_output(ws, name)
 
@@ -1701,7 +1701,7 @@ class Phase:
                 if not dry_run:
                     for name in sorted(started_names):
                         try:
-                            self.discard_target_output(ws, name)
+                            self.discard_target_output(ws, name, integrity_snapshot)
                         except (OSError, UnicodeError, ValueError) as exc:
                             print(f"ERROR: cannot invalidate output for {name}: {exc}")
                     _refresh_target_indexes(ws, names)
@@ -1762,7 +1762,7 @@ class Phase:
 
             for name in sorted(started_names - published_names):
                 try:
-                    self.discard_target_output(ws, name)
+                    self.discard_target_output(ws, name, integrity_snapshot)
                 except (OSError, UnicodeError, ValueError) as exc:
                     finalized.append((name, 1))
                     print(f"ERROR: cannot invalidate output for {name}: {exc}")
@@ -3224,7 +3224,7 @@ Compare the supplied artifacts with the final workspace, explain what was reused
     def invalidate_target_output(self, ws: Workspace, name: str) -> None:
         invalidate_summary(ws.work_dir(name), ws.run_dir if ws.run_dir is not None else ws.cwd)
 
-    def discard_target_output(self, ws: Workspace, name: str) -> None:
+    def discard_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
         self.invalidate_target_output(ws, name)
         work = ws.work_dir(name)
         record = work / CONFIRMATION
@@ -3793,14 +3793,18 @@ Prerequisites:
                 print(f"  FAILED  {name}: next-phase prerequisites not met (exit {rc})")
         return self._failure_code(failures + handoff_failures)
 
-    def discard_target_output(self, ws: Workspace, name: str) -> None:
-        # Legacy confirmation writes straight to the public path. A partial
-        # replacement must never be paired with the previous hidden verdicts.
-        if ws.opts.get("legacy"):
-            work = ws.work_dir(name)
-            invalidate_summary(work, ws.run_dir or ws.cwd)
-            clear_classification(work)
-            (work / CONFIRMATION).unlink(missing_ok=True)
+    def discard_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
+        # Legacy confirmation writes directly to the public fallback path.
+        # A failed replacement must never become the input to classification or CI.
+        if not ws.opts.get("legacy"):
+            return
+        work = ws.work_dir(name)
+        for filename, previous in snapshot[name]["reports"].items():
+            path = work / filename
+            if previous is None:
+                path.unlink(missing_ok=True)
+            else:
+                _atomic_write(work, path, previous)
 
     def finalize_outputs(
         self,
@@ -3837,7 +3841,23 @@ Prerequisites:
         snapshots: dict[str, Any] = {}
         for name in names:
             cfg = ConfirmConfig(name=name, ws=ws, adapter=adapter)
-            snapshots[name] = snapshot_terminal_rr_audit(cfg)
+            work = ws.work_dir(name)
+            reports: dict[str, str | None] = {}
+            for filename in (
+                CONFIRMATION,
+                "confirmed-bugs.md",
+                CLASSIFICATION,
+                "bug-severity.md",
+                ".summary-findings.md",
+                "summary.md",
+            ):
+                path = work / filename
+                if not path.exists() and not path.is_symlink():
+                    reports[filename] = None
+                else:
+                    with contextlib.suppress(OSError, UnicodeError):
+                        reports[filename] = _read_safe_file(work, path)
+            snapshots[name] = {"repairs": snapshot_terminal_rr_audit(cfg), "reports": reports}
         return snapshots
 
     def audit_output_integrity(
@@ -3857,7 +3877,7 @@ Prerequisites:
         for name in names:
             cfg = ConfirmConfig(name=name, ws=ws, adapter=adapter)
             try:
-                violations = restore_terminal_rr_audit(cfg, snapshot.get(name, {}))
+                violations = restore_terminal_rr_audit(cfg, snapshot[name]["repairs"])
             except (OSError, UnicodeError, ValueError) as exc:
                 print(f"  {name}: terminal repair audit restore FAILED ({exc})")
                 failures.append((name, 1))

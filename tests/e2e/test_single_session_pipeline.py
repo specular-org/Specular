@@ -588,6 +588,29 @@ class SingleSessionCLI(unittest.TestCase):
             self.assertEqual(len(self.main_events(name)), 1)
         self.assertIn("Max parallel: 2", result.stdout)
 
+    def test_skip_classification_cannot_publish_a_previous_failed_draft(self) -> None:
+        adapter = self.adapters / "single_session_adapter.py"
+        adapter.write_text(
+            adapter.read_text().replace('    respond("Fixture classification written.")', "    raise SystemExit(9)")
+        )
+        result = self.run_cli("--agent=fake", "footest")
+        self.assertEqual(result.returncode, 9, result.stdout + result.stderr)
+        run = self.run_dir()
+        work = run / "footest/.specular-output"
+        confirmed = (work / ".confirmed-bugs.md").read_bytes()
+        public = (work / "confirmed-bugs.md").read_bytes()
+        self.assertIn(b"High", (work / ".bug-severity.md").read_bytes())
+        self.assertNotIn(b"High", public)
+        self.assertIn("run incomplete", (work / "summary.md").read_text())
+
+        retry = self.run_cli(
+            "--agent=fake", f"--run-id={run.name}", "--fresh-context", "--skip-classification", "footest"
+        )
+        self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+        self.assertEqual(len([e for e in self.events() if e["name"] == "classify"]), 1)
+        self.assertEqual((work / ".confirmed-bugs.md").read_bytes(), confirmed)
+        self.assertEqual((work / "confirmed-bugs.md").read_bytes(), public)
+
     def test_skip_confirmation_and_classification_close_the_main_session(self) -> None:
         result = self.run_cli("--agent=fake", "--skip-confirmation", "--skip-classification", "footest")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
