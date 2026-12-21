@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from specular import ci_init, ci_result, ci_verdict
+from specular import ci_init, ci_result, ci_verdict, github_ci, output_index, resource_summary
 from specular import persistent_findings as issues
 from specular.ci_store import CIError, write_json
 from specular.resource_summary import _confirmation_finding_statuses, findings_fragment_issue
@@ -361,3 +361,54 @@ def test_repeated_generation_recovers_after_partial_report_write(
     for path in snapshot.rglob("*"):
         if path.is_file():
             assert path.read_bytes() == (work / path.relative_to(snapshot)).read_bytes()
+
+
+@pytest.mark.parametrize(("status", "verdict"), [("ENV_LIMITED", "FAIL"), ("MASKED", "WARNING")])
+def test_ci_explains_non_reproduced_impacts_without_promoting_them_to_bugs(
+    workspace: tuple[Path, Path, Path], status: str, verdict: str
+) -> None:
+    source, old, work = workspace
+    item = finding("MC-7", status)
+    result(work, [finding("CR-2", "FALSE POSITIVE"), item])
+    assert ci_result.generate(work, source, "v2", old) == verdict
+    ci = (work / "ci-report.md").read_text()
+    assert "## Finding 2" in ci
+    for field in ("trigger", "consequence", "cause", "title"):
+        assert item[field] in ci
+    assert "[evidence 1](<spec/confirmation.md>)" in ci
+    assert "No bugs were confirmed" in (work / "confirmed-bugs.md").read_text()
+    summary = resource_summary.render_summary(resource_summary.TargetState("demo", run_complete=True), work_dir=work)
+    for page in [summary, output_index.render_target_index("demo", work)]:
+        assert "[Finding 2](ci-report.md#finding-2)" in page
+
+
+def test_ci_export_preserves_navigation_without_copying_private_evidence(
+    workspace: tuple[Path, Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    source, old, work = workspace
+    item = finding("MC-7", "ENV_LIMITED")
+    (work / "spec/changelog.md").write_text("Model changes")
+    item["evidence"].append("spec/changelog.md")
+    result(work, [item])
+    assert ci_result.generate(work, source, "v2", old) == "FAIL"
+    (work / "summary.md").write_text(
+        resource_summary.render_summary(resource_summary.TargetState("T", run_complete=True), work_dir=work)
+    )
+    (work / "index.md").write_text(output_index.render_target_index("T", work))
+
+    ci = github_ci.GitHubCI(tmp_path / "ci", source, tmp_path / "reports", [])
+    run = ci.store.root / "runs/v2"
+    shutil.copytree(work, run / "T/.specular-output")
+    write_json(run / "ci-input.json", {"target": "T"})
+    ci.rows.append({"status": "complete", "verdict": "FAIL", "run_id": "v2", "commit": "cafedecaf"})
+    ci.report()
+    bundle = tmp_path / "reports/v2"
+    for filename in ("index.md", "summary.md"):
+        assert "[Finding 1](ci-report.md#finding-1)" in (bundle / filename).read_text()
+    report = (bundle / "ci-report.md").read_text()
+    assert "<code>spec/confirmation.md</code> (on runner)" in report
+    assert "[evidence 2](<spec/changelog.md>)" in report
+    assert "[evidence 1](<spec/confirmation.md>)" in (work / "ci-report.md").read_text()
+    assert not (bundle / "spec/confirmation.md").exists()
+    assert not (bundle / ".confirmed-bugs.md").exists()

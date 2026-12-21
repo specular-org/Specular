@@ -46,25 +46,31 @@ def confirmation_entries(content: str) -> dict[str, ConfirmationEntry] | None:
     # Only the disposition table counts; a table quoted inside Entry evidence does not.
     first_detail = re.search(r"(?m)^##\s+(?:Bug|Entry)\s+\d+\s*:", content)
     lines = content[: first_detail.start() if first_detail else len(content)].splitlines()
-    headers = [
-        index
-        for index, line in enumerate(lines)
-        if line.strip() == "| Entry | Finding | Status | Counts as final bug? |"
-    ]
-    if len(headers) != 1 or headers[0] + 1 >= len(lines):
+    # The legacy single-agent writer also emitted a three-column table.
+    # Both formats carry the same entry number, stable ID and full status.
+    formats = (["Entry", "Finding", "Status", "Counts as final bug?"], ["Bug", "Finding", "Status"])
+    headers = []
+    for index, line in enumerate(lines):
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if line.lstrip().startswith("|") and cells in formats:
+            headers.append((index, len(cells)))
+    if len(headers) != 1:
         return None
-    separator = [cell.strip() for cell in lines[headers[0] + 1].strip().strip("|").split("|")]
-    if len(separator) != 4 or any(re.fullmatch(r":?-{3,}:?", cell) is None for cell in separator):
+    start, width = headers[0]
+    if start + 1 >= len(lines):
+        return None
+    separator = [cell.strip() for cell in lines[start + 1].strip().strip("|").split("|")]
+    if len(separator) != width or any(re.fullmatch(r":?-{3,}:?", cell) is None for cell in separator):
         return None
     entries: dict[str, ConfirmationEntry] = {}
     numbers: set[str] = set()
-    for line in lines[headers[0] + 2 :]:
+    for line in lines[start + 2 :]:
         if not line.strip():
             break
         if not line.lstrip().startswith("|"):
             return None
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) != 4 or not re.fullmatch(r"[1-9][0-9]*", cells[0]) or cells[0] in numbers:
+        if len(cells) != width or not re.fullmatch(r"[1-9][0-9]*", cells[0]) or cells[0] in numbers:
             return None
         finding_id = cells[1]
         if _FINDING_ID_RE.fullmatch(finding_id) is None or finding_id in {".", ".."} or finding_id in entries:
@@ -98,9 +104,12 @@ def heading_anchor(heading: str) -> str:
     return "".join(ch for ch in text if ch.isalnum() or ch in " -_").replace(" ", "-")
 
 
-def unfenced(text: str) -> str:
-    """Keep verbatim test output out of report metadata."""
-    return re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)", "", text)
+def unfenced(text: str, *, keep_offsets: bool = False) -> str:
+    """Hide verbatim output from metadata searches, optionally preserving slice offsets."""
+    fence = re.compile(r"(?ms)^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)")
+    if keep_offsets:
+        return fence.sub(lambda match: " " * len(match[0]), text)
+    return fence.sub("", text)
 
 
 def entry_links(confirmed: str) -> dict[str, str]:

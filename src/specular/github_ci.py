@@ -32,6 +32,24 @@ from specular.pipelinelib import Pipeline, _valid_run_id
 from specular.resource_summary import format_brief_usage
 
 
+def _export_evidence_links(destination: Path, included: set[str]) -> None:
+    """Refer to evidence kept on the runner without expanding the artifact allowlist."""
+
+    def exported(match: re.Match[str]) -> str:
+        relative = match[1]
+        if relative in included:
+            return match[0]
+        return f"<code>{html.escape(relative)}</code> (on runner)"
+
+    for filename in ("ci-report.md", "confirmed-bugs.md"):
+        path = destination / filename
+        if path.is_file():
+            original = path.read_text(errors="replace")
+            content = re.sub(r"\[evidence \d+\]\(<([^>\n]+)>\)", exported, original)
+            if content != original:
+                path.write_text(content)
+
+
 def sha(value: object) -> str:
     if not isinstance(value, str) or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", value) is None:
         raise CIError("event does not identify an exact Git commit")
@@ -536,10 +554,12 @@ class GitHubCI:
             work = run / target / ".specular-output"
             destination = self.reports / run_id
             destination.mkdir(exist_ok=True)
+            included: set[str] = set()
             for relative in (
                 "ci-report.md",
                 ci_verdict.FILENAME,
                 "summary.md",
+                "index.md",
                 "confirmed-bugs.md",
                 "spec/changelog.md",
                 "spec/bug-report.md",
@@ -548,6 +568,8 @@ class GitHubCI:
                     path = destination / relative
                     path.parent.mkdir(exist_ok=True)
                     shutil.copy2(work / relative, path)
+                    included.add(relative)
+            _export_evidence_links(destination, included)
             for filename in ("source.diff", "model.diff", "ci-result.json"):
                 if ci_init._regular_file(run, filename):
                     shutil.copy2(run / filename, destination / filename)

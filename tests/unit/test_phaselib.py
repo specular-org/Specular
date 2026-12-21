@@ -2013,7 +2013,7 @@ class TestHandoffGate(PhaseCase):
             "    ;;\n"
             '  spec_validation) printf \'{"workflow_complete":true,"findings":[]}\' > "$SPECULAR_WORK_DIR/spec/findings.json"\n'
             '    printf "bug report\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md" ;;\n'
-            '  bug_confirmation) printf "confirmed\n" > "$SPECULAR_WORK_DIR/confirmed-bugs.md" ;;\n'
+            f'  bug_confirmation) printf %s {shlex.quote(TestBugClassificationOutputs.CONFIRMED)} > "$SPECULAR_WORK_DIR/confirmed-bugs.md" ;;\n'
             "  bug_classification)\n"
             f'    printf %s {shlex.quote(EMPTY_SEVERITY)} > "$SPECULAR_WORK_DIR/bug-severity.md"\n'
             '    printf "No impact-bearing findings were recorded.\\n\\n## Findings\\n\\n- Other dispositions: 0.\\n\\n## Validation limits\\n\\nNo finding-specific validation limits were recorded.\\n" '
@@ -2439,6 +2439,27 @@ class TestBugClassificationOutputs(PhaseCase):
                 self.assertEqual((work / "confirmed-bugs.md").read_text(), public)
                 self.assertFalse((work / "bug-severity.md").exists())
                 self.assertFalse((work / ".bug-severity.md").exists())
+
+    def test_classification_recovers_missing_public_page_and_failed_retry_removes_grades(self) -> None:
+        work = self.work_dir()
+        record = self.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n\n## Entry 1: Requests time out\n"
+        resource_summary.publish_confirmation(work, NAME, record)
+        public = work / "confirmed-bugs.md"
+        public.unlink()  # interrupted after the canonical write
+        self.write_adapter(self.write_output(".bug-severity.md", self.ONE_HIGH))
+        rc, output = self.run_classification()
+        self.assertEqual(rc, 0, output)
+        self.assertIn("| High |", public.read_text())
+        self.write_adapter("exit 9\n")
+        rc, output = self.run_classification()
+        self.assertEqual(rc, 9, output)
+        self.assertNotIn("High", public.read_text())
+        self.assertIn("Requests time out", public.read_text())
+        self.assertEqual((work / ".confirmed-bugs.md").read_text(), record)
+        # A failed worker may have left a syntactically complete draft for resume.
+        (work / ".bug-severity.md").write_text(self.ONE_HIGH)
+        resource_summary.publish_confirmation(work, NAME, record)
+        self.assertNotIn("High", public.read_text())
 
     def test_missing_findings_fragment_is_fail_soft(self) -> None:
         self.write_adapter(self.write_output("bug-severity.md", self.SEVERITY))
@@ -3069,6 +3090,35 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
         rc, out = self._run_legacy()
         self.assertEqual(rc, 0, out)
         self.assertEqual((self.work_dir() / ".confirmed-bugs.md").read_text(), report)
+
+    def test_legacy_rerun_cannot_leave_an_earlier_reproduced_verdict_active(self) -> None:
+        work = self.work_dir()
+        self.set_env("LEGACY_NO_RR", "1")
+        prior = TestBugClassificationOutputs.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n"
+        for table in (
+            "| Bug | Finding | Status |\n|---|---|---|\n| 1 | MC-1 | FALSE POSITIVE |\n",
+            "| Entry | Finding | Status  | Counts as final bug? |\n|---|---|---|---|\n| 1 | MC-1 | FALSE POSITIVE | no |\n",
+        ):
+            with self.subTest(table=table):
+                resource_summary.publish_confirmation(work, NAME, prior)
+                (work / "summary.md").write_text("stale summary")
+                self._legacy_fixture(table + "\n## Bug 1: one\n- **Finding ID**: MC-1\n- **Status**: FALSE POSITIVE\n")
+                rc, out = self._run_legacy()
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(
+                    resource_summary._confirmation_finding_statuses(
+                        (work / ".confirmed-bugs.md").read_text(), impact_only=False
+                    ),
+                    {"MC-1": "FALSE POSITIVE"},
+                )
+                self.assertIn("No bugs were confirmed", (work / "confirmed-bugs.md").read_text())
+                self.assertFalse((work / "summary.md").exists())
+
+        resource_summary.publish_confirmation(work, NAME, prior)
+        self._legacy_fixture("Unparseable report\n")
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 1, out)
+        self.assertFalse((work / ".confirmed-bugs.md").exists())
 
     def test_legacy_report_without_repair_requests_is_a_noop(self) -> None:
         self._legacy_fixture(

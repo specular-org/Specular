@@ -3752,6 +3752,45 @@ class TestDebateGate(ConfirmCase):
         self.assertIn("turn04_A-repair.log", debate)
         self.assertEqual(C._read_repair_draft(cfg, finding).target, "SPEC_REPAIR")
 
+    def test_final_defense_replaces_superseded_public_report_and_test(self) -> None:
+        ws = self.seed("T", [])
+        work = ws.work_dir("T")
+        cfg = self.cfg(ws, "T", debate=True, rounds=2)
+        f = self.finding(ws, "T")
+        old, revised = "test_bugMC-1_a_old.sh", "test_bugMC-1_b_current.sh"
+        texts = iter(
+            (
+                "- **Title**: A write is lost\n- **Location**: old.go:1\n## Impact\nObsolete conclusion.\n"
+                f"## Reproduction\nrepro/{old}\nVERDICT: REPRODUCED",
+                _response("MASKED"),
+                "- **Title**: A retry returns stale data\n- **Location**: new.go:8\n## Impact\nStale read.\n"
+                "## Reproduction\n| Method | Reproduced |\n|---|---|\n| Controlled timing | 2/5 |\n\n"
+                f"```sh\n# Run a fresh test\n./repro/{revised}\n```\n## Suggested fix\nCheck the generation.\nVERDICT: REPRODUCED",
+                _response("REPRODUCED", "Challenger agrees with the updated report."),
+            )
+        )
+
+        def agent(*args: object, **kwargs: object) -> tuple[int, str]:
+            (work / "repro" / old).write_text("old")
+            (work / "repro" / revised).write_text("current")
+            return 0, next(texts)
+
+        with mock.patch.object(C, "run_agent_blocking", agent):
+            outcome = C.run_finding(cfg, f)
+        self.assertTrue(outcome.consensus)
+        self.assertEqual(outcome.rounds, 2)
+        C.aggregate(cfg, [outcome])
+        internal = (work / ".confirmed-bugs.md").read_text()
+        self.assertIn("Obsolete conclusion", internal)
+        self.assertIn("Challenger agrees", internal)
+        public = (work / "confirmed-bugs.md").read_text()
+        self.assertIn("## Bug 1: A retry returns stale data", public)
+        self.assertIn("new.go:8", public)
+        self.assertIn(f"[Controlled timing](<repro/{revised}>)", public)
+        self.assertEqual(public.count("### Impact"), 1)
+        for superseded in ("old.go", old, "Obsolete conclusion", "Challenger agrees"):
+            self.assertNotIn(superseded, public)
+
     def test_b_agreement_keeps_corrective_novelty_evidence_for_aggregate(self) -> None:
         ws = self.seed("T", [])
         cfg = self.cfg(ws, "T", debate=True, rounds=5)
@@ -3818,6 +3857,27 @@ class TestAggregate(ConfirmCase):
         C.aggregate(cfg, [outcome])
         self.assertFalse((work / "bug-severity.md").exists())
         self.assertFalse((work / ".summary-findings.md").exists())
+
+    def test_repair_uses_the_current_worker_local_test_over_an_older_record(self) -> None:
+        ws = self.seed("T", [])
+        work = ws.work_dir("T")
+        cfg = self.cfg(ws, "T")
+        f = self.finding(ws, "T")
+        (work / "repro").mkdir()
+        (work / "repro/test_bugMC-1_old.sh").write_text("old")
+        (f.fdir / "repro").mkdir(parents=True)
+        (f.fdir / "repro/test_bugMC-1_current.sh").write_text("current")
+        (f.fdir / "issue.json").write_text('{"id":"MC-1","evidence":["repro/test_bugMC-1_old.sh"]}')
+        before = C.Outcome(f, "MASKED", True, 0, "## Reproduction\nrepro/test_bugMC-1_old.sh")
+        body = C._merge_repair_evidence(before, "repair", "## Reproduction\nrepro/test_bugMC-1_current.sh", 1)
+        C._validate_final_artifacts(cfg, f, "REPRODUCED")
+        C.aggregate(cfg, [C.Outcome(f, "REPRODUCED", True, 0, body)])
+        report = (work / "confirmed-bugs.md").read_text()
+        self.assertNotIn("old.sh", report)
+        self.assertIn("[Reproduced](<confirmation/MC-1/repro/test_bugMC-1_current.sh>)", report)
+        view = summary_view.load(work, Path.read_text, None)
+        assert view
+        self.assertEqual(view.bugs[0].tests, ("confirmation/MC-1/repro/test_bugMC-1_current.sh",))
 
     def test_maintainer_report_after_repair_keeps_current_evidence_and_titles(self) -> None:
         ws = self.seed("T", [])

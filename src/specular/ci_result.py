@@ -232,6 +232,10 @@ def _reports(document: dict[str, Any], work: Path) -> dict[str, str]:
         ]
     )
     confirmed.extend(["## Validation limits", "", *(f"- {limit}" for limit in limits)])
+    record, ratings, narrative = ("\n".join(lines) + "\n" for lines in (confirmed, severity, fragment))
+    view = summary_view.from_records(work, lambda path: _read_safe_file(work, path), record, ratings)
+    if view is None:
+        raise CIError("invalid confirmation record")
     report = [
         "# Incremental CI report",
         "",
@@ -241,14 +245,11 @@ def _reports(document: dict[str, Any], work: Path) -> dict[str, str]:
         "",
         "[Confirmed bugs, severity and evidence](confirmed-bugs.md)",
         "",
+        *summary_view.ci_finding_details(record, view),
         "## Validation limits",
         "",
         *(f"- {limit}" for limit in limits),
     ]
-    record, ratings, narrative = ("\n".join(lines) + "\n" for lines in (confirmed, severity, fragment))
-    view = summary_view.from_records(work, lambda path: _read_safe_file(work, path), record, ratings)
-    if view is None:
-        raise CIError("invalid confirmation record")
     name = work.parent.name
     return {
         "ci-report.md": "\n".join(report) + "\n",

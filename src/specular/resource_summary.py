@@ -24,7 +24,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from specular import summary_view
+from specular import output_contract, summary_view
 from specular.finding_reports import (
     CLASSIFICATION,
     CONFIRMATION,
@@ -33,6 +33,7 @@ from specular.finding_reports import (
     confirmation_entries,
     contains_rating,
     record_path,
+    severity_report_issue,
 )
 
 STATE_FILENAME = ".resource-summary-state.json"
@@ -958,17 +959,35 @@ def invalidate_summary(work_dir: Path, output_root: Path) -> None:
     raise OSError(f"resource summary remained after invalidation: {path}")
 
 
-def publish_confirmation(work: Path, name: str, record: str) -> None:
-    """Keep the full confirmation for downstream checks, including skipped classification."""
+def write_unrated_report(work: Path, name: str, record: str) -> None:
+    """Refresh only the public page, keeping partial classifier outputs resumable."""
     view = summary_view.from_records(work, lambda path: _read_safe_file(work, path), record)
     if view is None:
         raise ValueError("invalid confirmation record")
-    public = summary_view.render_confirmation(name, record, view)
+    _atomic_write(work, work / "confirmed-bugs.md", summary_view.render_confirmation(name, record, view))
+
+
+def publish_confirmation(work: Path, name: str, record: str) -> None:
+    """Preserve ratings only for the same confirmation, including on standalone reruns."""
+    if confirmation_entries(record) is None:
+        raise ValueError("invalid confirmation record")
     path = work / CONFIRMATION
     if not _safe_regular_file(work, path) or _read_safe_file(work, path) != record:
+        invalidate_summary(work, work)
         clear_classification(work)
-    _atomic_write(work, path, record)
-    _atomic_write(work, work / "confirmed-bugs.md", public)
+        _atomic_write(work, path, record)
+    elif _safe_regular_file(work, work / SUMMARY_FILENAME):
+        # A failed classification keeps its partial files for resume but removes
+        # the summary. Only reapply a completed, validated classification.
+        ratings = ""
+        with suppress(OSError, UnicodeError):
+            ratings = _read_safe_file(work, work / CLASSIFICATION)
+        if severity_report_issue(ratings, record) is None:
+            fragment = _read_valid_fragment(work, record)
+            publish_classified_report(work, name, record, ratings, fragment)
+            return
+        invalidate_summary(work, work)
+    write_unrated_report(work, name, record)
 
 
 def publish_classified_report(work: Path, name: str, confirmed: str, ratings: str, fragment: str | None) -> None:
@@ -1018,7 +1037,12 @@ def render_summary(
 ) -> str:
     """Render the target's human-facing entry point without inferring findings."""
     details = state.run_details
-    limits = _coverage_limits(state)
+    reused_analysis = False
+    if work_dir is not None and _phase_recorded(state.phases.get("main")):
+        with suppress(OSError, UnicodeError, ValueError):
+            session = json.loads(_read_safe_file(work_dir, work_dir / output_contract.MAIN_STATE_FILE))
+            reused_analysis = isinstance(session, dict) and session.get("analysis") == "existing"
+    limits = _coverage_limits(state, reused_analysis)
     findings = _findings_summary(state, work_dir, state.findings_summary_enabled)
     view = None
     if findings is not None and work_dir is not None:
@@ -1045,7 +1069,7 @@ def render_summary(
             "",
         ]
 
-    checked = [f"- Stages that ran: {', '.join(stages)}." for stages in [_stages_run(state)] if stages]
+    checked = [f"- Stages that ran: {', '.join(stages)}." for stages in [_stages_run(state, reused_analysis)] if stages]
     checked += [f"- {_markdown_text(limit)}" for limit in limits]
     if checked:
         lines += ["## What Specular checked", "", *checked, ""]
@@ -1118,12 +1142,18 @@ def render_summary(
     return "\n".join(lines)
 
 
-def _stages_run(state: TargetState) -> list[str]:
+def _stages_run(state: TargetState, reused_analysis: bool) -> list[str]:
     """Plain names of the stages that recorded work for this target."""
-    return [STAGE_NAMES[key] for key in STAGE_NAMES if _phase_recorded(state.phases.get(key))]
+    return [
+        "modeling and validation (single session using existing analysis)"
+        if key == "main" and reused_analysis
+        else label
+        for key, label in STAGE_NAMES.items()
+        if _phase_recorded(state.phases.get(key))
+    ]
 
 
-def _coverage_limits(state: TargetState) -> tuple[str, ...]:
+def _coverage_limits(state: TargetState, reused_analysis: bool) -> tuple[str, ...]:
     """Drop "<stage> was skipped" lines for stages that ran in an earlier invocation.
 
     The skip lines describe the last command's options. A run continued from a
@@ -1131,6 +1161,8 @@ def _coverage_limits(state: TargetState) -> tuple[str, ...]:
     recorded their work before."""
     ran = {key for key in state.phases if _phase_recorded(state.phases.get(key))}
     hidden = {text for text, phases in SKIPPED_STAGE_LIMITS.values() if ran & set(phases)}
+    if reused_analysis and "phase1" not in ran:
+        hidden.discard(SKIPPED_STAGE_LIMITS["analysis"][0])
     if not state.findings_summary_enabled:
         hidden.discard(CLASSIFICATION_SKIPPED_LIMIT)
     return tuple(limit for limit in state.validation_limits if limit not in hidden)
@@ -1285,8 +1317,15 @@ def _findings_summary(state: TargetState, work_dir: Path | None, enabled: bool) 
     if not state.run_complete or not enabled or work_dir is None:
         return None
     try:
-        content = _read_safe_file(work_dir, work_dir / FINDINGS_SUMMARY_FILENAME)
         confirmed = _read_safe_file(work_dir, record_path(work_dir, CONFIRMATION))
+    except (OSError, UnicodeError):
+        return None
+    return _read_valid_fragment(work_dir, confirmed)
+
+
+def _read_valid_fragment(work_dir: Path, confirmed: str) -> str | None:
+    try:
+        content = _read_safe_file(work_dir, work_dir / FINDINGS_SUMMARY_FILENAME)
     except (OSError, UnicodeError):
         return None
     return content if content.strip() and findings_fragment_issue(content, confirmed) is None else None

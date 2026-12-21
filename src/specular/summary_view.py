@@ -18,6 +18,7 @@ built here, from report paths and the report's own prior-report URLs.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from collections.abc import Callable
@@ -87,6 +88,7 @@ class Finding:
     prior: Prior | None = None
     label: str = ""
     legacy: bool = False
+    ci_detail: bool = False
     reasoning: str | None = None
     tests: tuple[str, ...] = ()
     reproduction: str | None = None
@@ -131,7 +133,15 @@ def load(work_dir: Path, read: Reader, fragment: str | None) -> FindingsView | N
     except (OSError, UnicodeError):
         return None
     ratings = _optional(read, record_path(work_dir, CLASSIFICATION))
-    return from_records(work_dir, read, report, ratings, fragment, legacy=path.name == REPORT)
+    return from_records(
+        work_dir,
+        read,
+        report,
+        ratings,
+        fragment,
+        legacy=path.name == REPORT,
+        ci_report=_optional(read, work_dir / "ci-report.md"),
+    )
 
 
 def from_records(
@@ -142,15 +152,18 @@ def from_records(
     fragment: str | None = None,
     *,
     legacy: bool = False,
+    ci_report: str | None = None,
 ) -> FindingsView | None:
     """Assign public numbers before sorting. The index passes no reader to skip evidence lookups."""
     rows = confirmation_entries(report)
     if rows is None:
         return None
-    entries = _entries(unfenced(report))
+    entries = _entries(report)
+    files = reproduction_files(work_dir, set(rows)) if read else {}
     severities = _severities(ratings, entry_links(report)) if ratings else {}
     items, takeaway, limits = _fragment(fragment)
 
+    ci_labels = set(re.findall(r"(?m)^## (Finding \d+)$", ci_report or ""))
     labels: dict[str, str] = {}
     bugs = others = 0
     for fid, row in rows.items():
@@ -166,7 +179,8 @@ def from_records(
         row = rows[finding_id]
         number, status = int(row.number), row.status
         block_title, block = entries.get(number, ("", ""))
-        block = current_result(block)
+        current = current_result(block)
+        block = unfenced(current)
         record = _issue_record(read, work_dir, finding_id) if read and status in IMPACT_STATUSES else {}
         short, caveat = items.get(finding_id, (None, None))
         rating, reason = severities.get(finding_id, (None, None))
@@ -183,13 +197,14 @@ def from_records(
                 reasoning=_references(reason, labels) if reason else None,
                 label=label,
                 legacy=legacy,
+                ci_detail=label in ci_labels,
                 prior=prior_report(block) if status in IMPACT_STATUSES else None,
                 reproduction=(
                     "Previously reproduced" if "historical conclusion reused" in block else _reproduction(block)
                 )
                 if status == "REPRODUCED"
                 else None,
-                tests=_tests(work_dir, finding_id, record) if read and status == "REPRODUCED" else (),
+                tests=_tests(work_dir, files[finding_id], record, current) if read and status == "REPRODUCED" else (),
             )
         )
     return FindingsView(
@@ -280,10 +295,12 @@ def _bug_heading(finding: Finding) -> str:
 def entry_link(finding: Finding, *, local: bool = False) -> str:
     """Use one display number across all reports. Existing archives keep their entry anchors."""
     label = finding.label or f"Finding {finding.entry}"
+    if finding.ci_detail:
+        return f"[{label}](ci-report.md#{heading_anchor(label)})"
     if finding.legacy:
         anchor = entry_anchor(finding.entry, finding.heading)
     elif finding.status == "REPRODUCED":
-        anchor = heading_anchor(_bug_heading(finding))
+        anchor = heading_anchor(html.unescape(_bug_heading(finding)))
     else:
         return f"[{label}](index.md#evidence-by-finding)"
     return f"[{label}]({'' if local else REPORT}#{anchor})"
@@ -411,6 +428,8 @@ def _bug_details(body: str, labels: dict[str, str]) -> str:
             continue
         if heading := re.match(r"^(#{2,6})\s+(.+)", line):
             level = len(heading[1])
+            if heading[2].strip() == "Challenger agreement":
+                break
             if level <= skip_level:
                 skip_level = 0
             if not skip_level and heading[2].strip().lower() in {
@@ -447,6 +466,27 @@ def _references(text: str, labels: dict[str, str]) -> str:
         return labels.get(match[0], match[0])
 
     return map_prose(text, lambda prose: re.sub(r"(?<![\w/.-])(?:MC|CR)-[\w-]+(?![\w/-])", public_name, prose))
+
+
+def ci_finding_details(report: str, view: FindingsView) -> list[str]:
+    """Explain CI failures and warnings whose evidence is outside the reproduced bug list."""
+    entries = _entries(report)
+    labels = {f.id: f.label for f in view.findings}
+    lines: list[str] = []
+    for finding in view.impact:
+        if finding.status not in {"ENV_LIMITED", "MASKED"}:
+            continue
+        status = "Environment limited" if finding.status == "ENV_LIMITED" else "Masked"
+        body = _bug_details(entries[finding.entry][1], labels)
+        lines += [
+            f"## {finding.label}",
+            "",
+            f"**{status}** · {_inline(display_title(finding))}",
+            "",
+            body,
+            "",
+        ]
+    return lines
 
 
 def render_confirmation(name: str, report: str, view: FindingsView) -> str:
@@ -533,9 +573,25 @@ def _prior_label(prior: Prior | None) -> str:
 
 def current_result(block: str) -> str:
     """Earlier repair evidence cannot supply a missing result in the latest round."""
-    return re.split(
-        r"(?m)^(?:## Phase 4 confirmation after repair round \d+|Result after repair round \d+:)[ \t]*$", block
-    )[-1]
+    markers = re.finditer(
+        r"(?m)^(?:## Phase 4 confirmation after repair round \d+|Result after repair round \d+:"
+        r"|#{2,6} Final confirmation after debate)[ \t]*$",
+        unfenced(block, keep_offsets=True),
+    )
+    start = max((marker.end() for marker in markers), default=0)
+    return block[start:]
+
+
+def _reproduction_section(block: str) -> str:
+    """Keep literal commands, ignoring headings printed inside a code block."""
+    prose = unfenced(block, keep_offsets=True)
+    prose = re.split(r"(?im)^#{2,6} Challenger agreement[ \t]*$", prose, maxsplit=1)[0]
+    headings = re.finditer(r"(?im)^#{2,6} Reproduction(?: result)?[ \t]*$", prose)
+    start = max((heading.end() for heading in headings), default=0)
+    if not start:
+        return ""
+    end = re.search(r"(?m)^(?:#{1,6} |-[ \t]*\*\*Files\*\*:)", prose[start:])
+    return block[start : start + end.start() if end else len(prose)]
 
 
 def _reproduction(block: str) -> str | None:
@@ -544,11 +600,7 @@ def _reproduction(block: str) -> str | None:
     Control runs and earlier attempts cannot establish the method used to
     reproduce the defect. Older reports still have their narrative caveats.
     """
-    # Later headings contain checklists, controls or historical results.
-    sections = re.split(r"(?im)^#{2,6} Reproduction[ \t]*$", block)
-    if len(sections) == 1:
-        return None
-    results = re.split(r"(?m)^#{1,6} ", sections[-1], maxsplit=1)[0]
+    results = _reproduction_section(block)
     tables = re.findall(
         r"(?m)^\| *Method *\| *Reproduced *\|[ \t]*\n"
         r"\| *:?-{3,}:? *\| *:?-{3,}:? *\|[ \t]*\n((?:^\|.*\|[ \t]*(?:\n|$))+)",
@@ -573,7 +625,7 @@ def _reproduction(block: str) -> str | None:
 
 
 def _entries(report: str) -> dict[int, tuple[str, str]]:
-    matches = list(_ENTRY_RE.finditer(report))
+    matches = list(_ENTRY_RE.finditer(unfenced(report, keep_offsets=True)))
     entries: dict[int, tuple[str, str]] = {}
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(report)
@@ -585,6 +637,9 @@ def _severities(text: str | None, links: dict[str, str]) -> dict[str, tuple[str 
     if not text:
         return {}
     severities: dict[str, tuple[str | None, str]] = {}
+    # Read the same section that severity_report_issue validated. Older
+    # table-only records may omit this heading.
+    text = re.split(r"(?m)^[ \t]*## Per-entry classification[ \t]*$", text)[-1]
     in_table = False
     for line in text.splitlines():
         cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"), maxsplit=4)]
@@ -640,29 +695,60 @@ def _bullets(text: str) -> list[str]:
     return items
 
 
-def reproduction_files(work_dir: Path, finding_id: str) -> list[Path]:
-    """Collect just this finding's test files and logs, without following symlinks."""
-    directory = work_dir / "repro"
-    prefix = f"test_bug{finding_id}_"
-    try:
-        if work_dir.is_symlink() or directory.is_symlink() or not directory.is_dir():
-            return []
-        return sorted(
-            path
-            for path in directory.iterdir()
-            if path.name.startswith(prefix) and not path.is_symlink() and path.is_file()
-        )
-    except OSError:
-        return []
+def reproduction_files(work_dir: Path, ids: set[str]) -> dict[str, list[Path]]:
+    """Match shared and worker-local tests to their longest known finding ID."""
+    results: dict[str, list[Path]] = {fid: [] for fid in ids}
+    if not ids or work_dir.is_symlink():
+        return results
+
+    def collect(directory: Path, owner: str | None) -> None:
+        try:
+            if directory.is_symlink() or not directory.is_dir():
+                return
+            for path in sorted(directory.iterdir()):
+                if not path.name.startswith("test_bug") or path.is_symlink() or not path.is_file():
+                    continue
+                stem = path.name.removeprefix("test_bug")
+                if owner is not None:
+                    if stem.startswith(owner + "_"):
+                        results[owner].append(path)
+                    continue
+                # IDs may contain underscores. MC-1_followup must not supply
+                # the evidence for MC-1 when both appear in the report.
+                while "_" in stem:
+                    stem = stem.rsplit("_", 1)[0]
+                    if stem in ids:
+                        results[stem].append(path)
+                        break
+        except OSError:
+            return
+
+    collect(work_dir / "repro", None)
+    root = work_dir / "confirmation"
+    if not root.is_symlink():
+        for fid in ids:
+            if not (root / fid).is_symlink():
+                collect(root / fid / "repro", fid)
+    return results
 
 
-def _tests(work_dir: Path, finding_id: str, record: dict[str, object]) -> tuple[str, ...]:
-    """Prefer the recorded tests. Legacy reports may have tests but no issue record."""
+def _tests(work_dir: Path, files: list[Path], record: dict[str, object], block: str) -> tuple[str, ...]:
+    """The current report's reproduction command takes precedence over older artifacts."""
     available = [
-        f"repro/{p.name}"
-        for p in reproduction_files(work_dir, finding_id)
+        p.relative_to(work_dir).as_posix()
+        for p in files
         if not is_output(p.name) and _TEST_PATH_RE.fullmatch(f"repro/{p.name}")
     ]
+    section = _reproduction_section(block)
+    names = {name.rstrip(".") for name in re.findall(r"test_bug[A-Za-z0-9._-]+", section)}
+    if names:
+        mentioned = [path for path in available if Path(path).name in names]
+        explicit = [
+            path
+            for path in mentioned
+            if path in section and not any(other.endswith("/" + path) and other in section for other in mentioned)
+        ]
+        return tuple(explicit or mentioned)
     cited = [path for path in _evidence_paths(record.get("evidence")) if path in available]
     return tuple(cited or available)
 
@@ -698,6 +784,9 @@ def prior_report(block: str) -> Prior | None:
     if novelty == "PARTIALLY KNOWN":
         # Confirmation counts a partial claim without a citation as UNKNOWN; so does the summary.
         return Prior(novelty, url) if re.search(r"(?i)cite:\s*\S", claim) else Prior("UNKNOWN")
+    if not url and re.search(r"(?i)cite:\s*run/", claim):
+        # A previous Specular run provides no evidence of an upstream report.
+        return Prior("UNKNOWN")
     state = (match.group(2) or "").lower()
     if not state:
         stated = re.search(r"(?i)fix[- ]status:\s*([a-z-]+)", claim)

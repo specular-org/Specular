@@ -172,15 +172,18 @@ def _confirmation_rows(work_dir: Path) -> list[str]:
     report = record_path(work_dir, CONFIRMATION)
     if _is_file_under(work_dir, report):
         with contextlib.suppress(OSError):
+            ci = work_dir / "ci-report.md"
             view = summary_view.from_records(
                 work_dir,
                 None,
                 report.read_text(errors="replace"),
                 legacy=report.name != CONFIRMATION,
+                ci_report=ci.read_text(errors="replace") if _is_file_under(work_dir, ci) else None,
             )
             if view:
                 links = {
-                    f.id: summary_view.entry_link(f) if f.status == "REPRODUCED" else f.label for f in view.findings
+                    f.id: summary_view.entry_link(f) if f.status == "REPRODUCED" or f.ci_detail else f.label
+                    for f in view.findings
                 }
     root = work_dir / "confirmation"
     ids = set(links)
@@ -190,12 +193,13 @@ def _confirmation_rows(work_dir: Path) -> list[str]:
                 path.name for path in root.iterdir() if not path.name.startswith(".") and _is_dir_under(work_dir, path)
             )
     rows: list[str] = []
+    files = summary_view.reproduction_files(work_dir, ids)
     for fid in [*links, *sorted(ids - links.keys(), key=_natural_key)]:
         investigation = root / fid / "investigation.md"
         debate = root / fid / "debate.md"
         tests: list[str] = []
         logs: list[str] = []
-        for path in summary_view.reproduction_files(work_dir, fid):
+        for path in files[fid]:
             name = path.name.removeprefix(f"test_bug{fid}_")
             target = logs if summary_view.is_output(path.name) else tests
             target.append(_link(name, path, work_dir))

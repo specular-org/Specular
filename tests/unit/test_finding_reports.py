@@ -292,8 +292,12 @@ None.
     assert "Suppressed effect" in summary
     assert "1 Critical · 1 High" in summary
     assert "1 Medium" not in summary
+    (tmp_path / "summary.md").write_text(summary)
+    resource_summary.publish_confirmation(tmp_path, "demo", confirmed)
+    assert (tmp_path / "confirmed-bugs.md").read_text() == report
+    assert (tmp_path / "summary.md").read_text() == summary
     resource_summary.publish_confirmation(tmp_path, "demo", confirmed.replace("3/7", "4/7"))
-    for name in (".bug-severity.md", "bug-severity.md", ".summary-findings.md"):
+    for name in (".bug-severity.md", "bug-severity.md", ".summary-findings.md", "summary.md"):
         assert not (tmp_path / name).exists()
 
 
@@ -347,3 +351,42 @@ None.
     assert "| Controlled timing | 2/5 |" in details
     assert "delayed messages" in details
     assert not (tmp_path / "bug-severity.md").exists()
+
+
+def test_verified_table_wins_over_quoted_earlier_assessment(tmp_path: Path) -> None:
+    old = """```markdown
+| Entry | Finding | Status | Severity | Reasoning |
+|---|---|---|---|---|
+| 1 | CR-4 | MASKED | Critical | Obsolete grade. |
+```
+"""
+    report = old + REPORT
+    assert severity_report_issue(report, CONFIRMED) is None
+    resource_summary.publish_confirmation(tmp_path, "demo", CONFIRMED)
+    resource_summary.publish_classified_report(tmp_path, "demo", CONFIRMED, report, None)
+    public = (tmp_path / "confirmed-bugs.md").read_text()
+    assert "| High |" in public and "Obsolete grade" not in public
+    view = summary_view.load(tmp_path, Path.read_text, None)
+    assert view and view.bugs[0].severity == "High"
+
+
+def test_legacy_run_citation_does_not_imply_an_upstream_issue() -> None:
+    prior = summary_view.prior_report("- **Novelty**: KNOWN (cite: run/previous/MC-1; fix-status: unfixed)")
+    assert summary_view.novelty(prior) == "UNKNOWN"
+
+
+def test_script_ownership_and_rendered_heading(tmp_path: Path) -> None:
+    record = CONFIRMED.replace("MC-1", "CR-4_followup").replace(
+        "A late operation changes an evaluation", "Timeout if ttl < 10"
+    )
+    repro = tmp_path / "repro"
+    repro.mkdir()
+    (repro / "test_bugCR-4_followup_old.sh").write_text("different finding")
+    (repro / "test_bugCR-4_run.sh").write_text("current")
+    resource_summary.publish_confirmation(tmp_path, "demo", record)
+    public = (tmp_path / "confirmed-bugs.md").read_text()
+    assert "[Bug 1](#bug-1-timeout-if-ttl--10)" in public
+    assert "[Reproduced](<repro/test_bugCR-4_run.sh>)" in public
+    assert "followup_old" not in public
+    index = output_index.render_target_index("demo", tmp_path)
+    assert index.count("test_bugCR-4_followup_old.sh") == 1

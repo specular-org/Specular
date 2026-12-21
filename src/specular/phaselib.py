@@ -53,7 +53,6 @@ from specular.finding_reports import (
     CLASSIFICATION,
     CONFIRMATION,
     clear_classification,
-    confirmation_entries,
     record_path,
     severity_report_issue,
     without_severity_fields,
@@ -74,6 +73,7 @@ from specular.resource_summary import (
     publish_classified_report,
     publish_confirmation,
     publish_findings_summary,
+    write_unrated_report,
 )
 from specular.rules import rules_block, with_rules
 from specular.skill_refs import materialize_skill_refs, prompt_skill_ids
@@ -894,6 +894,10 @@ class Phase:
     def invalidate_target_output(self, ws: Workspace, name: str) -> None:
         """Remove user-facing output that is stale while a target is unfinished."""
 
+    def discard_target_output(self, ws: Workspace, name: str) -> None:
+        """Remove unpublished results after failure or interruption."""
+        self.invalidate_target_output(ws, name)
+
     def publish_target_output(self, ws: Workspace, name: str) -> None:
         """Publish user-facing output after target results pass validation."""
 
@@ -1697,7 +1701,7 @@ class Phase:
                 if not dry_run:
                     for name in sorted(started_names):
                         try:
-                            self.invalidate_target_output(ws, name)
+                            self.discard_target_output(ws, name)
                         except (OSError, UnicodeError, ValueError) as exc:
                             print(f"ERROR: cannot invalidate output for {name}: {exc}")
                     _refresh_target_indexes(ws, names)
@@ -1758,7 +1762,7 @@ class Phase:
 
             for name in sorted(started_names - published_names):
                 try:
-                    self.invalidate_target_output(ws, name)
+                    self.discard_target_output(ws, name)
                 except (OSError, UnicodeError, ValueError) as exc:
                     finalized.append((name, 1))
                     print(f"ERROR: cannot invalidate output for {name}: {exc}")
@@ -3182,10 +3186,13 @@ Compare the supplied artifacts with the final workspace, explain what was reused
         snapshot = {}
         for name in names:
             work = ws.work_dir(name)
-            snapshot[name] = {
-                path.name: _read_safe_file(work, path)
-                for path in {record_path(work, CONFIRMATION), work / "confirmed-bugs.md"}
-            }
+            record = record_path(work, CONFIRMATION)
+            public = work / "confirmed-bugs.md"
+            content = _read_safe_file(work, record)
+            if record.name == CONFIRMATION and not public.exists() and not public.is_symlink():
+                # Confirmation may have been interrupted between the two atomic writes.
+                write_unrated_report(work, name, content)
+            snapshot[name] = {record.name: content, public.name: _read_safe_file(work, public)}
         return snapshot
 
     def audit_output_integrity(
@@ -3216,6 +3223,13 @@ Compare the supplied artifacts with the final workspace, explain what was reused
 
     def invalidate_target_output(self, ws: Workspace, name: str) -> None:
         invalidate_summary(ws.work_dir(name), ws.run_dir if ws.run_dir is not None else ws.cwd)
+
+    def discard_target_output(self, ws: Workspace, name: str) -> None:
+        self.invalidate_target_output(ws, name)
+        work = ws.work_dir(name)
+        record = work / CONFIRMATION
+        if record.is_file():
+            write_unrated_report(work, name, _read_safe_file(work, record))
 
     def publish_target_output(self, ws: Workspace, name: str) -> None:
         publish_findings_summary(
@@ -3779,6 +3793,15 @@ Prerequisites:
                 print(f"  FAILED  {name}: next-phase prerequisites not met (exit {rc})")
         return self._failure_code(failures + handoff_failures)
 
+    def discard_target_output(self, ws: Workspace, name: str) -> None:
+        # Legacy confirmation writes straight to the public path. A partial
+        # replacement must never be paired with the previous hidden verdicts.
+        if ws.opts.get("legacy"):
+            work = ws.work_dir(name)
+            invalidate_summary(work, ws.run_dir or ws.cwd)
+            clear_classification(work)
+            (work / CONFIRMATION).unlink(missing_ok=True)
+
     def finalize_outputs(
         self,
         ws: Workspace,
@@ -3887,12 +3910,7 @@ Prerequisites:
                     work = ws.work_dir(name)
                     report = work / "confirmed-bugs.md"
                     text = _read_safe_file(work, report)
-                    clear_classification(work)
-                    clean = without_severity_fields(text)
-                    if confirmation_entries(clean) is not None:
-                        publish_confirmation(work, name, clean)
-                    elif clean != text:
-                        _atomic_write(work, report, clean)
+                    publish_confirmation(work, name, without_severity_fields(text))
             except (ConfirmationFailed, OSError, UnicodeError, ValueError) as exc:
                 print(f"  {name}: legacy repair identity {stage} FAILED ({exc})")
                 failures.append((name, 1))

@@ -2655,12 +2655,18 @@ def _final_outcome(
     return Outcome(f, status, consensus, rounds, body)
 
 
-def _compose_evidence(initial: str, defenses: list[str]) -> str:
+def _compose_evidence(initial: str, defenses: list[str], agreement: str = "") -> str:
+    """Retain the complete discussion but mark the last replacement report."""
     body = _without_verdict_lines(initial)
-    additions = [_without_verdict_lines(text) for text in defenses]
-    additions = [text for text in additions if text]
-    if additions:
-        body += "\n\n## Debate addendum\n\n" + "\n\n".join(additions)
+    for defense in defenses:
+        update = _without_verdict_lines(defense)
+        if update:
+            full = update.startswith("- **Title**:") and re.search(r"(?m)^## (Impact|Reproduction)\s*$", update)
+            heading = "Final confirmation after debate" if full else "Debate addendum"
+            body += f"\n\n## {heading}\n\n{update}"
+    if agreement:
+        # The challenger can correct novelty without replacing the reproducer's report.
+        body += "\n\n## Challenger agreement\n\n" + _without_verdict_lines(agreement)
     return body
 
 
@@ -2931,7 +2937,7 @@ def run_finding(cfg: ConfirmConfig, f: Finding, *, _lease: _FindingLease | None 
                     a_verdict,
                     True,
                     rnd,
-                    _compose_evidence(initial_text, [*defenses, b_text]),
+                    _compose_evidence(initial_text, defenses, b_text),
                     lease=lease,
                     worker_turn=a_turn,
                 )
@@ -5329,7 +5335,7 @@ def _rendered_entry_body(body: str, work_dir: Path) -> str:
     return "\n".join(parts).strip()
 
 
-def _entry_files(work_dir: Path, finding: Finding) -> list[str]:
+def _entry_files(work_dir: Path, finding: Finding, files: list[Path]) -> list[str]:
     """Links to the finding's own evidence files that exist, relative to the report."""
     links: list[str] = []
     fdir = Path("confirmation") / finding.id
@@ -5337,11 +5343,10 @@ def _entry_files(work_dir: Path, finding: Finding) -> list[str]:
         if _plain_file(work_dir, fdir / name):
             links.append(f"[{label}](<{fdir / name}>)")
     prefix = f"test_bug{finding.id}_"
-    files = summary_view.reproduction_files(work_dir, finding.id)
     for path in sorted(files, key=lambda p: summary_view.is_output(p.name)):
         label = path.name.removeprefix(prefix).encode("utf-8", errors="replace").decode()
         label = label.replace("[", "\\[").replace("]", "\\]").replace("\n", " ")
-        links.append(f"[{label}](<repro/{quote_from_bytes(os.fsencode(path.name))}>)")
+        links.append(f"[{label}](<{quote_from_bytes(os.fsencode(path.relative_to(work_dir)))}>)")
     return links
 
 
@@ -5462,6 +5467,7 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
         counts = "yes" if status == "REPRODUCED" else "no"
         lines.append(f"| {o.bug_no or index} | {o.finding.id} | {rendered_status} | {counts} |")
     lines.append("")
+    evidence = summary_view.reproduction_files(work_dir, {o.finding.id for o in outcomes})
     for index, (o, status) in enumerate(effective, 1):
         if status == "DEFERRED":
             rendered_status = f"DEFERRED (repair loop exhausted; {o.rr} in deferred/)"
@@ -5483,7 +5489,7 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
         lines.append("")
         lines.append(f"- **Finding ID**: {o.finding.id}")
         lines.append(f"- **Status**: {rendered_status}")
-        files = _entry_files(work_dir, o.finding)
+        files = _entry_files(work_dir, o.finding, evidence[o.finding.id])
         if o.rounds:
             verdict = "consensus" if o.consensus else "NO CONSENSUS"
             lines.append(f"- **Debate**: {verdict} in {o.rounds} round(s)")
@@ -5822,6 +5828,7 @@ def _withhold(cfg: ConfirmConfig, reason: str, code: int = 1) -> int:
         cfg.ws.work_dir(cfg.name) / "spec" / "confirmed-bugs.md",
         cfg.ws.work_dir(cfg.name) / "bug-severity.md",
         cfg.ws.work_dir(cfg.name) / ".summary-findings.md",
+        cfg.ws.work_dir(cfg.name) / "summary.md",
     ]
     # A repair pass updates a cumulative deliverable. If preparation itself
     # fails, the already-confirmed report remains the valid last-known result.
