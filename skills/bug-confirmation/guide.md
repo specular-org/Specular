@@ -41,7 +41,6 @@ Each finding's entry in `confirmed-bugs.md` should include:
 - **Novelty**: `NEW`, `PARTIALLY KNOWN`, or `KNOWN` — the determination the Phase 1 prior-report search and novelty check (Steps 2–3) already make; just record the outcome here. A `KNOWN` value MUST carry a citation and fix-status: `KNOWN (cite: <URL or dataset-id>; fix-status: unfixed|fixed)`; `fixed` only when a fix is merged, so an open PR or an issue closed without a fix is `unfixed`. A `PARTIALLY KNOWN` value MUST carry a citation and say which part is already known and which part is new: `PARTIALLY KNOWN (cite: <URL, dataset-id, or file:line>; known: <what is already reported>; new: <what is not>)`.
 - **Status**: REPRODUCED / ENV_LIMITED / MASKED / FALSE POSITIVE / NEEDS MORE INFO / PENDING REPAIR (`DEFERRED` is set by the orchestrator, not you, when the repair loop is exhausted)
 - **Repair request**: RR-NNN if this finding was handed back to Phase 3 (omit otherwise)
-- **Severity**: Critical / High / Medium / Low
 - **Location**: file:line
 - **Description**: what the bug is, in 2-3 sentences
 - **Trigger scenario**: the concrete sequence of events from Phase 1 Step 1

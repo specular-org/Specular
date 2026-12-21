@@ -69,6 +69,7 @@ from specular.agent_config import (
     codex_profile_name_error,
     load_agent_routing,
 )
+from specular.finding_reports import clear_classification
 from specular.output_index import (
     INDEX_FILENAME,
     PIPELINE_LOG_ENV,
@@ -3508,6 +3509,10 @@ class Pipeline:
                     f"PENDING REPAIR ({rid})",
                     f"DEFERRED (repair loop exhausted; {rid} in deferred/)",
                 )
+            # Recounting alone can change formatting on resume. A completed
+            # classification still applies unless a disposition actually changed.
+            if new_text != old_text:
+                clear_classification(report.parent)
             new_text = self._reconcile_disposition_counts(new_text)
             if new_text != old_text:
                 self._atomic_replace_text(report, new_text)
@@ -4470,12 +4475,12 @@ class Pipeline:
                 out.append(line)
 
             severity = work_dir / "bug-severity.md"
-            if severity.is_file() and severity.stat().st_size > 0:
-                out.append(f"- **Phase 4b (Bug Classification)**: bug-severity.md written ({_wc_l(severity)} lines)")
-            elif severity.is_file():
-                out.append("- **Phase 4b (Bug Classification)**: empty (check log)")
-            else:
+            if self.skip_classification or not severity.is_file():
                 out.append("- **Phase 4b (Bug Classification)**: SKIPPED")
+            elif severity.stat().st_size > 0:
+                out.append(f"- **Phase 4b (Bug Classification)**: bug-severity.md written ({_wc_l(severity)} lines)")
+            else:
+                out.append("- **Phase 4b (Bug Classification)**: empty (check log)")
 
             out += ["", "**Logs:**"]
             # wart fix (step 7): the bash candidate list skipped the phase-2.5

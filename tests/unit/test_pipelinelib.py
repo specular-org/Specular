@@ -3951,8 +3951,11 @@ class TestDeferredMoves(RRDirCase):
             "| 2 | MC-2 | PENDING REPAIR (RR-2) | no |\n"
         )
 
+        severity = report.with_name("bug-severity.md")
+        severity.write_text("PENDING REPAIR (RR-1)")
         quiet(self.p.reconcile_deferred_state)
 
+        self.assertFalse(severity.exists())
         text = report.read_text()
         pending = re.search(r"(?m)^Pending repair: (\d+)$", text)
         deferred = re.search(r"(?m)^Deferred: (\d+)$", text)

@@ -45,6 +45,7 @@ from typing import Any
 
 from specular import brief as modeling_brief
 from specular import confirm_first, persistent_findings, quota, resumelib
+from specular.finding_reports import clear_classification, without_severity_fields
 from specular.notes import worker_notes_identity, worker_notes_section
 from specular.phaselib import (
     DEFAULT_POLICY_RETRIES,
@@ -1048,7 +1049,7 @@ def _context(cfg: ConfirmConfig, f: Finding, repo_for_agent: str) -> str:
     repo = _repo_context_value(cfg, f, repo_for_agent)
     return render(
         "confirmation/context",
-        finding_json=json.dumps(f.data, indent=2, ensure_ascii=False),
+        finding_json=json.dumps({k: v for k, v in f.data.items() if k != "severity"}, indent=2, ensure_ascii=False),
         repo=repo,
         spec_dir=str(wd / "spec"),
         repro_dir=str(wd / "repro"),
@@ -5244,7 +5245,7 @@ def _novelty(body: str) -> str:
 def _report_body(body: str) -> str:
     """Prevent nested agent prose from injecting canonical report records."""
     lines: list[str] = []
-    for line in body.splitlines():
+    for line in without_severity_fields(body).splitlines():
         if re.match(r"^\s*VERDICT\s*:", line, re.I):
             continue
         if _REPORT_STATUS_FIELD_RE.match(line):
@@ -5382,7 +5383,12 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
         lines.append("")
         lines.append("---")
         lines.append("")
-    report.write_text("\n".join(lines))
+    content = "\n".join(lines)
+    if report.is_symlink():
+        raise ConfirmationFailed("cannot replace a symlinked confirmation report")
+    if not report.is_file() or report.read_text(errors="replace") != content:
+        clear_classification(report.parent)
+    report.write_text(content)
     for outcome in outcomes:
         _label_historical_verdict(outcome.finding)
     _log(f"\nWrote {report}  ({len(outcomes)} findings, {len(reproduced)} reproduced)")
@@ -5697,6 +5703,8 @@ def _withhold(cfg: ConfirmConfig, reason: str, code: int = 1) -> int:
     reports = [
         cfg.ws.work_dir(cfg.name) / "confirmed-bugs.md",
         cfg.ws.work_dir(cfg.name) / "spec" / "confirmed-bugs.md",
+        cfg.ws.work_dir(cfg.name) / "bug-severity.md",
+        cfg.ws.work_dir(cfg.name) / ".summary-findings.md",
     ]
     # A repair pass updates a cumulative deliverable. If preparation itself
     # fails, the already-confirmed report remains the valid last-known result.

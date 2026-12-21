@@ -49,6 +49,7 @@ from specular.adapters.utils.switches import on as switch_on
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC, TRANSIENT_FAILURE_RC
 from specular.agent_config import codex_profile_name_error
 from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES
+from specular.finding_reports import clear_classification, severity_report_issue, without_severity_fields
 from specular.notes import notes_section
 from specular.output_index import BYOM_REPORT_FILENAME, PIPELINE_LOG_ENV, is_safe_target_name, write_target_index
 from specular.policy_recovery import Ladder, Step
@@ -58,6 +59,8 @@ from specular.resource_summary import (
     RESOURCE_PHASE_ENV,
     RESOURCE_ROOT_ENV,
     ResourceInvocationRecorder,
+    _atomic_write,
+    _read_safe_file,
     findings_fragment_issue,
     invalidate_summary,
     publish_findings_summary,
@@ -3092,7 +3095,11 @@ Prerequisites:
         for name in names:
             cb = ws.work_dir(name) / "confirmed-bugs.md"
             line = f"  {name:<20}"
-            if cb.is_file() and cb.stat().st_size > 0:
+            try:
+                present = bool(_read_safe_file(cb.parent, cb))
+            except (OSError, UnicodeError):
+                present = False
+            if present:
                 line += "confirmed-bugs OK"
             else:
                 line += "confirmed-bugs MISSING"
@@ -3150,17 +3157,41 @@ Compare the supplied artifacts with the final workspace, explain what was reused
         return prompt + self._read_prompt_extra(ws, name)
 
     def prepare_fresh_outputs(self, ws: Workspace, name: str) -> None:
-        filenames = ["bug-severity.md", ".summary-findings.md"]
-        if _byom_path() is not None:
-            filenames.append(BYOM_REPORT_FILENAME)
-        for filename in filenames:
-            path = ws.work_dir(name) / filename
+        work = ws.work_dir(name)
+        try:
+            clear_classification(work)
+            if _byom_path() is not None:
+                (work / BYOM_REPORT_FILENAME).unlink(missing_ok=True)
+        except OSError as exc:
+            raise RuntimeError(f"cannot clear stale Phase 4b output: {exc}") from exc
+
+    def capture_output_integrity(
+        self, ws: Workspace, names: list[str], *, adapter: Path, dry_run: bool
+    ) -> dict[str, str]:
+        if dry_run:
+            return {}
+        return {name: _read_safe_file(ws.work_dir(name), ws.work_dir(name) / "confirmed-bugs.md") for name in names}
+
+    def audit_output_integrity(
+        self, ws: Workspace, names: list[str], snapshot: Any, *, adapter: Path, dry_run: bool
+    ) -> list[tuple[str, int]]:
+        failures: list[tuple[str, int]] = []
+        if dry_run:
+            return failures
+        for name in names:
+            work = ws.work_dir(name)
+            report = work / "confirmed-bugs.md"
+            with contextlib.suppress(OSError, UnicodeError):
+                if _read_safe_file(work, report) == snapshot[name]:
+                    continue
+            print(f"  {name}: classification changed read-only confirmed-bugs.md")
+            failures.append((name, 1))
             try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+                _atomic_write(work, report, snapshot[name])
+                clear_classification(work)
             except OSError as exc:
-                raise RuntimeError(f"cannot clear stale Phase 4b output {path}: {exc}") from exc
+                print(f"  {name}: could not restore confirmation outputs: {exc}")
+        return failures
 
     def invalidate_target_output(self, ws: Workspace, name: str) -> None:
         invalidate_summary(ws.work_dir(name), ws.run_dir if ws.run_dir is not None else ws.cwd)
@@ -3185,7 +3216,13 @@ Compare the supplied artifacts with the final workspace, explain what was reused
         failures: list[tuple[str, int]] = []
         for name in names:
             issues: list[str] = []
-            report = ws.work_dir(name) / "bug-severity.md"
+            work = ws.work_dir(name)
+            report = work / "bug-severity.md"
+            try:
+                confirmed_text = _read_safe_file(work, work / "confirmed-bugs.md")
+            except (OSError, UnicodeError):
+                issues.append("confirmed-bugs.md is unreadable")
+                confirmed_text = ""
             try:
                 report_info = report.lstat()
             except OSError:
@@ -3195,16 +3232,18 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                     issues.append("bug-severity.md is not a regular file")
                 else:
                     try:
-                        report_text = report.read_text()
+                        report_text = _read_safe_file(work, report)
                     except (OSError, UnicodeError):
                         issues.append("bug-severity.md unreadable")
                     else:
-                        if not report_text.strip():
-                            issues.append("bug-severity.md empty")
-                        elif any(
-                            heading not in report_text for heading in ("## Summary", "## Per-entry classification")
-                        ):
-                            issues.append("bug-severity.md has an invalid structure")
+                        issue = severity_report_issue(report_text, confirmed_text) if report_text.strip() else "empty"
+                        if issue:
+                            issues.append(f"bug-severity.md {issue}")
+                            # Keep diagnostics out of the index of final reports.
+                            try:
+                                report.replace(work / "bug-severity.invalid.md")
+                            except OSError as exc:
+                                issues.append(f"cannot set aside invalid report: {exc}")
 
             fragment_issue: str | None = None
             fragment = ws.work_dir(name) / ".summary-findings.md"
@@ -3218,7 +3257,6 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                 else:
                     try:
                         fragment_text = fragment.read_text()
-                        confirmed_text = (ws.work_dir(name) / "confirmed-bugs.md").read_text()
                     except (OSError, UnicodeError):
                         fragment_issue = "or confirmed-bugs.md is unreadable"
                     else:
@@ -3825,6 +3863,13 @@ Prerequisites:
                 )
                 if require_active_report_link:
                     validate_report_repair_references(cfg)
+                    # The legacy agent writes the report directly, bypassing aggregate().
+                    work = ws.work_dir(name)
+                    report = work / "confirmed-bugs.md"
+                    text = _read_safe_file(work, report)
+                    clear_classification(work)
+                    if (clean := without_severity_fields(text)) != text:
+                        _atomic_write(work, report, clean)
             except (ConfirmationFailed, OSError, UnicodeError, ValueError) as exc:
                 print(f"  {name}: legacy repair identity {stage} FAILED ({exc})")
                 failures.append((name, 1))

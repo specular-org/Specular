@@ -57,7 +57,7 @@ the only removal you do.
 Use the installed Specular skill {{validation_workflow_skill}}. Within it, read and follow the
 findings JSON format. The top-level object uses
 `generated_by: "consolidate"` and the list key `findings`. Each entry: `id`
-(unique, filesystem-safe), `title`, `source`, `scenario`, `severity`,
+(unique, filesystem-safe), `title`, `source`, `scenario`,
 `invariant`/`config`/`counterexample` (null for code-review), `affected_code`
 (file:line list), `summary` (3-5 self-contained sentences), optional
 `dedup_note`, and `ledger_ids` (list, possibly empty). The top-level object also

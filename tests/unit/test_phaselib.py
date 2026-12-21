@@ -66,6 +66,7 @@ from specular.rules import RULES_SEPARATOR, RULES_TITLE, rules_block, with_rules
 from specular.skill_refs import CODEX_PLUGIN_NAME, prompt_skill_ids  # noqa: E402
 
 NAME = "footest"
+EMPTY_SEVERITY = (Path(__file__).parents[1] / "fixtures/empty-severity.md").read_text()
 
 
 def _running_tlc_task(case: unittest.TestCase, work: Path, owner: Path) -> tuple[Path, Callable[[], None]]:
@@ -2009,8 +2010,7 @@ class TestHandoffGate(PhaseCase):
             '    printf "bug report\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md" ;;\n'
             '  bug_confirmation) printf "confirmed\n" > "$SPECULAR_WORK_DIR/confirmed-bugs.md" ;;\n'
             "  bug_classification)\n"
-            '    printf "# Severity Classification\\n\\n## Summary\\n\\n## Per-entry classification\\n" '
-            '> "$SPECULAR_WORK_DIR/bug-severity.md"\n'
+            f'    printf %s {shlex.quote(EMPTY_SEVERITY)} > "$SPECULAR_WORK_DIR/bug-severity.md"\n'
             '    printf "No impact-bearing findings were recorded.\\n\\n## Findings\\n\\n- Other dispositions: 0.\\n\\n## Validation limits\\n\\nNo finding-specific validation limits were recorded.\\n" '
             '> "$SPECULAR_WORK_DIR/.summary-findings.md"\n'
             "    ;;\n"
@@ -2034,6 +2034,8 @@ class TestHandoffGate(PhaseCase):
                     self.seed(["spec/MC.tla"])
                 elif spec["key"] == "spec_validation":
                     self.seed(["modeling-brief.md"])
+                elif spec["key"] == "bug_classification":
+                    (self.work_dir() / "confirmed-bugs.md").write_text(TestBugClassificationOutputs.CONFIRMED)
                 resumelib.initialize_run(self.run_dir)
                 resumelib.save_configuration(self.run_dir, {"agent": self.adapter.stem})
                 args = [f"--agent={self.adapter.stem}", *extra_args]
@@ -2316,20 +2318,12 @@ class TestHandoffGate(PhaseCase):
 
 class TestBugClassificationOutputs(PhaseCase):
     CONFIRMED = "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n\n"
-    SEVERITY = (
-        "# Severity Classification — target\n\n"
-        "## Summary\n\n"
-        "- Total entries: 0\n"
-        "- Reproduced bugs: 0\n"
-        "- Severity-bearing findings: 0\n"
-        "- Critical: 0\n"
-        "- High: 0\n"
-        "- Medium: 0\n"
-        "- Low: 0\n"
-        "- No-severity dispositions: 0\n\n"
-        "## Per-entry classification\n\n"
-        "| Entry | Finding | Status | Severity | Reasoning |\n"
-        "|-------|---------|--------|----------|-----------|\n"
+    SEVERITY = EMPTY_SEVERITY
+    ONE_HIGH = (
+        EMPTY_SEVERITY.replace("Total entries: 0", "Total entries: 1")
+        .replace("Reproduced bugs: 0", "Reproduced bugs: 1")
+        .replace("High: 0", "High: 1")
+        + "| 1 | MC-1 | REPRODUCED | High | A delayed response causes one request to fail. |\n"
     )
     FINDINGS = (
         "No impact-bearing findings were recorded.\n\n"
@@ -2401,6 +2395,46 @@ class TestBugClassificationOutputs(PhaseCase):
         summary = (self.work_dir() / "summary.md").read_text()
         self.assertIn("Run status: **Incomplete**", summary)
         self.assertIn("The findings summary is unavailable", summary)
+
+    def test_invalid_ratings_are_not_published_or_retried(self) -> None:
+        self.seed_complete_summary()
+        for bad in (
+            "## Summary\n\n## Per-entry classification\n",
+            self.ONE_HIGH,
+            self.SEVERITY.replace("Low: 0", "Low: 1"),
+        ):
+            with self.subTest(bad=bad):
+                self.write_adapter(self.write_output("bug-severity.md", bad))
+                rc, out = self.run_classification()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("Phase 4b output invalid", out)
+                self.assertFalse((self.work_dir() / "summary.md").exists())
+                self.assertFalse((self.work_dir() / "bug-severity.md").exists())
+                self.assertEqual((self.work_dir() / "bug-severity.invalid.md").read_text(), bad)
+
+    def test_cannot_rewrite_confirmation_to_match_classification(self) -> None:
+        self.write_adapter(
+            self.write_output("confirmed-bugs.md", self.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n")
+            + self.write_output("bug-severity.md", self.ONE_HIGH)
+        )
+        rc, out = self.run_classification()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("changed read-only", out)
+        self.assertEqual((self.work_dir() / "confirmed-bugs.md").read_text(), self.CONFIRMED)
+        self.assertFalse((self.work_dir() / "bug-severity.md").exists())
+
+    def test_rating_in_summary_is_omitted_without_failing_classification(self) -> None:
+        self.write_adapter(
+            self.write_output("bug-severity.md", self.SEVERITY)
+            + self.write_output(
+                ".summary-findings.md",
+                self.FINDINGS.replace("Other dispositions", "Severity: High. Other dispositions"),
+            )
+        )
+        rc, out = self.run_classification()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("contains a severity rating", out)
+        self.assertNotIn("Severity: High", (self.work_dir() / "summary.md").read_text())
 
     def test_requires_severity_output(self) -> None:
         self.seed_complete_summary()
@@ -2628,7 +2662,7 @@ class TestBugClassificationOutputs(PhaseCase):
             "| 1 | MC-1 | REPRODUCED | yes |\n\n"
         )
         self.write_adapter(
-            self.write_output("bug-severity.md", self.SEVERITY)
+            self.write_output("bug-severity.md", self.ONE_HIGH)
             + self.write_output(".summary-findings.md", self.FINDINGS)
         )
 
@@ -2968,6 +3002,17 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
 
         self.assertEqual(rc, 1, out)
         self.assertIn("finding_id 'MC-WRONG' conflicts with report identity 'MC-1'", out)
+
+    def test_legacy_confirmation_omits_prior_severity(self) -> None:
+        report = (
+            TestBugClassificationOutputs.CONFIRMED.rstrip()
+            + "\n| 1 | MC-1 | MASKED | no |\n\n## Entry 1: Guarded\n- **Status**: MASKED\n"
+        )
+        self._legacy_fixture(report + "- **Severity**: High\n")
+        self.set_env("LEGACY_NO_RR", "1")
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.work_dir() / "confirmed-bugs.md").read_text(), report)
 
     def test_legacy_report_without_repair_requests_is_a_noop(self) -> None:
         self._legacy_fixture(
