@@ -727,6 +727,8 @@ async def test_agy_compaction_failures_are_reported(
         "rejected",
         "failed",
         "no-op",
+        "delayed-first-event",
+        "delayed-completion",
         "early",
         "late",
     ],
@@ -735,6 +737,8 @@ async def test_kiro_needs_a_new_summary_in_the_existing_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
 ) -> None:
     monkeypatch.setattr("specular.adapters.kiro_cli.supports_compaction", lambda: True)
+    if case in ("no-op", "delayed-completion"):
+        monkeypatch.setattr(native, "KIRO_FIRST_EVENT_TIMEOUT", 0.05)
     method = "_kiro/session/compact"
     state = {"adapter": "kiro-cli", "session_id": "original", "cwd": str(tmp_path)}
 
@@ -775,6 +779,12 @@ async def test_kiro_needs_a_new_summary_in_the_existing_session(
         if case == "no-op":
             return [update("summarization_completed", "other"), update("summarization_completed", replay=True), reply]
         done = update("summarization_failed" if case == "failed" else "summarization_completed")
+        if case in ("delayed-first-event", "delayed-completion"):
+            # Exercise both a first event after the old two-second limit and a
+            # completion after the first-event deadline once work has started.
+            delay = 2.2 if case == "delayed-first-event" else 0.15
+            asyncio.get_running_loop().call_later(delay, inputs[0].output.feed_data, (json.dumps(done) + "\n").encode())
+            return [reply] if case == "delayed-first-event" else [update("summarization_started"), reply]
         if case == "null-update-meta":
             unrelated = {"sessionUpdate": "session_info_update", "_meta": None, "title": "New title"}
             return [reply, {"method": "session/update", "params": {"sessionId": "original", "update": unrelated}}, done]

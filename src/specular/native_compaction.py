@@ -24,6 +24,10 @@ from specular.adapters.utils.claude_usage import restored_totals
 from specular.adapters.utils.sandbox import runs_sandboxed
 from specular.context_control import write_json
 
+# Bound the wait for a no-op acknowledgment. Once Kiro starts summarizing,
+# the normal compaction deadline applies instead.
+KIRO_FIRST_EVENT_TIMEOUT = 15.0
+
 
 @contextlib.asynccontextmanager
 async def process(argv: list[str], log: Path, env: dict[str, str] | None = None) -> AsyncIterator[Any]:
@@ -263,7 +267,7 @@ async def kiro(state: dict[str, Any], log: Path) -> dict[str, Any]:
         # Kiro also acknowledges an empty session with success=true. Require a
         # live completion notification, which can arrive just after the reply.
         try:
-            kind = await asyncio.wait_for(_kiro_summary_event(rpc, session_id), 2)
+            kind = await asyncio.wait_for(_kiro_summary_event(rpc, session_id), KIRO_FIRST_EVENT_TIMEOUT)
         except asyncio.TimeoutError:
             return {"status": "skipped", "error": "Kiro did not report a new summary."}
         while kind == "summarization_started":
