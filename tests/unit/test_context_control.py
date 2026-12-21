@@ -714,7 +714,19 @@ async def test_agy_compaction_failures_are_reported(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["unsupported", "no-strict-load", "wrong-session", "rejected", "failed", "no-op", "early", "late"]
+    "case",
+    [
+        "unsupported",
+        "no-strict-load",
+        "no-echo",
+        "wrong-session",
+        "wrong-top-level-id",
+        "rejected",
+        "failed",
+        "no-op",
+        "early",
+        "late",
+    ],
 )
 async def test_kiro_needs_a_new_summary_in_the_existing_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: str
@@ -745,8 +757,14 @@ async def test_kiro_needs_a_new_summary_in_the_existing_session(
                 "mcpServers": [],
                 "_meta": {"kiro": {"requireExisting": True}},
             }
-            loaded = "other" if case == "wrong-session" else "original"
-            return [update("summarization_completed"), {"id": key, "result": {"_meta": {"id": loaded}}}]
+            loaded: dict[str, Any] = {"_meta": {"id": "original"}}
+            if case == "no-echo":
+                loaded = {}
+            elif case == "wrong-session":
+                loaded["_meta"]["id"] = "other"
+            elif case == "wrong-top-level-id":
+                loaded["sessionId"] = "other"
+            return [update("summarization_completed"), {"id": key, "result": loaded}]
         assert message["method"] == method and message["params"] == {"sessionId": "original"}
         reply = {"id": key, "result": {"success": case != "rejected"}}
         if case == "no-op":
@@ -755,10 +773,10 @@ async def test_kiro_needs_a_new_summary_in_the_existing_session(
         return [update("summarization_started"), *([reply, done] if case == "late" else [done, reply])]
 
     commands, inputs = mock_process(monkeypatch, handler)
-    if case in ("wrong-session", "rejected", "failed"):
+    if case in ("wrong-session", "wrong-top-level-id", "rejected", "failed"):
         with pytest.raises(RuntimeError, match="Kiro"):
             await native.compact(state, tmp_path / "log")
-        if case == "wrong-session":
+        if case in ("wrong-session", "wrong-top-level-id"):
             assert len(inputs[0].messages) == 2
         return
     result = await native.compact(state, tmp_path / "log")

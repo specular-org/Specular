@@ -252,7 +252,9 @@ async def kiro(state: dict[str, Any], log: Path) -> dict[str, Any]:
             "_meta": {"kiro": {"requireExisting": True}},
         }
         loaded = await rpc.call("session/load", params, collect_events=False)
-        if loaded.get("_meta", {}).get("id") != session_id:
+        # A strict load need not echo the requested ID. Reject any explicit mismatch.
+        metadata_id = loaded.get("_meta", {}).get("id", session_id)
+        if metadata_id != session_id or loaded.get("sessionId", session_id) != session_id:
             raise RuntimeError("Kiro did not load the requested session")
         rpc.events.clear()
         result = await rpc.call(method, {"sessionId": session_id})
