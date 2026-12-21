@@ -217,7 +217,7 @@ async def _kiro_summary_event(rpc: Lines, session_id: str) -> str:
         if event.get("method") != "session/update" or params.get("sessionId") != session_id:
             continue
         update = params.get("update", {})
-        meta = update.get("_meta", {}).get("kiro", {})
+        meta = (update.get("_meta") or {}).get("kiro") or {}
         if update.get("sessionUpdate") != "session_info_update" or meta.get("replay"):
             continue
         kind = meta.get("kind")
@@ -238,7 +238,7 @@ async def kiro(state: dict[str, Any], log: Path) -> dict[str, Any]:
         rpc = Lines(child, jsonrpc=True)
         init = await rpc.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
         caps = init.get("agentCapabilities", {})
-        features = caps.get("_meta", {}).get("kiro", {})
+        features = (caps.get("_meta") or {}).get("kiro") or {}
         if not caps.get("loadSession") or method not in features.get("extensionMethods", []):
             return {"status": "skipped", "error": "Kiro did not advertise native session compaction."}
         # Without requireExisting, Kiro can create an empty session with the requested ID.
@@ -253,7 +253,7 @@ async def kiro(state: dict[str, Any], log: Path) -> dict[str, Any]:
         }
         loaded = await rpc.call("session/load", params, collect_events=False)
         # A strict load need not echo the requested ID. Reject any explicit mismatch.
-        metadata_id = loaded.get("_meta", {}).get("id", session_id)
+        metadata_id = (loaded.get("_meta") or {}).get("id", session_id)
         if metadata_id != session_id or loaded.get("sessionId", session_id) != session_id:
             raise RuntimeError("Kiro did not load the requested session")
         rpc.events.clear()

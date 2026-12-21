@@ -718,7 +718,10 @@ async def test_agy_compaction_failures_are_reported(
     [
         "unsupported",
         "no-strict-load",
+        "null-capabilities-meta",
         "no-echo",
+        "null-load-meta",
+        "null-update-meta",
         "wrong-session",
         "wrong-top-level-id",
         "rejected",
@@ -748,7 +751,7 @@ async def test_kiro_needs_a_new_summary_in_the_existing_session(
                 "extensionMethods": [] if case == "unsupported" else [method],
                 "strictSessionLoad": case != "no-strict-load",
             }
-            caps = {"loadSession": True, "_meta": {"kiro": features}}
+            caps = {"loadSession": True, "_meta": None if case == "null-capabilities-meta" else {"kiro": features}}
             return [{"id": key, "result": {"agentCapabilities": caps}}]
         if message["method"] == "session/load":
             assert message["params"] == {
@@ -760,6 +763,8 @@ async def test_kiro_needs_a_new_summary_in_the_existing_session(
             loaded: dict[str, Any] = {"_meta": {"id": "original"}}
             if case == "no-echo":
                 loaded = {}
+            elif case == "null-load-meta":
+                loaded = {"_meta": None}
             elif case == "wrong-session":
                 loaded["_meta"]["id"] = "other"
             elif case == "wrong-top-level-id":
@@ -770,6 +775,9 @@ async def test_kiro_needs_a_new_summary_in_the_existing_session(
         if case == "no-op":
             return [update("summarization_completed", "other"), update("summarization_completed", replay=True), reply]
         done = update("summarization_failed" if case == "failed" else "summarization_completed")
+        if case == "null-update-meta":
+            unrelated = {"sessionUpdate": "session_info_update", "_meta": None, "title": "New title"}
+            return [reply, {"method": "session/update", "params": {"sessionId": "original", "update": unrelated}}, done]
         return [update("summarization_started"), *([reply, done] if case == "late" else [done, reply])]
 
     commands, inputs = mock_process(monkeypatch, handler)
@@ -781,7 +789,7 @@ async def test_kiro_needs_a_new_summary_in_the_existing_session(
         return
     result = await native.compact(state, tmp_path / "log")
     assert commands == [["kiro-cli", "acp", "--agent-engine", "v3", "--workspace-trust", "untrusted"]]
-    if case in ("unsupported", "no-strict-load"):
+    if case in ("unsupported", "no-strict-load", "null-capabilities-meta"):
         assert len(inputs[0].messages) == 1
         assert result["status"] == "skipped"
     elif case == "no-op":
