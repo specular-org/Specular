@@ -88,6 +88,38 @@ def test_confirmation_request_uses_existing_inputs_and_requires_incremental_scop
         control.request_confirmation()
 
 
+@pytest.mark.parametrize(
+    "agent", ["cursor-cli", "kiro-cli", "claude-code", "pi", "codex", "agy", "copilot-cli", "opencode"]
+)
+@pytest.mark.parametrize("phase", ["main", "incremental"])
+def test_prompt_only_describes_the_available_compaction_method(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, agent: str, phase: str
+) -> None:
+    from specular.ci_phase import IncrementalPhase
+    from specular.phaselib import Workspace
+    from specular.single_session import SingleSessionPhase
+
+    monkeypatch.delenv("SPECULAR_SANDBOX", raising=False)
+    ws = Workspace(["project"], run_dir=tmp_path)
+    ws.work_dir("project").mkdir(parents=True)
+    control.write_json(tmp_path / "ci-input.json", {"old_source": "old", "old_model": "model"})
+    launcher = SingleSessionPhase() if phase == "main" else IncrementalPhase()
+    launcher._agent = agent
+    prompt = launcher.build_prompt(ws, "project")
+    assert control.CONFIRMATION_TOOL in prompt
+    assert '"$SPECULAR_CONTEXT_PYTHON" "$SPECULAR_ROOT/tools/context_control/request.py" --confirm' in prompt
+    assert (control.TOOL_NAME in prompt) == (agent not in {"cursor-cli", "kiro-cli"})
+    assert ("the compaction command" in prompt) == (agent == "kiro-cli")
+    if agent == "cursor-cli":
+        assert "## Preserve Context" not in prompt
+    if agent == "codex":
+        launcher._codex_profile = "work"
+        assert control.TOOL_NAME not in launcher.build_prompt(ws, "project")
+    if agent == "claude-code":
+        monkeypatch.setenv("SPECULAR_SANDBOX", "on")
+        assert control.TOOL_NAME not in launcher.build_prompt(ws, "project")
+
+
 @pytest.mark.asyncio
 async def test_mcp_discovery_and_real_tool_call(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from mcp import ClientSession, StdioServerParameters

@@ -525,6 +525,7 @@ Options:
         )
         prompt = render(
             "single-session/main",
+            compaction=self._compaction_section("single-session/compaction", work_dir=str(work)),
             session_stages=SESSION_STAGES[analysis],
             analysis_stage=analysis_stage.rstrip("\n"),
             output_contract=contract.rstrip("\n"),

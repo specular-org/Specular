@@ -59,7 +59,7 @@ from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_
 from specular.adapters.utils.switches import on as switch_on
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC, TRANSIENT_FAILURE_RC
 from specular.agent_config import codex_profile_name_error
-from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES
+from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES, TOOL_NAME
 from specular.finding_reports import (
     CLASSIFICATION,
     CONFIRMATION,
@@ -952,7 +952,7 @@ class Phase:
     _policy_retries = DEFAULT_POLICY_RETRIES
     _transient_resumes = DEFAULT_TRANSIENT_RESUMES
     _silence_timeout = DEFAULT_SILENCE_TIMEOUT
-    _rate_limit_agent = "claude-code"
+    _agent = "claude-code"
 
     # ── per-phase hooks ──
     def parse_flag(self, arg: str, extra: dict[str, str | bool]) -> bool:
@@ -985,6 +985,13 @@ class Phase:
 
     def build_prompt(self, ws: Workspace, target: str) -> str:
         raise NotImplementedError
+
+    def _compaction_section(self, template: str, **subs: str) -> str:
+        if not policy_recovery.can_compact(self._agent) or self._codex_profile:
+            return ""
+        # Only the Kiro adapter knows whether this CLI version can supply the command.
+        method = "the compaction command" if self._agent == "kiro-cli" else f"the `{TOOL_NAME}` tool"
+        return render(template, method=method, **subs).rstrip()
 
     def prepare_fresh_outputs(self, ws: Workspace, name: str) -> None:
         """Remove phase-owned outputs that a fresh agent must replace."""
@@ -1248,7 +1255,7 @@ class Phase:
         return os.environ.get("SPECULAR_RATE_LIMIT_REACTIVE", "").lower() in {"1", "true", "yes", "on"}
 
     def _wait_for_rate_limit(self) -> None:
-        agent = self._rate_limit_agent
+        agent = self._agent
         if quota.check_for_agent(agent) is None:
             seconds = quota.RATE_LIMIT_FALLBACK_SECONDS
             print(
@@ -1479,7 +1486,7 @@ class Phase:
         warn_unsandboxed_agents([agent])
         if self._runtime_stack is not None and not dry_run and not check_only:
             runtime.preflight(self._runtime_stack, {self.key}, {agent}, interactive=self.key != "incremental")
-        self._rate_limit_agent = agent
+        self._agent = agent
 
         ws = Workspace(targets, artifact=artifact, opts=extra)
         names = [self.target_name(t) for t in targets]
@@ -4300,7 +4307,7 @@ Output:
             print(f"ERROR: Unknown agent '{agent}' — adapter not found at {adapter}")
             return 1
         warn_unsandboxed_agents([agent])
-        self._rate_limit_agent = agent
+        self._agent = agent
 
         ws = Workspace(targets)
         names = [_trim(t) for t in targets]

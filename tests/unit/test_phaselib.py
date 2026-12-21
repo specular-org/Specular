@@ -1269,7 +1269,7 @@ class TestRulePinning(PhaseCase):
 class TestReactiveRateLimitWait(unittest.TestCase):
     def test_non_claude_agent_uses_fixed_fallback_sleep(self) -> None:
         phase = phaselib.Phase()
-        phase._rate_limit_agent = "codex"
+        phase._agent = "codex"
         out = io.StringIO()
 
         with (
@@ -1285,7 +1285,7 @@ class TestReactiveRateLimitWait(unittest.TestCase):
 
     def test_claude_agent_uses_quota_wait(self) -> None:
         phase = phaselib.Phase()
-        phase._rate_limit_agent = "claude-code"
+        phase._agent = "claude-code"
 
         with (
             mock.patch.object(quota, "wait_for_quota") as wait_for_quota,
