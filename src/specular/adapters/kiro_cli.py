@@ -47,8 +47,8 @@ HELP = __doc__
 MIN_TESTED_VERSION = "3.7.1"
 _VERSION_RE = re.compile(r"^\s*kiro-cli\s+(\d+)\.(\d+)\.(\d+)\b")
 _COMPACTION_GUIDANCE = (
-    "If you need to request context compaction in Kiro, use this command instead of request_context_compaction:\n"
-    'python3 "$SPECULAR_ROOT/tools/context_control/request.py" "<handoff-path>"\n'
+    "To request optional context compaction, use this command:\n"
+    '"$SPECULAR_CONTEXT_PYTHON" "$SPECULAR_ROOT/tools/context_control/request.py" "<handoff-path>"\n'
     "Replace <handoff-path> with the path to your saved Markdown handoff. Follow the returned yield instruction."
 )
 
@@ -83,6 +83,8 @@ def _stage_prompt(options: AdapterOptions, *, can_compact: bool) -> AdapterOptio
         can_compact
         and os.environ.get("SPECULAR_PHASE") in {"incremental", "main"}
         and os.environ.get("SPECULAR_CONTEXT_REQUEST")
+        and os.environ.get("SPECULAR_CONTEXT_PYTHON")
+        and os.environ.get("SPECULAR_ROOT")
     )
     if options.system_prompt_file is None and not context_control:
         return options
