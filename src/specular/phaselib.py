@@ -898,7 +898,7 @@ class Phase:
         """Remove unpublished results after failure or interruption."""
         self.invalidate_target_output(ws, name)
 
-    def publish_target_output(self, ws: Workspace, name: str) -> None:
+    def publish_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
         """Publish user-facing output after target results pass validation."""
 
     def summarize(self, ws: Workspace, names: list[str]) -> None:
@@ -1745,7 +1745,7 @@ class Phase:
                         publish_required = not stat.S_ISREG(summary_info.st_mode)
                 if publish_required:
                     try:
-                        self.publish_target_output(ws, name)
+                        self.publish_target_output(ws, name, integrity_snapshot)
                     except (OSError, UnicodeError, ValueError) as exc:
                         finalized.append((name, 1))
                         invalid_names.add(name)
@@ -3231,7 +3231,7 @@ Compare the supplied artifacts with the final workspace, explain what was reused
         if record.is_file():
             write_unrated_report(work, name, _read_safe_file(work, record))
 
-    def publish_target_output(self, ws: Workspace, name: str) -> None:
+    def publish_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
         publish_findings_summary(
             name,
             ws.work_dir(name),
@@ -3793,6 +3793,16 @@ Prerequisites:
                 print(f"  FAILED  {name}: next-phase prerequisites not met (exit {rc})")
         return self._failure_code(failures + handoff_failures)
 
+    def publish_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
+        if not ws.opts.get("legacy"):
+            return
+        # The legacy writer replaces the public page with its raw confirmation.
+        # Compare against the page as it was before the worker started.
+        work = ws.work_dir(name)
+        raw = _read_safe_file(work, work / "confirmed-bugs.md")
+        previous = snapshot[name]["reports"].get("confirmed-bugs.md")
+        publish_confirmation(work, name, without_severity_fields(raw), previous_public=previous)
+
     def discard_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
         # Legacy confirmation writes directly to the public fallback path.
         # A failed replacement must never become the input to classification or CI.
@@ -3926,11 +3936,6 @@ Prerequisites:
                 )
                 if require_active_report_link:
                     validate_report_repair_references(cfg)
-                    # The legacy agent writes the report directly, bypassing aggregate().
-                    work = ws.work_dir(name)
-                    report = work / "confirmed-bugs.md"
-                    text = _read_safe_file(work, report)
-                    publish_confirmation(work, name, without_severity_fields(text))
             except (ConfirmationFailed, OSError, UnicodeError, ValueError) as exc:
                 print(f"  {name}: legacy repair identity {stage} FAILED ({exc})")
                 failures.append((name, 1))

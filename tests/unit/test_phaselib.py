@@ -3121,6 +3121,29 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
         self.assertEqual((work / ".confirmed-bugs.md").read_text(), prior)
         self.assertIn("1 bug", (work / "confirmed-bugs.md").read_text())
 
+    def test_unchanged_legacy_confirmation_keeps_only_previously_published_ratings(self) -> None:
+        work = self.work_dir()
+        self.set_env("LEGACY_NO_RR", "1")
+        prior = TestBugClassificationOutputs.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n"
+        self._legacy_fixture(prior)
+        resource_summary.publish_confirmation(work, NAME, prior)
+        public = work / "confirmed-bugs.md"
+        summary = work / "summary.md"
+        unrated = public.read_bytes()
+        (work / ".bug-severity.md").write_text(TestBugClassificationOutputs.ONE_HIGH)
+        summary.write_text("Run incomplete")
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(public.read_bytes(), unrated)
+        resource_summary.publish_classified_report(work, NAME, prior, TestBugClassificationOutputs.ONE_HIGH, None)
+        summary.write_text("Previously published summary")
+        rated = public.read_bytes()
+        self.assertIn(b"High", rated)
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(public.read_bytes(), rated)
+        self.assertEqual(summary.read_text(), "Previously published summary")
+
     def test_failed_legacy_attempt_cannot_replace_the_last_published_result(self) -> None:
         work = self.work_dir()
         self.set_env("LEGACY_NO_RR", "1")

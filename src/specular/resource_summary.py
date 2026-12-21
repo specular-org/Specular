@@ -967,7 +967,7 @@ def write_unrated_report(work: Path, name: str, record: str) -> None:
     _atomic_write(work, work / "confirmed-bugs.md", summary_view.render_confirmation(name, record, view))
 
 
-def publish_confirmation(work: Path, name: str, record: str) -> None:
+def publish_confirmation(work: Path, name: str, record: str, *, previous_public: str | None = None) -> None:
     """Preserve ratings only for the same confirmation, including on standalone reruns."""
     if confirmation_entries(record) is None:
         raise ValueError("invalid confirmation record")
@@ -983,8 +983,10 @@ def publish_confirmation(work: Path, name: str, record: str) -> None:
             ratings = _read_safe_file(work, work / CLASSIFICATION)
             if severity_report_issue(ratings, record) is None:
                 fragment = _read_valid_fragment(work, record)
-                published = _read_safe_file(work, work / "confirmed-bugs.md")
+                public = work / "confirmed-bugs.md"
+                published = previous_public if previous_public is not None else _read_safe_file(work, public)
                 if published == _classified_report(work, name, record, ratings, fragment):
+                    _atomic_write(work, public, published)
                     return
         invalidate_summary(work, work)
     write_unrated_report(work, name, record)
