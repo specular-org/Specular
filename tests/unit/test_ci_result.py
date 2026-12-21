@@ -86,15 +86,15 @@ def test_rechecked_cr3_requires_only_one_result_file(workspace: tuple[Path, Path
     assert issues.check(work, source, "CR-3") == []
     assert (old / issues._record_path("CR-3")).read_bytes() == original
     assert all((work / name).is_file() for name in ci_result.REPORTS)
-    assert _confirmation_finding_statuses((work / "confirmed-bugs.md").read_text()) == {"CR-3": "REPRODUCED"}
+    assert _confirmation_finding_statuses((work / ".confirmed-bugs.md").read_text()) == {"CR-3": "REPRODUCED"}
     assert (
-        findings_fragment_issue((work / ".summary-findings.md").read_text(), (work / "confirmed-bugs.md").read_text())
+        findings_fragment_issue((work / ".summary-findings.md").read_text(), (work / ".confirmed-bugs.md").read_text())
         is None
     )
     # Publication repeats the existing validator, without another proposal or AI write.
     assert ci_verdict.finalize(work, source, "v2", previous=old) == "FAIL"
     assert ci_result.generate(work, source, "v2", old) == "FAIL"
-    assert (work / "confirmed-bugs.md").read_text().count("## Entry 1:") == 1
+    assert (work / ".confirmed-bugs.md").read_text().count("## Entry 1:") == 1
 
 
 @pytest.mark.parametrize(
@@ -119,7 +119,7 @@ def test_missing_reuse_metadata_keeps_current_bug_and_disables_reuse(
     assert ci_result.generate(work, source, "v2", old) == "FAIL"
     assert not issues.load(work, "CR-3")["reusable"]
     assert issues.check(work, source, "CR-3")
-    assert "Not automatically reusable" in (work / "confirmed-bugs.md").read_text()
+    assert "Not automatically reusable" in (work / ".confirmed-bugs.md").read_text()
     assert ci_verdict.finalize(work, source, "v2", previous=old) == "FAIL"
 
 
@@ -152,7 +152,7 @@ def test_fixed_record_is_removed_but_retained_in_current_report(workspace: tuple
     result(work, [finding("MC-1", "FIXED")])
     assert ci_result.generate(work, source, "v2", old) == "PASS"
     assert issues.index(work) == {}
-    assert "FIXED" in (work / "confirmed-bugs.md").read_text()
+    assert "FIXED" in (work / ".confirmed-bugs.md").read_text()
     assert issues.index(old)
     assert ci_result.generate(work, source, "v2", old) == "PASS"
 
@@ -162,7 +162,7 @@ def test_mixed_fixed_and_unresolved_results_remain_parseable(workspace: tuple[Pa
     seed(source, old, work, "MC-1")
     result(work, [finding("MC-1", "FIXED"), finding("CR-3")])
     assert ci_result.generate(work, source, "v2", old) == "FAIL"
-    report = (work / "confirmed-bugs.md").read_text()
+    report = (work / ".confirmed-bugs.md").read_text()
     fragment = (work / ".summary-findings.md").read_text()
     assert findings_fragment_issue(fragment, report) is None
     assert _confirmation_finding_statuses(report, impact_only=False) == {"MC-1": "FIXED", "CR-3": "REPRODUCED"}
@@ -198,12 +198,16 @@ def test_only_final_severity_report_rates_live_findings(workspace: tuple[Path, P
     del unrated["severity"]
     result(work, [finding(), unrated, finding("MC-3", "FALSE POSITIVE")])
     assert ci_result.generate(work, source, "v2", old) == "FAIL"
-    report = (work / "bug-severity.md").read_text()
+    report = (work / ".bug-severity.md").read_text()
     assert "| CR-3 | REPRODUCED | High |" in report
     assert "| MC-2 | MASKED | Unassessed |" in report
     assert "| MC-3 | FALSE POSITIVE | — |" in report
     assert "- High: 1" in report
     assert "- Unassessed unresolved findings: 1" in report
+    public = (work / "bug-severity.md").read_text()
+    assert "[Bug 1](confirmed-bugs.md#bug-1-" in public
+    assert "MC-2" not in public and "CR-3" not in public
+    assert "REPRODUCED" not in public and "unresolved" not in public
     for name in ("confirmed-bugs.md", ".summary-findings.md"):
         assert "High" not in (work / name).read_text()
 
@@ -213,7 +217,7 @@ def test_no_findings_generates_empty_valid_reports(workspace: tuple[Path, Path, 
     result(work, [])
     assert ci_result.generate(work, source, "v2", old) == "PASS"
     assert (
-        findings_fragment_issue((work / ".summary-findings.md").read_text(), (work / "confirmed-bugs.md").read_text())
+        findings_fragment_issue((work / ".summary-findings.md").read_text(), (work / ".confirmed-bugs.md").read_text())
         is None
     )
 
@@ -340,7 +344,7 @@ def test_repeated_generation_recovers_after_partial_report_write(
     result(work, [finding()])
     original = ci_result._reports
 
-    def interrupted(document: dict[str, Any]) -> dict[str, str]:
+    def interrupted(document: dict[str, Any], work: Path) -> dict[str, str]:
         raise OSError("fixture interruption after registration")
 
     monkeypatch.setattr(ci_result, "_reports", interrupted)

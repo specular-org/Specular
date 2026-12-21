@@ -14,9 +14,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- Start with `summary.md` to see newly identified bugs, prior reports and reproduction conditions. Follow a finding ID to its detailed report, or open `index.md` for tests and logs.
+- Start with `summary.md` to see newly identified bugs, prior reports and reproduction conditions. Use the same bug number across the summary, detailed bug report, severity ratings and evidence index.
 
-- Bug confirmation labels each bug's novelty `NEW`, `PARTIALLY KNOWN`, or `KNOWN`, and `confirmed-bugs.md` counts partially known bugs separately. A bug is partially known when part of it is already on record: one of the defects it needs, another path to the same wrong outcome, or a code comment that describes the same failure. Issues closed without a fix, and reports filed against another component that describe the same defect, now make a bug known; a code-review finding they already report is dropped before reproduction.
+- Bug confirmation labels each bug's novelty `NEW`, `PARTIALLY KNOWN`, or `KNOWN`, and `summary.md` groups partially known bugs separately. A bug is partially known when part of it is already on record: one of the defects it needs, another path to the same wrong outcome, or a code comment that describes the same failure. Issues closed without a fix, and reports filed against another component that describe the same defect, now make a bug known; a code-review finding they already report is dropped before reproduction.
 
 ### Fixed
 

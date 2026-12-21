@@ -258,7 +258,7 @@ PHASES: list[PhaseSpec] = [
         "prompt": ".bug-classification-prompt.md",
         "flag": "--prompt-file",
         "skill": "bug-classification",
-        "out": "bug-severity.md",
+        "out": ".bug-severity.md",
     },
 ]
 BY_KEY = {p["key"]: p for p in PHASES}
@@ -643,10 +643,10 @@ class TestDryRunCommand(PhaseCase):
         rc, out = self.dry_run(BY_KEY["bug_classification"])
         self.assertEqual(rc, 0, out)
         body = (self.work_dir() / ".bug-classification-prompt.md").read_text()
-        self.assertIn(str(self.work_dir() / "bug-severity.md"), body)
+        self.assertIn(str(self.work_dir() / ".bug-severity.md"), body)
         self.assertIn(str(self.work_dir() / ".summary-findings.md"), body)
         self.assertLess(body.index("bug-severity.md"), body.index(".summary-findings.md"))
-        self.assertIn("Complete and validate bug-severity.md before starting .summary-findings.md", body)
+        self.assertIn("Complete and validate .bug-severity.md before starting .summary-findings.md", body)
         self.assertIn("must not contain severity classifications, internal reproduction levels", body)
         for status in (
             "REPRODUCED",
@@ -2407,13 +2407,31 @@ class TestBugClassificationOutputs(PhaseCase):
         )
         rc, output = self.run_classification()
         self.assertEqual(rc, 0, output)
-        link = "[MC-1](confirmed-bugs.md#entry-1-requests-time-out)"
+        link = "[Bug 1](confirmed-bugs.md#entry-1-requests-time-out)"
         self.assertIn(link, (self.work_dir() / "bug-severity.md").read_text())
         self.assertIn(
             f"| {link} | High | Requests time out | Public API · 1/5 · five nodes required |",
             (self.work_dir() / "summary.md").read_text(),
         )
         self.assertEqual((self.work_dir() / "confirmed-bugs.md").read_text(), confirmed)
+
+    def test_protects_internal_confirmation_and_public_report_during_classification(self) -> None:
+        work = self.work_dir()
+        resource_summary.publish_confirmation(work, NAME, self.CONFIRMED)
+        public = (work / "confirmed-bugs.md").read_text()
+        for filename in (".confirmed-bugs.md", "confirmed-bugs.md"):
+            with self.subTest(filename=filename):
+                self.write_adapter(
+                    self.write_output(filename, "clobbered")
+                    + self.write_output(".bug-severity.md", self.SEVERITY)
+                    + self.write_output(".summary-findings.md", self.FINDINGS)
+                )
+                rc, out = self.run_classification()
+                self.assertEqual(rc, 1, out)
+                self.assertEqual((work / ".confirmed-bugs.md").read_text(), self.CONFIRMED)
+                self.assertEqual((work / "confirmed-bugs.md").read_text(), public)
+                self.assertFalse((work / "bug-severity.md").exists())
+                self.assertFalse((work / ".bug-severity.md").exists())
 
     def test_missing_findings_fragment_is_fail_soft(self) -> None:
         self.write_adapter(self.write_output("bug-severity.md", self.SEVERITY))
@@ -2798,10 +2816,10 @@ class TestBugClassificationOutputs(PhaseCase):
             'printf x >> "$COUNT_FILE"\n'
             'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'if [ "$attempt" -eq 1 ]; then\n'
-            + self.write_output("bug-severity.md", self.SEVERITY)
+            + self.write_output(".bug-severity.md", self.SEVERITY)
             + "  exit 76\n"
             + "fi\n"
-            + 'test -s "$SPECULAR_WORK_DIR/bug-severity.md"\n'
+            + 'test -s "$SPECULAR_WORK_DIR/.bug-severity.md"\n'
             + self.write_output(".summary-findings.md", self.FINDINGS)
         )
 
@@ -2809,7 +2827,7 @@ class TestBugClassificationOutputs(PhaseCase):
 
         self.assertEqual(rc, 0, out)
         self.assertEqual(count.read_text(), "xx")
-        self.assertEqual((self.work_dir() / "bug-severity.md").read_text(), self.SEVERITY)
+        self.assertEqual((self.work_dir() / ".bug-severity.md").read_text(), self.SEVERITY)
 
     def test_manual_resume_preserves_partial_output(self) -> None:
         count = self.tmp() / "count"
@@ -2822,17 +2840,17 @@ class TestBugClassificationOutputs(PhaseCase):
             'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --resume-state=*) resume=${arg#*=} ;; esac; done\n'
             'if [ "$attempt" -eq 1 ]; then\n'
-            + self.write_output("bug-severity.md", self.SEVERITY)
+            + self.write_output(".bug-severity.md", self.SEVERITY)
             + '  printf "classify-session\\n" > "$resume"\n'
             + "  exit 9\n"
             + "fi\n"
-            + 'test -s "$SPECULAR_WORK_DIR/bug-severity.md"\n'
+            + 'test -s "$SPECULAR_WORK_DIR/.bug-severity.md"\n'
             + self.write_output(".summary-findings.md", self.FINDINGS)
         )
 
         first_rc, first_out = self.run_classification(options=["--transient-resumes=0"])
         self.assertEqual(first_rc, 9, first_out)
-        self.assertEqual((self.work_dir() / "bug-severity.md").read_text(), self.SEVERITY)
+        self.assertEqual((self.work_dir() / ".bug-severity.md").read_text(), self.SEVERITY)
 
         self.set_env(resumelib.INVOCATION_ENV, "classify-invocation-2")
         self.set_env(resumelib.MANUAL_ENV, "1")
@@ -2840,7 +2858,7 @@ class TestBugClassificationOutputs(PhaseCase):
 
         self.assertEqual(resumed_rc, 0, resumed_out)
         self.assertEqual(count.read_text(), "xx")
-        self.assertEqual((self.work_dir() / "bug-severity.md").read_text(), self.SEVERITY)
+        self.assertEqual((self.work_dir() / ".bug-severity.md").read_text(), self.SEVERITY)
         self.assertEqual((self.work_dir() / ".summary-findings.md").read_text(), self.FINDINGS)
 
 
@@ -3043,7 +3061,7 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
         self.set_env("LEGACY_NO_RR", "1")
         rc, out = self._run_legacy()
         self.assertEqual(rc, 0, out)
-        self.assertEqual((self.work_dir() / "confirmed-bugs.md").read_text(), report)
+        self.assertEqual((self.work_dir() / ".confirmed-bugs.md").read_text(), report)
 
     def test_legacy_report_without_repair_requests_is_a_noop(self) -> None:
         self._legacy_fixture(
@@ -5493,7 +5511,7 @@ class TestSummarize(PhaseCase):
                     "- No-severity dispositions: 5\n"
                 )
             },
-            "want": [f"{NAME}: entries=9  bugs=2 findings=2  C=1 H=1 M=1 L=1  dispositions=5"],
+            "want": [f"{NAME}: confirmed bugs=2"],
         },
         {
             "name": "bug_classification/severity-current-label",
@@ -5510,7 +5528,7 @@ class TestSummarize(PhaseCase):
                     "- No-severity dispositions: 1\n"
                 )
             },
-            "want": [f"{NAME}: entries=4  bugs=2 findings=1  C=1 H=1 M=0 L=1  dispositions=1"],
+            "want": [f"{NAME}: confirmed bugs=2"],
         },
         {
             "name": "bug_classification/no-report",

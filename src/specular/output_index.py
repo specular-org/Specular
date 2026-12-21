@@ -18,7 +18,7 @@ from urllib.parse import quote_from_bytes
 
 from specular import confirm_first, output_contract, summary_view
 from specular.ci_init import BASELINE_FILENAME
-from specular.finding_reports import entry_links
+from specular.finding_reports import CONFIRMATION, record_path
 from specular.notes import INDEX_FILENAME as NOTES_INDEX_FILENAME
 from specular.notes import enabled as notes_enabled
 from specular.notes import index_path
@@ -169,10 +169,19 @@ def _natural_key(name: str) -> list[tuple[int, int | str]]:
 def _confirmation_rows(work_dir: Path) -> list[str]:
     """A file directory, independent of classification and the summary fragment."""
     links: dict[str, str] = {}
-    report = work_dir / "confirmed-bugs.md"
+    report = record_path(work_dir, CONFIRMATION)
     if _is_file_under(work_dir, report):
         with contextlib.suppress(OSError):
-            links = {fid: link for link, fid in entry_links(report.read_text(errors="replace")).items()}
+            view = summary_view.from_records(
+                work_dir,
+                None,
+                report.read_text(errors="replace"),
+                legacy=report.name != CONFIRMATION,
+            )
+            if view:
+                links = {
+                    f.id: summary_view.entry_link(f) if f.status == "REPRODUCED" else f.label for f in view.findings
+                }
     root = work_dir / "confirmation"
     ids = set(links)
     if _is_dir_under(work_dir, root):
@@ -180,8 +189,8 @@ def _confirmation_rows(work_dir: Path) -> list[str]:
             ids.update(
                 path.name for path in root.iterdir() if not path.name.startswith(".") and _is_dir_under(work_dir, path)
             )
-    rows = []
-    for fid in sorted(ids, key=_natural_key):
+    rows: list[str] = []
+    for fid in [*links, *sorted(ids - links.keys(), key=_natural_key)]:
         investigation = root / fid / "investigation.md"
         debate = root / fid / "debate.md"
         tests: list[str] = []
@@ -197,7 +206,7 @@ def _confirmation_rows(work_dir: Path) -> list[str]:
             _link("View", debate, work_dir) if _debate_ran(work_dir, debate) else _NONE,
         ]
         if fid in links or any(cell != _NONE for cell in cells):
-            rows.append("| " + " | ".join([links.get(fid, _markdown_text(fid)), *cells]) + " |")
+            rows.append("| " + " | ".join([links.get(fid, f"Evidence {len(rows) + 1}"), *cells]) + " |")
     return rows
 
 

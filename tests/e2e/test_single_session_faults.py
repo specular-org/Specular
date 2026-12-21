@@ -295,7 +295,7 @@ class SingleSessionFaults(unittest.TestCase):
         return self.target() / "confirmation" / finding / "verdict.json"
 
     def report_rows(self, finding: str) -> int:
-        return (self.target() / "confirmed-bugs.md").read_text().count(f"| {finding} |")
+        return (self.target() / ".confirmed-bugs.md").read_text().count(f"| {finding} |")
 
     def assert_complete(self, result: subprocess.CompletedProcess[str], findings: tuple[str, ...] = ("CR-1",)) -> None:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

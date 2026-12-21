@@ -1,9 +1,9 @@
-"""Reader-facing findings for summary.md, built from records Specular already keeps.
+"""Reader-facing reports built from the full internal records.
 
 The view combines:
 
-- the disposition table and entry headings in ``confirmed-bugs.md``;
-- the per-entry severity table in ``bug-severity.md``;
+- the disposition table and entry headings in ``.confirmed-bugs.md``;
+- the per-entry severity table in ``.bug-severity.md``;
 - the persistent record ``confirmation/<ID>/issue.json`` that confirmation
   writes for each impact-bearing finding (trigger, consequence, code sites and
   evidence paths); and
@@ -25,11 +25,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from specular.finding_reports import (
+    CLASSIFICATION,
+    CONFIRMATION,
     IMPACT_STATUSES,
     SEVERITIES,
     confirmation_entries,
     entry_anchor,
     entry_links,
+    heading_anchor,
+    record_path,
     unfenced,
 )
 
@@ -80,7 +84,9 @@ class Finding:
     caveat: str | None = None
     severity: str | None = None
     prior: Prior | None = None
-    source: str = ""
+    label: str = ""
+    legacy: bool = False
+    reasoning: str | None = None
     tests: tuple[str, ...] = ()
     reproduction: str | None = None
 
@@ -94,6 +100,11 @@ class FindingsView:
     findings: tuple[Finding, ...]
     takeaway: str | None
     limits: tuple[str, ...]
+
+    @property
+    def bugs(self) -> tuple[Finding, ...]:
+        """Only these entries have a bug number, in confirmation order."""
+        return tuple(f for f in self.findings if f.status == "REPRODUCED")
 
     @property
     def impact(self) -> tuple[Finding, ...]:
@@ -113,52 +124,93 @@ Reader = Callable[[Path], str]
 
 def load(work_dir: Path, read: Reader, fragment: str | None) -> FindingsView | None:
     """Return the view, or ``None`` when the disposition table cannot be read."""
+    path = record_path(work_dir, CONFIRMATION)
     try:
-        report = read(work_dir / "confirmed-bugs.md")
+        report = read(path)
     except (OSError, UnicodeError):
         return None
+    ratings = _optional(read, record_path(work_dir, CLASSIFICATION))
+    return from_records(work_dir, read, report, ratings, fragment, legacy=path.name == REPORT)
+
+
+def from_records(
+    work_dir: Path,
+    read: Reader | None,
+    report: str,
+    ratings: str | None = None,
+    fragment: str | None = None,
+    *,
+    legacy: bool = False,
+) -> FindingsView | None:
+    """Assign public numbers before sorting. The index passes no reader to skip evidence lookups."""
     rows = confirmation_entries(report)
     if rows is None:
         return None
     entries = _entries(unfenced(report))
-    severities = _severities(_optional(read, work_dir / "bug-severity.md"), entry_links(report))
+    severities = _severities(ratings, entry_links(report)) if ratings else {}
     items, takeaway, limits = _fragment(fragment)
 
+    labels: dict[str, str] = {}
+    bugs = others = 0
+    for fid, row in rows.items():
+        if row.status == "REPRODUCED":
+            bugs += 1
+            labels[fid] = f"Bug {bugs}"
+        elif row.status != "FIXED":
+            others += 1
+            labels[fid] = f"Finding {others}"
+
     findings: list[Finding] = []
-    for finding_id, row in rows.items():
+    for finding_id, label in labels.items():
+        row = rows[finding_id]
         number, status = int(row.number), row.status
-        if status == "FIXED":
-            # A fixed finding from an earlier run is not a result of this one.
-            continue
         block_title, block = entries.get(number, ("", ""))
         block = current_result(block)
-        record = _issue_record(read, work_dir, finding_id) if status in IMPACT_STATUSES else {}
+        record = _issue_record(read, work_dir, finding_id) if read and status in IMPACT_STATUSES else {}
         short, caveat = items.get(finding_id, (None, None))
+        rating, reason = severities.get(finding_id, (None, None))
         findings.append(
             Finding(
                 entry=number,
                 id=finding_id,
                 status=status,
-                title=block_title or _text(record.get("title")) or finding_id,
+                title=_references(_clean_title(block_title or _text(record.get("title")) or label, finding_id), labels),
                 heading=block_title,
-                short_title=short,
-                caveat=caveat,
-                severity=severities.get(finding_id),
+                short_title=_references(_clean_title(short, finding_id), labels) if short else None,
+                caveat=_references(caveat, labels) if caveat else None,
+                severity=rating,
+                reasoning=_references(reason, labels) if reason else None,
+                label=label,
+                legacy=legacy,
                 prior=prior_report(block) if status in IMPACT_STATUSES else None,
-                source=_source(block, record, finding_id),
-                reproduction=_reproduction(block) if status == "REPRODUCED" else None,
-                tests=_tests(work_dir, finding_id, record) if status == "REPRODUCED" else (),
+                reproduction=(
+                    "Previously reproduced" if "historical conclusion reused" in block else _reproduction(block)
+                )
+                if status == "REPRODUCED"
+                else None,
+                tests=_tests(work_dir, finding_id, record) if read and status == "REPRODUCED" else (),
             )
         )
-    return FindingsView(tuple(findings), takeaway, limits)
+    return FindingsView(
+        tuple(findings),
+        _references(takeaway, labels) if takeaway else None,
+        tuple(_references(limit, labels) for limit in limits),
+    )
 
 
 # ── rendering ────────────────────────────────────────────────────────────────
 
 
 def display_title(finding: Finding) -> str:
-    # A trailing qualifier (for example the minimum cluster size) can change applicability.
-    return " ".join((finding.short_title or finding.title).split())
+    """Keep conditions affecting applicability, including those at the end."""
+    return finding.short_title or finding.title
+
+
+def _clean_title(value: str, fid: str) -> str:
+    title = " ".join(value.split())
+    if title.startswith(fid) and (len(title) == len(fid) or title[len(fid)] in " :—–"):
+        title = title[len(fid) :].lstrip(" :—–")
+    return title or "See reproduction details"
 
 
 def is_output(path: str) -> bool:
@@ -218,9 +270,22 @@ def absolute_links(text: str, root: Path) -> str:
     return map_prose(text, lambda prose: _LINK_TARGET_RE.sub(anchor, prose))
 
 
-def entry_link(finding: Finding, label: str | None = None) -> str:
-    """A link from a file beside the report to the finding's entry in it."""
-    return f"[{_cell(label or finding.id)}]({REPORT}#{entry_anchor(finding.entry, finding.heading)})"
+def _bug_heading(finding: Finding) -> str:
+    # The classifier can shorten a title later. The heading and anchor always
+    # use the title from confirmation so that links work even without ratings.
+    return f"{finding.label}: {_inline(finding.title)}"
+
+
+def entry_link(finding: Finding, *, local: bool = False) -> str:
+    """Use one display number across all reports. Existing archives keep their entry anchors."""
+    label = finding.label or f"Finding {finding.entry}"
+    if finding.legacy:
+        anchor = entry_anchor(finding.entry, finding.heading)
+    elif finding.status == "REPRODUCED":
+        anchor = heading_anchor(_bug_heading(finding))
+    else:
+        return f"[{label}](index.md#evidence-by-finding)"
+    return f"[{label}]({'' if local else REPORT}#{anchor})"
 
 
 def headline(view: FindingsView) -> str:
@@ -290,7 +355,7 @@ def render(view: FindingsView) -> list[str]:
         for finding in view.others:
             groups.setdefault(_OTHER_STATUS.get(finding.status, finding.status.lower()), []).append(finding)
         for label, members in groups.items():
-            lines.append(f"- {len(members)} {label} — " + ", ".join(entry_link(finding) for finding in members))
+            lines.append(f"- {label.capitalize()} — " + ", ".join(entry_link(finding) for finding in members))
         lines.append("")
 
     if view.limits:
@@ -298,16 +363,6 @@ def render(view: FindingsView) -> list[str]:
         lines += [f"- {_inline(limit)}" for limit in view.limits]
         lines.append("")
     return lines
-
-
-def candidate_counts(view: FindingsView) -> str:
-    total = len(view.findings)
-    by_source = {
-        label: sum(finding.source == label for finding in view.findings) for label in ("model checking", "code review")
-    }
-    parts = [f"{count} from {label}" for label, count in by_source.items() if count]
-    detail = f" ({', '.join(parts)})" if parts else ""
-    return f"{total} candidate {'finding' if total == 1 else 'findings'} reviewed{detail}."
 
 
 def _bug_table(findings: list[Finding]) -> list[str]:
@@ -320,7 +375,7 @@ def _bug_table(findings: list[Finding]) -> list[str]:
         columns.append("Prior report")
     lines = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
     for finding in findings:
-        evidence = " · ".join(part for part in (finding.reproduction, finding.caveat) if part)
+        evidence = _reproduction_cell(finding)
         cells = [entry_link(finding), finding.severity or NONE, _cell(display_title(finding)), _cell(evidence or NONE)]
         if tests:
             cells.append(_test_link(finding))
@@ -331,10 +386,145 @@ def _bug_table(findings: list[Finding]) -> list[str]:
     return lines
 
 
+def _reproduction_cell(finding: Finding) -> str:
+    return " · ".join(part for part in (finding.reproduction, finding.caveat) if part) or "Reproduced"
+
+
+def _bug_details(body: str, labels: dict[str, str]) -> str:
+    """Show the current explanation and exact commands. Keep worker notes in the record."""
+    body = current_result(body)
+    lines: list[str] = []
+    fence = ""
+    skip_level = 0
+    for line in body.splitlines():
+        if fence:
+            if line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+                fence = ""
+            if not skip_level:
+                lines.append(line)
+            continue
+        if marker := _FENCE_RE.match(line):
+            fence = marker[1]
+            if not skip_level:
+                lines.append(line)
+            continue
+        if heading := re.match(r"^(#{2,6})\s+(.+)", line):
+            level = len(heading[1])
+            if level <= skip_level:
+                skip_level = 0
+            if not skip_level and heading[2].strip().lower() in {
+                "supporting evidence",
+                "developer intent",
+                "developer intent investigation",
+                "checklist",
+                "model checking",
+                "debate addendum",
+                "validation limits",
+            }:
+                skip_level = level
+        if skip_level or re.match(
+            r"(?i)^\s*[-*]?\s*(?:\*\*)?(?:Finding ID|Status|Title|Source|Novelty|Files|Persistence|Debate|Transcript|Repair request)(?:\*\*)?:",
+            line,
+        ):
+            continue
+        if line.startswith("- **Location**:"):
+            line = line.removeprefix("- ")
+        if re.match(r"^#{2,6}\s+(MC|CR)-", line):
+            continue
+        lines.append(line)
+
+    text = "\n".join(lines).strip()
+    if text == "---" or text.endswith("\n---"):
+        text = text.removesuffix("---").rstrip()
+    return _references(text, labels)
+
+
+def _references(text: str, labels: dict[str, str]) -> str:
+    """Replace references in prose, leaving literal commands and evidence paths intact."""
+
+    def public_name(match: re.Match[str]) -> str:
+        return labels.get(match[0], match[0])
+
+    return map_prose(text, lambda prose: re.sub(r"(?<![\w/.-])(?:MC|CR)-[\w-]+(?![\w/-])", public_name, prose))
+
+
+def render_confirmation(name: str, report: str, view: FindingsView) -> str:
+    """The public bug list and its details contain only demonstrated consequences."""
+    bugs = view.bugs
+    lines = [f"# Confirmed bugs — {_inline(name)}", ""]
+    incomplete = view.count("INCOMPLETE", "PENDING REPAIR") > 0
+    if not bugs:
+        message = (
+            "Confirmation is incomplete and no bugs have been confirmed yet."
+            if incomplete
+            else "No bugs were confirmed in this revision."
+        )
+        return "\n".join([*lines, message, ""])
+    fixed = sum(novelty(f.prior) == "KNOWN-fixed" for f in bugs)
+    suffix = f", including {fixed} already fixed upstream" if fixed else ""
+    scope = "so far" if incomplete else "in this revision"
+    show_test = any(f.tests for f in bugs)
+    lines += [
+        f"Specular confirmed {len(bugs)} {'bug' if len(bugs) == 1 else 'bugs'} {scope}{suffix}.",
+        "",
+        "| Bug | What happens | Reproduction |" + (" Test |" if show_test else ""),
+        "|---|---|---|" + ("---|" if show_test else ""),
+    ]
+    for f in bugs:
+        row = f"| {entry_link(f, local=True)} | {_cell(display_title(f))} | {_cell(_reproduction_cell(f))} |"
+        lines.append(row + (f" {_test_link(f)} |" if show_test else ""))
+    labels = {f.id: f.label for f in view.findings}
+    entries = _entries(report)
+    for f in bugs:
+        lines += ["", f"## {_bug_heading(f)}", ""]
+        if f.prior and f.prior.novelty in {"KNOWN", "PARTIALLY KNOWN"}:
+            lines += [f"**Prior report** · {_prior_label(f.prior)}", ""]
+        details = _bug_details(entries.get(f.entry, ("", ""))[1], labels)
+        if details:
+            lines.append(details)
+        if f.tests:
+            lines += ["", f"**Reproduction test** · {_test_link(f)}"]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_severity(name: str, view: FindingsView) -> str:
+    """Only confirmed bugs contribute to the public distribution."""
+    bugs = view.bugs
+    lines = [f"# Bug severity — {_inline(name)}", ""]
+    if not bugs:
+        return "\n".join([*lines, "No confirmed bugs to rate.", ""])
+    ratings = [f.severity or "unassessed" for f in bugs]
+    parts = [
+        f"{ratings.count(t)} {'is' if ratings.count(t) == 1 else 'are'} {t}"
+        for t in (*SEVERITIES, "unassessed")
+        if t in ratings
+    ]
+    if len(parts) == 1:
+        sentence = (
+            f"All {len(bugs)} confirmed bugs are {ratings[0]}."
+            if len(bugs) > 1
+            else f"The confirmed bug is {ratings[0]}."
+        )
+    else:
+        sentence = f"Of the {len(bugs)} confirmed bugs, {', '.join(parts[:-1])} and {parts[-1]}."
+    lines += [
+        sentence,
+        "",
+        "| Bug | What happens | Reproduction | Severity | Why it matters |",
+        "|---|---|---|---|---|",
+    ]
+    for f in bugs:
+        lines.append(
+            f"| {entry_link(f)} | {_cell(display_title(f))} | {_cell(_reproduction_cell(f))} | "
+            f"{f.severity or 'Unassessed'} | {_cell(f.reasoning or NONE)} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
 def _test_link(finding: Finding) -> str:
     """Link the test a developer would run first, a runner script when there is one, by its name.
 
-    The entry's Files line in the report lists the rest.
+    The output index lists the remaining files.
     """
     if not finding.tests:
         return NONE
@@ -418,21 +608,22 @@ def _entries(report: str) -> dict[int, tuple[str, str]]:
     return entries
 
 
-def _severities(text: str | None, links: dict[str, str]) -> dict[str, str]:
+def _severities(text: str | None, links: dict[str, str]) -> dict[str, tuple[str | None, str]]:
     if not text:
         return {}
-    severities: dict[str, str] = {}
+    severities: dict[str, tuple[str | None, str]] = {}
     in_table = False
     for line in text.splitlines():
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"), maxsplit=4)]
         if not line.lstrip().startswith("|"):
             in_table = False
             continue
         if len(cells) >= 4 and cells[:4] == ["Entry", "Finding", "Status", "Severity"]:
             in_table = True
             continue
-        if in_table and len(cells) >= 4 and cells[0].isdigit() and cells[3] in SEVERITIES:
-            severities.setdefault(links.get(cells[1], cells[1]), cells[3])
+        if in_table and len(cells) == 5 and cells[0].isdigit():
+            rating = cells[3] if cells[3] in SEVERITIES else None
+            severities.setdefault(links.get(cells[1], cells[1]), (rating, cells[4].replace(r"\|", "|")))
     return severities
 
 
@@ -542,17 +733,6 @@ def prior_report(block: str) -> Prior | None:
     if fixed:
         url = next((u for u in urls if re.search(r"/pull/\d+$", u)), url)
     return Prior("KNOWN", url, fixed)
-
-
-def _source(block: str, record: dict[str, object], finding_id: str) -> str:
-    claims = re.findall(r"(?im)^\s*-\s*\*\*Source\*\*:\s*([^\r\n]+)", block)
-    source = claims[-1].strip() if claims else _text(record.get("source")) or ""
-    lowered = source.lower()
-    if lowered.startswith(("mc", "model")) or (not lowered and finding_id.startswith("MC-")):
-        return "model checking"
-    if lowered.startswith(("code review", "code-review", "cr")) or (not lowered and finding_id.startswith("CR-")):
-        return "code review"
-    return ""
 
 
 def _evidence_paths(value: object) -> list[str]:

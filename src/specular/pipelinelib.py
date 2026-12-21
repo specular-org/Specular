@@ -69,7 +69,7 @@ from specular.agent_config import (
     codex_profile_name_error,
     load_agent_routing,
 )
-from specular.finding_reports import clear_classification
+from specular.finding_reports import CONFIRMATION, clear_classification, record_path
 from specular.output_index import (
     INDEX_FILENAME,
     PIPELINE_LOG_ENV,
@@ -3492,8 +3492,8 @@ class Pipeline:
                     self._atomic_replace_text(f, text)
                     log(f"  reconciled legacy deferred status: {f}")
 
-            report = Path(self.get_work_dir(n)) / "confirmed-bugs.md"
-            if not report.is_file():
+            report = record_path(Path(self.get_work_dir(n)), CONFIRMATION)
+            if report.is_symlink() or not report.is_file():
                 continue
             old_text = report.read_text()
             new_text = old_text

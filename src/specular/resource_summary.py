@@ -25,7 +25,15 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from specular import summary_view
-from specular.finding_reports import IMPACT_STATUSES, confirmation_entries, contains_rating
+from specular.finding_reports import (
+    CLASSIFICATION,
+    CONFIRMATION,
+    IMPACT_STATUSES,
+    clear_classification,
+    confirmation_entries,
+    contains_rating,
+    record_path,
+)
 
 STATE_FILENAME = ".resource-summary-state.json"
 SUMMARY_FILENAME = "summary.md"
@@ -950,6 +958,35 @@ def invalidate_summary(work_dir: Path, output_root: Path) -> None:
     raise OSError(f"resource summary remained after invalidation: {path}")
 
 
+def publish_confirmation(work: Path, name: str, record: str) -> None:
+    """Keep the full confirmation for downstream checks, including skipped classification."""
+    view = summary_view.from_records(work, lambda path: _read_safe_file(work, path), record)
+    if view is None:
+        raise ValueError("invalid confirmation record")
+    public = summary_view.render_confirmation(name, record, view)
+    path = work / CONFIRMATION
+    if not _safe_regular_file(work, path) or _read_safe_file(work, path) != record:
+        clear_classification(work)
+    _atomic_write(work, path, record)
+    _atomic_write(work, work / "confirmed-bugs.md", public)
+
+
+def publish_severity(work: Path, name: str, confirmed: str, ratings: str, fragment: str | None) -> None:
+    """Publish only after validating the full table against the read-only confirmation."""
+    view = summary_view.from_records(
+        work,
+        lambda path: _read_safe_file(work, path),
+        confirmed,
+        ratings,
+        fragment,
+        legacy=record_path(work, CONFIRMATION).name != CONFIRMATION,
+    )
+    if view is None:
+        raise ValueError("invalid confirmation record")
+    _atomic_write(work, work / CLASSIFICATION, ratings)
+    _atomic_write(work, work / "bug-severity.md", summary_view.render_severity(name, view))
+
+
 def publish_findings_summary(target_name: str, work_dir: Path, output_root: Path) -> None:
     """Rebuild one summary after standalone final reporting succeeds."""
     root = Path(os.path.abspath(output_root))
@@ -1011,8 +1048,6 @@ def render_summary(
         ]
 
     checked = [f"- Stages that ran: {', '.join(stages)}." for stages in [_stages_run(state)] if stages]
-    if view is not None and view.findings:
-        checked.append(f"- {summary_view.candidate_counts(view)}")
     checked += [f"- {_markdown_text(limit)}" for limit in limits]
     if checked:
         lines += ["## What Specular checked", "", *checked, ""]
@@ -1261,7 +1296,7 @@ def _findings_summary(state: TargetState, work_dir: Path | None, enabled: bool) 
         return None
     try:
         content = _read_safe_file(work_dir, work_dir / FINDINGS_SUMMARY_FILENAME)
-        confirmed = _read_safe_file(work_dir, work_dir / "confirmed-bugs.md")
+        confirmed = _read_safe_file(work_dir, record_path(work_dir, CONFIRMATION))
     except (OSError, UnicodeError):
         return None
     return content if content.strip() and findings_fragment_issue(content, confirmed) is None else None

@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from specular import summary_view
-from specular.finding_reports import render_severity, severity_report_issue, without_severity_fields
+from specular import output_index, resource_summary, summary_view
+from specular.finding_reports import severity_report_issue, without_severity_fields
 
 CONFIRMED = """| Entry | Finding | Status | Counts as final bug? |
 |---|---|---|---|
@@ -93,11 +93,12 @@ def test_preserves_quoted_evidence_and_incidental_words() -> None:
 
 
 def test_severity_links_round_trip_and_bind_the_exact_current_finding(tmp_path: Path) -> None:
-    rendered = render_severity(REPORT, CONFIRMED)
-    assert rendered.count("**Critical**") == 1
+    # Older archives linked the machine ID in the classification table.
+    rendered = REPORT.replace(
+        "| CR-4 |", "| [CR-4](confirmed-bugs.md#entry-1-a-late-operation-changes-an-evaluation) |"
+    )
     assert "| 1 | [CR-4](confirmed-bugs.md#entry-1-a-late-operation-changes-an-evaluation) |" in rendered
     assert severity_report_issue(rendered, CONFIRMED) is None
-    assert render_severity(rendered, CONFIRMED) == rendered
     assert severity_report_issue(rendered.replace("entry-1-", "entry-2-"), CONFIRMED)
     assert severity_report_issue(rendered.replace("[CR-4]", "[MC-1]"), CONFIRMED)
     assert severity_report_issue(rendered.replace("confirmed-bugs.md#", "wrong.md#"), CONFIRMED)
@@ -112,7 +113,9 @@ def test_severity_links_round_trip_and_bind_the_exact_current_finding(tmp_path: 
 
 def test_novelty_groups_order_and_independent_impact_counts() -> None:
     def bug(number: int, severity: str, prior: summary_view.Prior | None) -> summary_view.Finding:
-        return summary_view.Finding(number, f"MC-{number}", "REPRODUCED", "finding", prior=prior, severity=severity)
+        return summary_view.Finding(
+            number, f"MC-{number}", "REPRODUCED", "finding", prior=prior, severity=severity, label=f"Bug {number}"
+        )
 
     findings = (
         bug(1, "Critical", summary_view.Prior("KNOWN", fixed=True)),
@@ -130,7 +133,9 @@ def test_novelty_groups_order_and_independent_impact_counts() -> None:
     assert "2 newly identified · 1 partially known · 1 reported upstream but unfixed" in text
     assert "2 Critical · 2 High · 1 Medium · 1 Low" in text
     assert [line.split("]")[0] for line in text.splitlines() if line.startswith("| [")] == [
-        f"| [MC-{i}" for i in [4, 2, 3, 6, 5, 1, 7, 8]
+        *(f"| [Bug {i}" for i in [4, 2, 3, 6, 5, 1]),
+        "| [Finding 7",
+        "| [Finding 8",
     ]
     assert "## Other findings" in text
     assert "## Other results" not in text
@@ -154,3 +159,138 @@ def test_uses_only_recorded_successful_methods(trials: str, expected: str | None
     body = f"### Reproduction\n\n| Method | Reproduced |\n|---|---|\n{trials}\n\n"
     body += "### Supporting evidence\n\n| Method | Reproduced |\n|---|---|\n| Public API | 10/10 |\n"
     assert summary_view._reproduction(body) == expected
+
+
+def test_public_reports_keep_one_number_per_confirmed_bug_and_hide_internal_records(tmp_path: Path) -> None:
+    confirmed = """# Confirmation Report
+- Dispositions: 4 total
+
+| Entry | Finding | Status | Counts as final bug? |
+|---|---|---|---|
+| 1 | MC-9 | MASKED | no |
+| 2 | CR-5 | REPRODUCED | yes |
+| 3 | CR-7 | FALSE POSITIVE | no |
+| 4 | MC-4 | REPRODUCED | yes |
+
+## Entry 1: Suppressed effect
+
+## Entry 2: CR-5 — A delayed response changes the result
+- **Finding ID**: CR-5
+- **Source**: Code Review
+- **Status**: REPRODUCED
+- **Novelty**: NEW
+- **Location**: worker.go:7
+
+### Impact
+Users observe stale results.
+
+### Reproduction
+| Method | Reproduced |
+|---|---|
+| Public API | 3/7 |
+
+```sh
+run --case delayed
+```
+
+### Supporting evidence
+Internal checklist and search history.
+
+## Entry 3: Unrelated observation
+
+## Entry 4: A restart loses a write
+- **Source**: MC
+- **Novelty**: KNOWN (cite: https://example.com/issues/2; fix-status: fixed)
+
+### Reproduction
+| Method | Reproduced |
+|---|---|
+| Controlled timing | 2/5 |
+"""
+    severity = """# Severity Classification
+## Summary
+- Total entries: 4
+- Reproduced bugs: 2
+- Severity-bearing findings: 1
+- Critical: 1
+- High: 1
+- Medium: 1
+- Low: 0
+- No-severity dispositions: 1
+
+## Per-entry classification
+| Entry | Finding | Status | Severity | Reasoning |
+|---|---|---|---|---|
+| 4 | MC-4 | REPRODUCED | Critical | Acknowledged data is lost. Also see CR-5. |
+| 1 | MC-9 | MASKED | Medium | Suppressed effect. |
+| 2 | CR-5 | REPRODUCED | High | A request returns stale data. |
+| 3 | CR-7 | FALSE POSITIVE | — | Unrelated observation. |
+"""
+    fragment = """A delayed reply changes the result.
+
+## Findings
+- **MC-9 — Suppressed effect** — Status: MASKED.
+- **MC-4 — Writes lost on restart** — Status: REPRODUCED.
+- **CR-5 — A delayed response causes stale data** — Status: REPRODUCED.
+
+## Validation limits
+None.
+"""
+    assert severity_report_issue(severity, confirmed) is None
+    resource_summary.publish_confirmation(tmp_path, "demo", confirmed)
+    resource_summary.publish_severity(tmp_path, "demo", confirmed, severity, fragment)
+    (tmp_path / ".summary-findings.md").write_text(fragment)
+    report = (tmp_path / "confirmed-bugs.md").read_text()
+    rated = (tmp_path / "bug-severity.md").read_text()
+    assert (tmp_path / ".confirmed-bugs.md").read_text() == confirmed
+    assert (tmp_path / ".bug-severity.md").read_text() == severity
+    assert "Specular confirmed 2 bugs in this revision, including 1 already fixed upstream." in report
+    assert "Of the 2 confirmed bugs, 1 is Critical and 1 is High." in rated
+    assert "## Bug 1: A delayed response changes the result" in report
+    assert "## Bug 2: A restart loses a write" in report
+    assert "run --case delayed" in report and "worker.go:7" in report
+    assert "Acknowledged data is lost. Also see Bug 1." in rated
+    summary = resource_summary.render_summary(
+        resource_summary.TargetState("demo", run_complete=True), work_dir=tmp_path
+    )
+    index = output_index.render_target_index("demo", tmp_path)
+    for page in (report, rated):
+        for hidden in (
+            "Source",
+            "MC-",
+            "CR-",
+            "Dispositions",
+            "checklist",
+            "Code Review",
+            "REPRODUCED",
+            "FALSE POSITIVE",
+            "Suppressed effect",
+            "Unrelated observation",
+            "MASKED",
+            "Entry",
+            "Bug 3",
+        ):
+            assert hidden not in page
+        assert "Controlled timing · 2/5" in page and "Public API · 3/7" in page
+    for page in (summary, rated, index):
+        assert "[Bug 1](confirmed-bugs.md#bug-1-a-delayed-response-changes-the-result)" in page
+        assert "[Bug 2](confirmed-bugs.md#bug-2-a-restart-loses-a-write)" in page
+    assert "candidate findings reviewed" not in summary
+    assert "Suppressed effect" in summary
+    assert "1 Critical · 1 High" in summary
+    assert "1 Medium" not in summary
+    resource_summary.publish_confirmation(tmp_path, "demo", confirmed.replace("3/7", "4/7"))
+    for name in (".bug-severity.md", "bug-severity.md", ".summary-findings.md"):
+        assert not (tmp_path / name).exists()
+
+
+def test_no_confirmed_bugs_publish_no_empty_table_or_internal_counts(tmp_path: Path) -> None:
+    record = CONFIRMED.replace("REPRODUCED", "INCOMPLETE").replace("| yes |", "| no |")
+    resource_summary.publish_confirmation(tmp_path, "demo", record)
+    view = summary_view.load(tmp_path, Path.read_text, None)
+    assert view
+    public = (tmp_path / "confirmed-bugs.md").read_text()
+    assert "Confirmation is incomplete" in public
+    for text in (public, summary_view.render_severity("demo", view)):
+        assert " | " not in text and "MC-1" not in text and "0" not in text
+    assert len(view.findings) == 4

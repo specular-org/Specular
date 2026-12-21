@@ -45,6 +45,8 @@ Start a single-finding response with `- **Title**: <what goes wrong and when>`. 
 - **Repair request**: RR-NNN if this finding was handed back to Phase 3 (omit otherwise)
 - **Location**: file:line
 
+Specular keeps the full record for follow-up and publishes only confirmed bugs. Use the internal ID and discovery method only in the required metadata and exact file paths or captured output. Use the observable symptom for the title and for references to related bugs.
+
 For a defect, write these sections in order. Each entry must stand on its own.
 
 1. **Impact**. Lead with the outcome for a real caller, what is affected and whether it recovers. Separate observed harm from conditional consequences. Name the mask or environment limit where applicable.
@@ -52,7 +54,7 @@ For a defect, write these sections in order. Each entry must stand on its own.
 3. **Root cause**. Connect the relevant code at `file:line` to the observed behavior. Explain why the expected protection fails.
 4. **Reproduction**. Give the test path, exact command, method, any source modification, and the key lines of actual output. Contrast the observed behavior with the expected behavior. Report a control separately when available.
 5. **Suggested fix**. Give the narrow correction or mitigation supported by the evidence. Say whether it was tested.
-6. **Supporting evidence**. Keep the developer-intent investigation, cited prior-report search and its limits, reachability checklist, escalation levels, attempts, controls and full logs here. Link captured logs by path when available. Preserve any output that is not saved separately. Record the engineering principle used when there is no developer commentary.
+6. **Supporting evidence**. This section stays in the internal record. Put all conditions required to understand and reproduce the bug in the sections above. Keep the developer-intent investigation, cited prior-report search and its limits, reachability checklist, escalation levels, attempts, controls and full logs here. Link captured logs by path when available. Preserve any output that is not saved separately. Record the engineering principle used when there is no developer commentary.
 
 For `REPRODUCED` include this two-column table directly under **Reproduction**, with one row per measured batch on the affected code. The exact method names for levels 0 through 3 are `Public API`, `Controlled timing`, `State injection` and `Source timing hook`. Report observed triggers over total trials, including unsuccessful batches. Use `Yes` only when a trigger was observed but no trial count was recorded. Never invent counts or include negative controls in this table.
 

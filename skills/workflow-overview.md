@@ -149,12 +149,12 @@ After all applicable phases have run, assign a Report Tier (A/B/C) based on the 
 - Known/historical bugs (matching existing JIRA) don't require reproduction
 - "Code audit only" is NOT acceptable for new bugs
 - Tests must be actually executed, results recorded
-- Tier C findings are recorded in `confirmed-bugs.md` but excluded from the maintainer-facing submission by default
+- Only confirmed bugs receive a public bug number. Keep other findings in the full confirmation record.
 
 ### Output
 
-- `confirmed-bugs.md` — Final confirmation report with reproduction results and dispositions
-- `bug-severity.md` — Severity classification for the confirmation report
+- `confirmed-bugs.md` — Confirmed bugs with reproduction results and detailed evidence
+- `bug-severity.md` — Severity and rationale for each confirmed bug
 - `summary.md` — Concise per-target results, validation limits, run details, and resource usage
 - `repro/test_bug*` — Executable reproduction tests
 

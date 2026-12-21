@@ -378,7 +378,7 @@ class IncrementalCLI(unittest.TestCase):
         self.assertIn("status: CONSUMED", (work / "spec/repair-requests/RR-001.md").read_text())
         self.assertFalse((work / "spec/.repair-phase3-commit.json").exists())
         self.assertFalse((work / "spec/.repair-phase3-snapshot.json").exists())
-        self.assertIn("| MC-1 | FALSE POSITIVE |", (work / "confirmed-bugs.md").read_text())
+        self.assertIn("| MC-1 | FALSE POSITIVE |", (work / ".confirmed-bugs.md").read_text())
 
     def test_confirmation_handoff_does_not_reset_parent_retry_budget(self) -> None:
         self.initialize()
@@ -644,9 +644,8 @@ class IncrementalCLI(unittest.TestCase):
                         self.assertIn(limit, summary)
                 for fid, status in findings:
                     if status == "REPRODUCED":
-                        self.assertIn(fid, summary)
-                    else:
-                        self.assertNotIn(fid, summary)
+                        self.assertIn("[Bug 1](confirmed-bugs.md#bug-1-", summary)
+                    self.assertNotIn(f"[{fid}]", summary)
                 self.assertEqual(phases.read_text().splitlines().count("bug_classification"), classification_count)
 
     def test_warning_and_verified_fix_can_advance_a_red_baseline(self) -> None:
@@ -737,7 +736,7 @@ class IncrementalCLI(unittest.TestCase):
         self.assertTrue((self.ci / "current/model/confirmed-bugs.md").is_file())
         summary = (run / "footest/.specular-output/summary.md").read_text()
         self.assertNotIn("findings summary is unavailable", summary)
-        self.assertIn("Reproduced bugs: 0", summary)
+        self.assertIn("no confirmed bugs", summary)
 
     def test_preexisting_run_keeps_legacy_reporting_on_resume(self) -> None:
         self.initialize()

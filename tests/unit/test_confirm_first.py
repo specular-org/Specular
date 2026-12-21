@@ -143,6 +143,20 @@ class TestSeal(Case):
         self.assertTrue(CF.is_current(self.work))
         self.assertEqual(CF.seal(self.work).ids, sealed.ids)
 
+    def test_seal_uses_private_statuses_and_binds_both_copies(self) -> None:
+        self.incomplete_pass()
+        (self.work / "confirmed-bugs.md").rename(self.work / ".confirmed-bugs.md")
+        (self.work / "confirmed-bugs.md").write_text("# Confirmed bugs\n\nOne bug confirmed.\n")
+        self.assertEqual(CF.unfinished(self.work), ["CR-2"])
+        self.assertEqual(CF.seal(self.work).incomplete, ["CR-2"])
+        self.assertFalse((self.work / ".confirmed-bugs.md").exists())
+        self.assertNotIn("CR-2", (self.work / CF.REPORT).read_text())
+        record = self.work / CF.DIRECTORY / ".confirmed-bugs.md"
+        self.assertIn("CR-2", record.read_text())
+        record.write_text("changed")
+        with self.assertRaises(CF.SealError):
+            CF.load(self.work)
+
     def test_target_index_links_the_scenario_report(self) -> None:
         from specular.output_index import render_target_index
 
@@ -330,7 +344,7 @@ class TestAfterScenarios(Case):
         return run
 
     def report(self) -> str:
-        return (self.work / "confirmed-bugs.md").read_text()
+        return (self.work / ".confirmed-bugs.md").read_text()
 
     def test_repeats_reuse_verdicts_and_others_are_confirmed(self) -> None:
         verdict = (self.work / "confirmation" / "CR-1" / "verdict.json").read_bytes()
@@ -432,7 +446,7 @@ class TestIncompleteScenario(Case):
             rc, _ = quiet(C.run_parallel_confirmation, self.cfg(after_scenarios=True))
         self.assertEqual(rc, 0)
         self.assertEqual(sorted(confirmed), ["CR-2", "MC-1"])
-        report = (self.work / "confirmed-bugs.md").read_text()
+        report = (self.work / ".confirmed-bugs.md").read_text()
         self.assertIn("| CR-1 | REPRODUCED |", report)
         self.assertIn("| CR-2 | NEEDS MORE INFO |", report)
         self.assertNotIn("| MC-2 |", report)

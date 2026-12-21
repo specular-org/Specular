@@ -24,6 +24,18 @@ _REPORT_STATUSES = (
 )
 
 
+# Classification and repair need every entry, including ones omitted from the
+# public reports. Older runs stored the same records in the visible Markdown.
+CONFIRMATION = ".confirmed-bugs.md"
+CLASSIFICATION = ".bug-severity.md"
+
+
+def record_path(work: Path, filename: str) -> Path:
+    """Choose the canonical input. Leave unsafe paths for the caller to reject."""
+    record = work / filename
+    return record if record.is_symlink() or record.exists() else work / filename.removeprefix(".")
+
+
 class ConfirmationEntry(NamedTuple):
     number: str
     rendered_status: str
@@ -78,7 +90,11 @@ def entry_anchor(number: int, title: str) -> str:
     Lowercase the rendered text, drop punctuation other than ``-`` and ``_``, and
     turn each space into ``-`` (repeated hyphens are kept).
     """
-    text = re.sub(r"\\(.)", r"\1", f"Entry {number}: {' '.join(title.split())}").strip().lower()
+    return heading_anchor(f"Entry {number}: {title}")
+
+
+def heading_anchor(heading: str) -> str:
+    text = re.sub(r"\\(.)", r"\1", " ".join(heading.split())).lower()
     return "".join(ch for ch in text if ch.isalnum() or ch in " -_").replace(" ", "-")
 
 
@@ -96,33 +112,6 @@ def entry_links(confirmed: str) -> dict[str, str]:
         for fid, row in entries.items()
         if row.number in headings
     }
-
-
-_RUBRIC = (
-    "**Critical** — severe loss of correctness, data integrity or availability. "
-    "**High** — substantial but bounded harm. "
-    "**Medium** — limited impact or a concrete downstream risk. "
-    "**Low** — negligible practical impact."
-)
-
-
-def render_severity(report: str, confirmed: str) -> str:
-    """Decorate a validated table without changing any rating, status or reason."""
-    links = {fid: link for link, fid in entry_links(confirmed).items()}
-    if not links:
-        return report
-    lines = report.splitlines(keepends=True)
-    in_table = False
-    for i, line in enumerate(lines):
-        if line.strip() == "## Summary" and _RUBRIC not in report:
-            lines[i] = f"{_RUBRIC}\n\n{line}"
-        if line.strip() == "## Per-entry classification":
-            in_table = True
-        if in_table and (row := re.match(r"^(\s*\|\s*\d+\s*\|\s*)([A-Za-z0-9._-]+)(?=\s*\|)", line)):
-            fid = row[2]
-            if fid in links:
-                lines[i] = row[1] + links[fid] + line[row.end() :]
-    return "".join(lines)
 
 
 def severity_report_issue(report: str, confirmed: str) -> str | None:
@@ -211,5 +200,5 @@ def clear_classification(work: Path) -> None:
     """Invalidate both results derived from a previous confirmation."""
     if work.is_symlink():
         raise OSError(f"refusing to clear classification through a symlink: {work}")
-    for filename in ("bug-severity.md", ".summary-findings.md"):
+    for filename in (CLASSIFICATION, "bug-severity.md", ".summary-findings.md"):
         (work / filename).unlink(missing_ok=True)

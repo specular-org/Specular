@@ -114,7 +114,7 @@ class SingleSessionCLI(unittest.TestCase):
         work = run / target / ".specular-output"
         self.assertEqual(self.state(run, target)["stage"], "complete")
         self.assertEqual(self.request(run, target)["status"], "completed")
-        self.assertIn("| CR-1 |", (work / "confirmed-bugs.md").read_text())
+        self.assertIn("| CR-1 |", (work / ".confirmed-bugs.md").read_text())
         self.assertTrue((work / "bug-severity.md").is_file())
         self.assertEqual(list((run / ".specular-resume/active").glob("*.json")), [])
 

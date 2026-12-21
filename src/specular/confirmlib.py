@@ -46,7 +46,7 @@ from urllib.parse import quote_from_bytes
 
 from specular import brief as modeling_brief
 from specular import confirm_first, persistent_findings, quota, resumelib, summary_view
-from specular.finding_reports import clear_classification, unfenced, without_severity_fields
+from specular.finding_reports import CLASSIFICATION, CONFIRMATION, record_path, unfenced, without_severity_fields
 from specular.notes import worker_notes_identity, worker_notes_section
 from specular.phaselib import (
     DEFAULT_POLICY_RETRIES,
@@ -58,6 +58,7 @@ from specular.phaselib import (
     run_agent_blocking,
 )
 from specular.prompts import render
+from specular.resource_summary import publish_confirmation
 from specular.rules import rules_identity
 from specular.skill_refs import prompt_skill_ids, stable_skill_refs
 from specular.snapshotlib import SNAPSHOT_MODE_ENV, SnapshotError, clean_git_environment, untracked_skill_links
@@ -837,6 +838,9 @@ class ConfirmConfig:
     # sealed Scenario results (confirm_first.py).
     scenarios_only: bool = False
     after_scenarios: bool = False
+    # The legacy writer stages its next record at the public path. Validate
+    # that output before replacing the record from a previous confirmation.
+    legacy_output: Path | None = None
     # Codex config profile (`codex exec -p NAME`); None = the base Codex config.
     codex_profile: str | None = None
     # Antigravity CLI project name or ID (`agy --project NAME`); None = AGY_PROJECT or default.
@@ -4215,7 +4219,7 @@ def _legacy_rr_report_identity(
     independently name the same stable Finding ID. Anything less fails closed
     so switching confirmation modes cannot silently create a duplicate OPEN.
     """
-    report = cfg.ws.work_dir(cfg.name) / "confirmed-bugs.md"
+    report = cfg.legacy_output or record_path(cfg.ws.work_dir(cfg.name), CONFIRMATION)
     if report.is_symlink():
         raise InvalidRepairRequest(f"cannot migrate legacy repair {rid}: confirmed-bugs.md is missing or unsafe")
     if not report.is_file():
@@ -4362,7 +4366,7 @@ def _ensure_rr_stable_identities(
 
 def validate_report_repair_references(cfg: ConfirmConfig) -> None:
     """Validate canonical report links against RR location and lifecycle state."""
-    report = cfg.ws.work_dir(cfg.name) / "confirmed-bugs.md"
+    report = cfg.legacy_output or record_path(cfg.ws.work_dir(cfg.name), CONFIRMATION)
     if report.is_symlink() or not report.is_file():
         raise InvalidRepairRequest("confirmed-bugs.md is missing or unsafe")
     text = report.read_text()
@@ -5172,7 +5176,7 @@ def _consolidate_after_scenarios(cfg: ConfirmConfig) -> None:
                 name=cfg.name,
                 mc_src=mc_src,
                 scenario_candidates=str(wd / confirm_first.CANDIDATES),
-                scenario_report=str(wd / confirm_first.REPORT),
+                scenario_report=str(record_path(wd / confirm_first.DIRECTORY, CONFIRMATION)),
                 work_dir=str(wd),
                 out=str(raw),
                 validation_workflow_skill=prompt_skill_ids("validation-workflow"),
@@ -5362,12 +5366,7 @@ def _label_historical_verdict(finding: Finding) -> None:
 
 
 def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
-    """Write the phase's confirmed-bugs.md from the per-finding outcomes. This is
-    the canonical Phase-4 deliverable the classification phase (Phase 4b) and the
-    repair loop read; A/B isolation is handled by the run dir, not by a separate
-    filename. Headers are ``## Entry N:`` (integer N, table order) so Phase 4b's
-    "one row per entry header" parsing aligns; the finding id (MC-1 / CR-2) is
-    carried as a body field and a table column."""
+    """Preserve every verdict for repair and classification and publish a separate bug list."""
     report = cfg.ws.work_dir(cfg.name) / "confirmed-bugs.md"
 
     def effective_status(outcome: Outcome) -> str:
@@ -5452,7 +5451,7 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
     lines.append("")
     lines.append("| Entry | Finding | Status | Counts as final bug? |")
     lines.append("|---|---|---|---|")
-    for o, status in effective:
+    for index, (o, status) in enumerate(effective, 1):
         if status == "DEFERRED":
             rendered_status = f"DEFERRED (repair loop exhausted; {o.rr} in deferred/)"
         elif status == "FALSE POSITIVE" and o.status == "PENDING REPAIR":
@@ -5461,9 +5460,9 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
             rr = f" ({o.rr})" if o.rr else ""
             rendered_status = f"{status}{rr}"
         counts = "yes" if status == "REPRODUCED" else "no"
-        lines.append(f"| {o.bug_no} | {o.finding.id} | {rendered_status} | {counts} |")
+        lines.append(f"| {o.bug_no or index} | {o.finding.id} | {rendered_status} | {counts} |")
     lines.append("")
-    for o, status in effective:
+    for index, (o, status) in enumerate(effective, 1):
         if status == "DEFERRED":
             rendered_status = f"DEFERRED (repair loop exhausted; {o.rr} in deferred/)"
         elif status == "FALSE POSITIVE" and o.status == "PENDING REPAIR":
@@ -5480,7 +5479,7 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
         if headline and headline[1].strip():
             title = " ".join(headline[1].split())
             body = o.body[: len(o.body) - len(current)] + current[headline.end() :]
-        lines.append(f"## Entry {o.bug_no}: {title}")
+        lines.append(f"## Entry {o.bug_no or index}: {title}")
         lines.append("")
         lines.append(f"- **Finding ID**: {o.finding.id}")
         lines.append(f"- **Status**: {rendered_status}")
@@ -5504,9 +5503,7 @@ def aggregate(cfg: ConfirmConfig, outcomes: list[Outcome]) -> None:
     content = "\n".join(lines)
     if report.is_symlink():
         raise ConfirmationFailed("cannot replace a symlinked confirmation report")
-    if not report.is_file() or report.read_text(errors="replace") != content:
-        clear_classification(report.parent)
-    report.write_text(content)
+    publish_confirmation(work_dir, cfg.name, content)
     for outcome in outcomes:
         _label_historical_verdict(outcome.finding)
     _log(f"\nWrote {report}  ({len(outcomes)} findings, {len(reproduced)} reproduced)")
@@ -5551,7 +5548,7 @@ def _prior_report_catalog(cfg: ConfirmConfig) -> tuple[list[dict[str, Any]], lis
     missing evidence from the canonical report so it can preserve the same
     findings while dispatching only the current MC violations.
     """
-    report = cfg.ws.work_dir(cfg.name) / "confirmed-bugs.md"
+    report = record_path(cfg.ws.work_dir(cfg.name), CONFIRMATION)
     if report.is_symlink() or not report.is_file():
         return [], []
     text = report.read_text()
@@ -5819,6 +5816,8 @@ def run_parallel_confirmation(cfg: ConfirmConfig, *, retain_rate_limited_state: 
 def _withhold(cfg: ConfirmConfig, reason: str, code: int = 1) -> int:
     """Remove a stale deliverable and return an actionable failure code."""
     reports = [
+        cfg.ws.work_dir(cfg.name) / CONFIRMATION,
+        cfg.ws.work_dir(cfg.name) / CLASSIFICATION,
         cfg.ws.work_dir(cfg.name) / "confirmed-bugs.md",
         cfg.ws.work_dir(cfg.name) / "spec" / "confirmed-bugs.md",
         cfg.ws.work_dir(cfg.name) / "bug-severity.md",

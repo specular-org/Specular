@@ -1,19 +1,19 @@
 # Bug Classification and Findings Summary
 
-Turn the final Phase 4a report into two final reporting artifacts. Complete them in order:
+Read the complete confirmation record at the input path in the task prompt. Older runs may use `confirmed-bugs.md` for this record. Write the two internal files below in order. Specular uses these records to publish a numbered list of confirmed bugs and their ratings.
 
-1. Classify every entry by external impact in `bug-severity.md`.
+1. Classify every entry by external impact in `.bug-severity.md`.
 2. Write a concise, human-readable findings fragment in `.summary-findings.md`.
 
 Finish and validate the severity classification before starting the findings fragment. Do not weaken, abbreviate, or otherwise change the classification task to make room for the second output.
 
 ## Scope
 
-- **Input**: `<work_dir>/confirmed-bugs.md` — every entry already has a Phase 4 Status and supporting evidence.
+- **Input**: `<work_dir>/.confirmed-bugs.md` — every entry already has a Phase 4 Status and supporting evidence.
 - **Outputs**:
-  - `<work_dir>/bug-severity.md` — a single table with one row per input entry.
+  - `<work_dir>/.bug-severity.md` — a single table with one row per input entry.
   - `<work_dir>/.summary-findings.md` — a short result narrative consumed by the user-facing `summary.md`.
-- **You do not**: write new bug analysis, change reproduction status, reject bugs, re-do investigation, or modify `confirmed-bugs.md`.
+- **You do not**: write new bug analysis, change reproduction status, reject bugs, re-do investigation, or modify `.confirmed-bugs.md`.
 
 Classify each status exactly as follows:
 
@@ -42,7 +42,7 @@ For `ENV_LIMITED`, use the supported production consequence and name the environ
 
 ## Classification process
 
-For each entry in `confirmed-bugs.md`:
+For each entry in `.confirmed-bugs.md`:
 
 1. Read the entry's Status and the available impact, trigger scenario, root cause, reproduction, suggested fix and supporting evidence, including any earlier report format.
 2. If its status is `REPRODUCED`, `ENV_LIMITED`, or `MASKED`, identify the **worst observable consequence** the defect enables under realistic conditions. "Realistic" means: code path is reachable from the system's public interface, faults assumed are within the system's stated fault model, attacker capability (if Byzantine) is within the model's threat model.
@@ -53,7 +53,7 @@ Do not re-do Phase 4a's investigation. If you find that Phase 4a's Status is wro
 
 ## Severity output schema
 
-Write to `<work_dir>/bug-severity.md` with exactly this structure:
+Write to `<work_dir>/.bug-severity.md` with exactly this structure:
 
 ```markdown
 # Severity Classification — <case>
@@ -79,11 +79,11 @@ Write to `<work_dir>/bug-severity.md` with exactly this structure:
 | 4     | MC-4 | FALSE POSITIVE | — | <non-severity disposition> |
 ```
 
-- **Entry** column: integer matching `## Entry N:` headers in `confirmed-bugs.md`. One row per entry, no merging, no skipping.
+- **Entry** column: integer matching `## Entry N:` headers in `.confirmed-bugs.md`. One row per entry, no merging, no skipping.
 - **Finding** column: copy the stable finding id from the matching `Finding` table row or `- **Finding ID**:` field.
 - **Status** column: copy the entry's `Status` field verbatim, including an RR suffix or defer reason when present. Categorize it by its leading canonical status token.
 - **Severity** column: one of `Critical` / `High` / `Medium` / `Low` for `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; exactly `—` for every disposition status.
-- **Reasoning** column: for a bug/finding, name the consequence and trigger surface; for a disposition, briefly state why it has no severity. Keep the reason within 50 words and explain why the impact warrants this rating. Avoid restating the entry verbatim.
+- **Reasoning** column: for a bug/finding, name the consequence and trigger surface; for a disposition, briefly state why it has no severity. Keep the reason within 50 words and explain why the impact warrants this rating. Omit internal IDs, workflow steps and discovery methods from the explanation. Avoid restating the entry verbatim.
 
 Use the exact field names and table columns above. Escape any literal pipe in Reasoning as `\|`. For zero entries, keep the table header and separator and set all counts to zero.
 
@@ -91,8 +91,8 @@ The Summary section at the top is mandatory. `Total entries = Reproduced bugs + 
 
 ## Classification boundaries
 
-- **Do not modify `confirmed-bugs.md`.** It is read-only input.
-- **Do not add entries** that are not already in `confirmed-bugs.md`. If you notice a bug Phase 4a missed, note it in a separate file or skip it — classifier is not the place to introduce new findings.
+- **Do not modify `.confirmed-bugs.md`.** It is read-only input.
+- **Do not add entries** that are not already in `.confirmed-bugs.md`. If you notice a bug Phase 4a missed, note it in a separate file or skip it — classifier is not the place to introduce new findings.
 - **Do not change `Status`**, even if you disagree. Note the concern in Reasoning if you must.
 - **Do not write Phase 4a-style content** (no code audit, no developer-intent investigation, no reproduction scripts). Classification is a fast read-and-judge pass.
 - **Do not invent intermediate tiers** (no "High-but-edge-case" or "Critical-only-under-attack"). Pick one of the four tiers; capture the nuance in Reasoning.
@@ -102,25 +102,25 @@ The Summary section at the top is mandatory. `Total entries = Reproduced bugs + 
 
 - **Composition bugs**: a bug whose impact only manifests when combined with another bug. Use the combined impact only if the evidence supports the entire sequence under realistic conditions. Name the dependency in Reasoning.
 - **Documented design vs bug**: if Phase 4a set `FALSE POSITIVE`, use `—`; if Phase 4a kept it `REPRODUCED`, classify on its actual impact and let Reasoning note the disagreement.
-- **Entry count mismatch**: if `confirmed-bugs.md` has 8 `## Entry N:` headers, the output table must have 8 rows. Preserve the input identifiers; do not silently repair the Phase 4 report.
+- **Entry count mismatch**: if `.confirmed-bugs.md` has 8 `## Entry N:` headers, the output table must have 8 rows. Preserve the input identifiers; do not silently repair the Phase 4 report.
 
 ## Severity validation checklist
 
 Before finishing, verify:
 
-- One row per `## Entry N:` header in `confirmed-bugs.md` (no missing, no extra).
+- One row per `## Entry N:` header in `.confirmed-bugs.md` (no missing, no extra).
 - Every Severity is one of `Critical` / `High` / `Medium` / `Low` / `—`.
 - Every `REPRODUCED`, `ENV_LIMITED`, or `MASKED` row has a four-tier Severity.
 - Every `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, or `INCOMPLETE` row has Severity `—`.
 - Every non-`—` Reasoning names at least one consequence (what goes wrong) and one surface (where it's triggerable from).
 - Summary entry classes add up to Total entries, and severity counts add up to reproduced bugs plus masked or environment-limited findings.
-- `confirmed-bugs.md` is unchanged (mtime not bumped, content not edited).
+- `.confirmed-bugs.md` is unchanged (mtime not bumped, content not edited).
 
 Only after every check above passes, write `.summary-findings.md`.
 
 ## Findings summary
 
-The findings fragment lets a developer see in seconds what broke, how, and how solid each result is. Specular prints the counts, severities, links, and prior reports itself; the fragment supplies only the words. Base it only on statements explicitly supported by `confirmed-bugs.md`. Do not use `bug-severity.md` as a source for this fragment.
+The findings fragment lets a developer see in seconds what broke, how, and how solid each result is. Specular prints the counts, severities, links, and prior reports itself; the fragment supplies only the words. Base it only on statements explicitly supported by `.confirmed-bugs.md`. Do not use `.bug-severity.md` as a source for this fragment.
 
 Include every entry whose leading canonical Status is `REPRODUCED`, `MASKED`, or `ENV_LIMITED`. For each entry, provide:
 
@@ -131,7 +131,7 @@ Include every entry whose leading canonical Status is `REPRODUCED`, `MASKED`, or
 
 Do not list or describe other dispositions; Specular lists them from the report.
 
-Use plain language. Do not use internal reproduction tiers or levels.
+Use plain language. Keep stable IDs only in the required ID field. Omit discovery methods, candidate counts and internal status breakdowns from titles, conclusions and caveats. Describe how to reproduce the symptom and retain important limits on the evidence.
 
 ### Findings fragment schema
 
@@ -146,7 +146,7 @@ Write `.summary-findings.md` with exactly this section order:
 
 ## Validation limits
 
-- <limitation recorded in confirmed-bugs.md that applies to the run as a whole, not to one finding>
+- <limitation recorded in .confirmed-bugs.md that applies to the run as a whole, not to one finding>
 ```
 
 When there are no impact-bearing entries, write `No bugs were confirmed.` under `## Findings`. When the input records no run-wide validation limits, write `No run-wide validation limits were recorded.` under `## Validation limits`. A limitation that concerns one finding is that finding's caveat, not a validation limit.
@@ -170,8 +170,8 @@ Before finishing, verify:
 - One or two sentences on what breaks appear before `## Findings`, without counts.
 - `## Findings` appears before `## Validation limits`.
 - Every `REPRODUCED`, `MASKED`, and `ENV_LIMITED` input entry appears exactly once with its ID, a concise title that preserves applicability, and its Status.
-- Every caveat and validation limit is explicitly supported by `confirmed-bugs.md`, and no limitation appears both as a caveat and as a validation limit.
+- Every caveat and validation limit is explicitly supported by `.confirmed-bugs.md`, and no limitation appears both as a caveat and as a validation limit.
 - No other disposition is listed or counted.
 - No Severity, internal reproduction level, URL, or Markdown link appears in the fragment.
-- `bug-severity.md` remains complete and unchanged after its validation.
-- `confirmed-bugs.md` remains unchanged.
+- `.bug-severity.md` remains complete and unchanged after its validation.
+- `.confirmed-bugs.md` remains unchanged.

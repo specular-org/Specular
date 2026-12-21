@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import tempfile
 import textwrap
 import unittest
@@ -272,11 +271,13 @@ class TestTargetIndex(OutputIndexCase):
             "## Evidence by finding\n\n| Finding | Investigation | Reproduction | Logs | Discussion |", rendered
         )
         mc1 = (
-            "| MC-1 | — | [a.py](repro/test_bugMC-1_a.py) · [z.py](repro/test_bugMC-1_z.py) "
+            "| Evidence 1 | — | [a.py](repro/test_bugMC-1_a.py) · [z.py](repro/test_bugMC-1_z.py) "
             "| [a.log](repro/test_bugMC-1_a.log) · [run2.out](repro/test_bugMC-1_run2.out) | — |"
         )
-        mc2 = "| MC-2 | [View](confirmation/MC-2/investigation.md) | [case.py](repro/test_bugMC-2_case.py) | — | — |"
-        mc10 = "| MC-10 | — | [other.py](repro/test_bugMC-10_other.py) | — | [View](confirmation/MC-10/debate.md) |"
+        mc2 = "| Evidence 2 | [View](confirmation/MC-2/investigation.md) | [case.py](repro/test_bugMC-2_case.py) | — | — |"
+        mc10 = (
+            "| Evidence 3 | — | [other.py](repro/test_bugMC-10_other.py) | — | [View](confirmation/MC-10/debate.md) |"
+        )
         for row in (mc1, mc2, mc10):
             self.assertIn(row, rendered)
         self.assertLess(rendered.index(mc1), rendered.index(mc2))
@@ -284,7 +285,7 @@ class TestTargetIndex(OutputIndexCase):
         for excluded in ("MC-3 |", "confirmation/MC-1/debate.md", "unrelated.py", "verdict.json"):
             self.assertNotIn(excluded, rendered)
 
-    def test_finding_rows_are_evidence_links_in_id_order_without_repeating_the_summary(self) -> None:
+    def test_finding_rows_use_public_numbers_without_repeating_the_summary(self) -> None:
         work_dir = self.root / ".specular-output"
         self.write(
             work_dir,
@@ -313,11 +314,11 @@ class TestTargetIndex(OutputIndexCase):
         findings = rendered.split("## Evidence by finding", 1)[1].split("\n## ", 1)[0]
         rows = [line for line in findings.splitlines() if line.startswith("| ") and " | Investigation |" not in line]
         self.assertLess(rendered.index("## Analysis and modeling"), rendered.index("## Evidence by finding"))
-        ids = [re.match(r"\| \[?([A-Z0-9-]+)", row).group(1) for row in rows]  # type: ignore[union-attr]
-        self.assertEqual(ids, ["CR-2", "MC-1", "MC-3", "MC-4", "MC-9"])
-        self.assertIn("[MC-3](confirmed-bugs.md#entry-3-critical-bug-with-a-very-long-title-", rows[2])
+        ids = [row.split("|")[1].strip().lstrip("[").split("]")[0] for row in rows]
+        self.assertEqual(ids, ["Bug 1", "Finding 1", "Bug 2", "Finding 2", "Evidence 5"])
+        self.assertIn("[Bug 2](confirmed-bugs.md#entry-3-critical-bug-with-a-very-long-title-", rows[2])
         self.assertIn("[View](confirmation/MC-3/investigation.md)", rows[2])
-        self.assertEqual(rows[4], "| MC-9 | [View](confirmation/MC-9/investigation.md) | — | — | — |")
+        self.assertEqual(rows[4], "| Evidence 5 | [View](confirmation/MC-9/investigation.md) | — | — | — |")
         for text in ("Severity", "Critical", "Medium", "Confirmed", "Status", "DROPPED", "Not a bug"):
             self.assertNotIn(text, findings)
 

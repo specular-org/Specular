@@ -20,6 +20,7 @@ from specular.ci_identity import check_key
 from specular.ci_inheritance import register_candidate
 from specular.ci_store import CIError, CIStore, freeze_source, git, read_json, write_json
 from specular.context_control import CONFIRMATION_REQUEST, CONFIRMATION_YIELD_RC
+from specular.finding_reports import CONFIRMATION, record_path
 from specular.output_index import BYOM_REPORT_FILENAME
 from specular.pipelinelib import CHECKER_HELP, Pipeline, _valid_run_id
 from specular.snapshotlib import load_sources
@@ -497,7 +498,7 @@ class CIPipeline(Pipeline):
                             os.environ["SPECULAR_CI_CONFIRMATION"] = previous
                     # Keep the one-shot result as evidence when ci-result later
                     # replaces the public report. No second report format.
-                    report = work / "confirmed-bugs.md"
+                    report = record_path(work, CONFIRMATION)
                     (work / "spec/confirmation-report.md").write_text(
                         summary_view.absolute_links(report.read_text(), work)
                     )

@@ -1270,12 +1270,12 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
             text,
         )
         self.assertIn("| ID | Severity | Finding | Reproduction |", text)
-        self.assertIn("| [F-1](confirmed-bugs.md#entry-1) | — | Delayed update | — |", text)
+        self.assertIn("| [Bug 1](confirmed-bugs.md#entry-1) | — | Delayed update | Reproduced |", text)
         self.assertNotIn("A delayed update can replace current state.", text)
         self.assertIn("## Validation limits\n\n- The reproduction used a public API with controlled timing.", text)
         self.assertIn("\n## What Specular checked\n\n", text)
         self.assertIn("- The validation review was skipped.", text)
-        self.assertIn("- 1 candidate finding reviewed.", text)
+        self.assertNotIn("candidate finding", text)
         self.assertIn("| Target | demo |", text)
         self.assertIn("| Original source commit | abc123 |", text)
         self.assertIn("| Current attempt source commit | def456 |", text)
@@ -1460,7 +1460,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         summary = self.summary(self.work_dir)
         self.assertIn("# demo — 1 confirmed bug", summary)
         self.assertIn("One issue remains; one prior issue was fixed.", summary)
-        self.assertIn("| [CR-3](confirmed-bugs.md#entry-2) | — | Remaining issue | — |", summary)
+        self.assertIn("| [Bug 1](confirmed-bugs.md#entry-2) | — | Remaining issue | Reproduced |", summary)
         self.assertNotIn("The findings summary is unavailable", summary)
         self.assertNotIn("MC-1", summary)
 
@@ -1482,9 +1482,9 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         text = self.summary(self.work_dir)
         self.assertIn("the severity field and Level 3 cache are domain terms.", text)
         # The title is whatever the agent wrote after the ID, punctuation included.
-        self.assertIn("| [MC-1](confirmed-bugs.md#entry-1) | — | another title | — |", text)
+        self.assertIn("| [Bug 1](confirmed-bugs.md#entry-1) | — | another title | Reproduced |", text)
         self.assertIn(
-            "| [CR-2](confirmed-bugs.md#entry-2) | Masked | — | \\[title punctuation changed\\] | ",
+            "| [Finding 1](confirmed-bugs.md#entry-2) | Masked | — | \\[title punctuation changed\\] | ",
             text,
         )
         self.assertIn("- Anything supported by the report.", text)
@@ -1604,11 +1604,11 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
             "1 Critical · 1 Medium\n\nTwo bugs remain.\n\n## Newly identified bugs\n\n"
             "| ID | Severity | Finding | Reproduction |\n"
             "|---|---|---|---|\n"
-            "| [CR-2](confirmed-bugs.md#entry-2-snapshot-skips-commit) | Critical | Commits can be lost | — |\n\n"
+            "| [Bug 2](confirmed-bugs.md#entry-2-snapshot-skips-commit) | Critical | Commits can be lost | Reproduced |\n\n"
             "## Previously reported, unfixed bugs\n\n"
             "| ID | Severity | Finding | Reproduction | Test | Prior report |\n"
             "|---|---|---|---|---|---|\n"
-            "| [MC-1](confirmed-bugs.md#entry-1-stale-vote-survives-restart) | Medium | A node can vote twice in one term "
+            "| [Bug 1](confirmed-bugs.md#entry-1-stale-vote-survives-restart) | Medium | A node can vote twice in one term "
             "| needed controlled timing | [vote.sh](<repro/test_bugMC-1_vote.sh>) "
             "| [#48](<https://github.com/acme/raft/issues/48>) · Unfixed |\n",
             text,
@@ -1616,11 +1616,11 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertNotIn("MC-1.log", text)
         self.assertNotIn("Two leaders", text)
         self.assertIn(
-            "## Other results\n\n- 1 ruled out — [CR-3](confirmed-bugs.md#entry-3-heartbeat-looks-late)\n",
+            "## Other results\n\n- Ruled out — [Finding 1](confirmed-bugs.md#entry-3-heartbeat-looks-late)\n",
             text,
         )
         self.assertIn("## Validation limits\n\n- Single machine only.", text)
-        self.assertIn("- 3 candidate findings reviewed (1 from model checking, 2 from code review).", text)
+        self.assertNotIn("candidate findings reviewed", text)
 
     def test_dropped_findings_are_separate_and_titles_preserve_qualifiers(self) -> None:
         self.work_dir.mkdir(parents=True)
@@ -1647,11 +1647,11 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn("One bug.\n\n## Bugs with unknown prior-report status", text)
         self.assertIn(
             "## Other results\n\n"
-            "- 1 already reported upstream, so not re-tested — [CR-2](confirmed-bugs.md#entry-2-known-race)\n"
-            "- 1 ruled out — [CR-3](confirmed-bugs.md#entry-3-not-a-race)\n",
+            "- Already reported upstream, so not re-tested — [Finding 1](confirmed-bugs.md#entry-2-known-race)\n"
+            "- Ruled out — [Finding 2](confirmed-bugs.md#entry-3-not-a-race)\n",
             text,
         )
-        row = next(line for line in text.splitlines() if line.startswith("| [MC-1]"))
+        row = next(line for line in text.splitlines() if line.startswith("| [Bug 1]"))
         title = row.split(" | ")[2]
         self.assertEqual(title, long_title.strip())
         self.assertNotIn("## Validation limits", text)
@@ -1690,7 +1690,9 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.initialize(resume=False)
         tracker.complete_run()
 
-        self.assertIn("| [MC-1](confirmed-bugs.md#entry-1) | — | wrapped title | — |", self.summary(self.work_dir))
+        self.assertIn(
+            "| [Bug 1](confirmed-bugs.md#entry-1) | — | wrapped title | Reproduced |", self.summary(self.work_dir)
+        )
 
     def test_fragment_with_empty_section_is_hidden(self) -> None:
         self.work_dir.mkdir(parents=True)
@@ -2211,7 +2213,7 @@ class SummaryViewParts(unittest.TestCase):
         )
         lines = summary_view.render(summary_view.FindingsView((finding,), None, ()))
         self.assertIn(
-            "| [CR-4](confirmed-bugs.md#entry-3-timer-restarts) | Masked | High | Elections can take longer "
+            "| [Finding 3](index.md#evidence-by-finding) | Masked | High | Elections can take longer "
             "| randomized timeouts limit the delay |",
             lines,
         )

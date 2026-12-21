@@ -241,7 +241,7 @@ Specular takes the source changes since the current model's version and runs an 
 
 A completed run updates `current/model/` in the CI directory. Reports, diffs, and logs are saved under `runs/<run-id>/`.
 
-The check exits with `2` when the confirmation results contain `REPRODUCED` or `ENV_LIMITED` bugs, whether or not the update introduced them. A remaining `PENDING REPAIR` also fails the check; `NEEDS MORE INFO` and `DEFERRED` do not. `MASKED` findings print a warning and exit `0`, as do checks without findings. An unfinished check exits nonzero. `ci-report.md` and `ci-verdict.json` hold the result and its evidence; initialization derives the same verdict from `confirmed-bugs.md`.
+The check exits with `2` when the confirmation results contain `REPRODUCED` or `ENV_LIMITED` bugs, whether or not the update introduced them. A remaining `PENDING REPAIR` also fails the check; `NEEDS MORE INFO` and `DEFERRED` do not. `MASKED` findings print a warning and exit `0`, as do checks without findings. An unfinished check exits nonzero. `ci-report.md` and `ci-verdict.json` hold the result and its evidence; initialization derives the same verdict from the full confirmation record.
 
 For automation, each run records its outcome in `runs/<run-id>/ci-result.json`: `"complete": true` with the verdict, or `"complete": false` with the exit code, a `failure` category, and `resume`, the command that resumes the run (`null` when it cannot be resumed):
 
@@ -396,11 +396,11 @@ Open `runs/latest/index.md` to select a target. Its `.specular-output/` director
 | Report | What to look for |
 |---|---|
 | `summary.md` | Start here. Reproduced bugs are grouped by prior reports and sorted by severity within each group. Check the conditions and validation limits before applying a result. |
-| `confirmed-bugs.md` | Follow a finding ID to its impact, trigger, root cause, reproduction, suggested fix and evidence. This report also records the status of each unconfirmed candidate. |
-| `bug-severity.md` | Read the impact rating and rationale. The rating counts include masked and environment-limited findings. Only reproduced bugs count toward the summary headline. |
+| `confirmed-bugs.md` | Follow a bug number to its impact, trigger, root cause, reproduction and suggested fix. |
+| `bug-severity.md` | Compare the confirmed bugs, how they were reproduced, their impact ratings and the reasons for those ratings. |
 | `index.md` | Find models, validation records, per-finding tests, investigations, logs and discussions. |
 
-The reproduction column shows the least assisted method that triggered the problem and the recorded trials when available. A dash means no details were recorded. “Newly identified” reflects the prior reports Specular could find. A bug fixed upstream can still affect the tested revision.
+Bug numbers match across reports for the same target and run. The reproduction column shows the least assisted method that triggered the problem and the recorded trials when available. “Reproduced” alone means no method or trial count was recorded. “Newly identified” reflects the prior reports Specular could find. A bug fixed upstream can still affect the tested revision.
 
 With `--skip-classification`, Specular produces no new ratings. A change to the confirmation results invalidates previous ratings. See `pipeline-summary.md` in the run directory for stage status.
 
@@ -488,7 +488,7 @@ Most users should run `specular run`, which executes every step in order. The co
 | `harness` | Instruments the implementation and runs test scenarios to collect execution traces | Source and generated specifications | `harness/` and `traces/*.ndjson` |
 | `validate` | Checks real traces against the specification, runs TLC, and investigates counterexamples | Source, specifications, harness, and traces | `spec/bug-report.md`, `spec/findings.json`, TLC output, and `spec/changelog.md` |
 | `confirm` | Audits and reproduces each candidate bug against the real implementation | Source, modeling brief, and bug report | `confirmed-bugs.md`, reproduction tests, and any repair requests |
-| `classify` | Assigns severity and prepares the concise findings text used by the target summary | `confirmed-bugs.md` | `bug-severity.md` and the summary findings section |
+| `classify` | Assigns severity and prepares the concise findings text used by the target summary | Full confirmation record | `bug-severity.md` and the summary findings section |
 
 For example, run only the code analysis with Codex:
 

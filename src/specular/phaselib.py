@@ -50,8 +50,11 @@ from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIM
 from specular.agent_config import codex_profile_name_error
 from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES
 from specular.finding_reports import (
+    CLASSIFICATION,
+    CONFIRMATION,
     clear_classification,
-    render_severity,
+    confirmation_entries,
+    record_path,
     severity_report_issue,
     without_severity_fields,
 )
@@ -68,7 +71,9 @@ from specular.resource_summary import (
     _read_safe_file,
     findings_fragment_issue,
     invalidate_summary,
+    publish_confirmation,
     publish_findings_summary,
+    publish_severity,
 )
 from specular.rules import rules_block, with_rules
 from specular.skill_refs import materialize_skill_refs, prompt_skill_ids
@@ -3057,10 +3062,8 @@ class BugClassificationPhase(Phase):
     title = "Specular — Bug Classification Batch Runner"
     usage = r"""
 Batch launcher: spawn one agent per target system for Phase 4b final reporting.
-Each agent reads the confirmed-bugs.md produced by Phase 4a (bug-confirmation),
-writes bug-severity.md, then writes .summary-findings.md for the user-facing
-summary. No new analysis, no repro work, and no modification to
-confirmed-bugs.md.
+Classify the full confirmation record without changing its findings.
+Specular publishes bug-severity.md and the findings in summary.md.
 
 Usage:
   specular classify [options] "name" [...]
@@ -3083,7 +3086,7 @@ Options:
   --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
 
 Prerequisites:
-  - Confirmed bug report at <name>/confirmed-bugs.md (from Phase 4a)
+  - A completed confirmation phase for each target
 
 """
     check_header = "Checking prerequisites..."
@@ -3098,7 +3101,7 @@ Prerequisites:
     def check(self, ws: Workspace, names: list[str]) -> bool:
         ok = True
         for name in names:
-            cb = ws.work_dir(name) / "confirmed-bugs.md"
+            cb = record_path(ws.work_dir(name), CONFIRMATION)
             line = f"  {name:<20}"
             try:
                 present = bool(_read_safe_file(cb.parent, cb))
@@ -3131,16 +3134,17 @@ You are completing the Phase 4 final reports for **{name}**.
 
 ## Input
 
-- **Confirmed bug report (from Phase 4a)**: {wd}/confirmed-bugs.md
+- **Full confirmation record (from Phase 4a)**: {record_path(wd, CONFIRMATION)}
+- Use this exact input path for every reference to the confirmation record in the guide. The reader-facing report omits unconfirmed entries.
 
 ## Output
 
-- **Severity classification**: {wd}/bug-severity.md (you create this file)
+- **Severity classification**: {wd}/{CLASSIFICATION} (write the full internal table here)
 - **Findings summary fragment**: {wd}/.summary-findings.md (you create this file)
 
 ## Methodology
 
-Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, URLs, or Markdown links. Do not modify confirmed-bugs.md or any Status field.
+Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For .bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate .bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, URLs, or Markdown links. Do not modify either confirmation file or any Status field. Specular publishes bug-severity.md from your internal table.
 
 Do everything the skill specifies. Do not add, relax, or override any step here.
 """
@@ -3172,10 +3176,17 @@ Compare the supplied artifacts with the final workspace, explain what was reused
 
     def capture_output_integrity(
         self, ws: Workspace, names: list[str], *, adapter: Path, dry_run: bool
-    ) -> dict[str, str]:
+    ) -> dict[str, dict[str, str]]:
         if dry_run:
             return {}
-        return {name: _read_safe_file(ws.work_dir(name), ws.work_dir(name) / "confirmed-bugs.md") for name in names}
+        snapshot = {}
+        for name in names:
+            work = ws.work_dir(name)
+            snapshot[name] = {
+                path.name: _read_safe_file(work, path)
+                for path in {record_path(work, CONFIRMATION), work / "confirmed-bugs.md"}
+            }
+        return snapshot
 
     def audit_output_integrity(
         self, ws: Workspace, names: list[str], snapshot: Any, *, adapter: Path, dry_run: bool
@@ -3185,15 +3196,20 @@ Compare the supplied artifacts with the final workspace, explain what was reused
             return failures
         for name in names:
             work = ws.work_dir(name)
-            report = work / "confirmed-bugs.md"
+            before = snapshot[name]
             with contextlib.suppress(OSError, UnicodeError):
-                if _read_safe_file(work, report) == snapshot[name]:
+                if record_path(work, CONFIRMATION).name in before and all(
+                    _read_safe_file(work, work / key) == value for key, value in before.items()
+                ):
                     continue
             print(f"  {name}: classification changed read-only confirmed-bugs.md")
             failures.append((name, 1))
             try:
-                _atomic_write(work, report, snapshot[name])
                 clear_classification(work)
+                if CONFIRMATION not in before:
+                    (work / CONFIRMATION).unlink(missing_ok=True)
+                for key, value in before.items():
+                    _atomic_write(work, work / key, value)
             except OSError as exc:
                 print(f"  {name}: could not restore confirmation outputs: {exc}")
         return failures
@@ -3222,9 +3238,10 @@ Compare the supplied artifacts with the final workspace, explain what was reused
         for name in names:
             issues: list[str] = []
             work = ws.work_dir(name)
-            report = work / "bug-severity.md"
+            report = record_path(work, CLASSIFICATION)
+            report_text = ""
             try:
-                confirmed_text = _read_safe_file(work, work / "confirmed-bugs.md")
+                confirmed_text = _read_safe_file(work, record_path(work, CONFIRMATION))
             except (OSError, UnicodeError):
                 issues.append("confirmed-bugs.md is unreadable")
                 confirmed_text = ""
@@ -3249,14 +3266,8 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                                 report.replace(work / "bug-severity.invalid.md")
                             except OSError as exc:
                                 issues.append(f"cannot set aside invalid report: {exc}")
-                        else:
-                            rendered = render_severity(report_text, confirmed_text)
-                            if rendered != report_text:
-                                try:
-                                    _atomic_write(work, report, rendered)
-                                except OSError as exc:
-                                    issues.append(f"cannot publish severity report: {exc}")
 
+            fragment_text = ""
             fragment_issue: str | None = None
             fragment = ws.work_dir(name) / ".summary-findings.md"
             try:
@@ -3298,6 +3309,13 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                         else:
                             if not byom_report_text.strip():
                                 issues.append(f"{BYOM_REPORT_FILENAME} empty")
+            if not issues:
+                try:
+                    publish_severity(
+                        work, name, confirmed_text, report_text, fragment_text if not fragment_issue else None
+                    )
+                except (OSError, ValueError) as exc:
+                    issues.append(f"cannot publish severity report: {exc}")
             if issues:
                 print(f"  {name}: Phase 4b output invalid ({'; '.join(issues)})")
                 failures.append((name, 1))
@@ -3310,7 +3328,7 @@ Compare the supplied artifacts with the final workspace, explain what was reused
         print("========================================")
         for name in names:
             wd = ws.work_dir(name)
-            report = wd / "bug-severity.md"
+            report = record_path(wd, CLASSIFICATION)
             summary = wd / ".summary-findings.md"
             try:
                 report_info = report.lstat()
@@ -3327,21 +3345,8 @@ Compare the supplied artifacts with the final workspace, explain what was reused
             )
             if report_info is not None and stat.S_ISREG(report_info.st_mode) and report_info.st_size > 0:
                 text = report.read_text(errors="replace")  # bash grep is byte-safe
-                total = _grep_num(text, "- Total entries:")
                 bugs = _grep_num(text, "- Reproduced bugs:")
-                findings = _grep_num(text, "- Severity-bearing findings:")
-                if findings == "?":
-                    findings = _grep_num(text, "- Masked or environment-limited findings:")
-                critical = _grep_num(text, "- Critical:")
-                high = _grep_num(text, "- High:")
-                medium = _grep_num(text, "- Medium:")
-                low = _grep_num(text, "- Low:")
-                dispositions = _grep_num(text, "- No-severity dispositions:")
-                print(
-                    f"  {name}: entries={total}  bugs={bugs} findings={findings}  "
-                    f"C={critical} H={high} M={medium} L={low}  dispositions={dispositions}  "
-                    f"summary={summary_state}"
-                )
+                print(f"  {name}: confirmed bugs={bugs}  summary={summary_state}")
             elif report_info is not None and stat.S_ISREG(report_info.st_mode):
                 print(f"  {name}: bug-severity.md empty (check log)")
             else:
@@ -3868,6 +3873,7 @@ Prerequisites:
                 effort=self._effort,
                 codex_profile=self._codex_profile,
                 prompt_extra=self._read_prompt_extra(ws, name),
+                legacy_output=ws.work_dir(name) / "confirmed-bugs.md" if require_active_report_link else None,
             )
             try:
                 ensure_rr_stable_identities(
@@ -3882,7 +3888,10 @@ Prerequisites:
                     report = work / "confirmed-bugs.md"
                     text = _read_safe_file(work, report)
                     clear_classification(work)
-                    if (clean := without_severity_fields(text)) != text:
+                    clean = without_severity_fields(text)
+                    if confirmation_entries(clean) is not None:
+                        publish_confirmation(work, name, clean)
+                    elif clean != text:
                         _atomic_write(work, report, clean)
             except (ConfirmationFailed, OSError, UnicodeError, ValueError) as exc:
                 print(f"  {name}: legacy repair identity {stage} FAILED ({exc})")
