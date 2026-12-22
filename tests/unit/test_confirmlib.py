@@ -3955,6 +3955,32 @@ Check the generation.
             "Reproduced bugs: 1 = 0 NEW + 1 PARTIALLY KNOWN + 0 KNOWN-unfixed + 0 KNOWN-fixed + 0 UNKNOWN", cb
         )
 
+    def test_public_report_says_which_part_of_a_partially_known_bug_is_new(self) -> None:
+        def reports(novelty: str, name: str = "T") -> tuple[str, str]:
+            self._confirmed_bugs(f"- **Novelty**: {novelty}\nVERDICT: REPRODUCED", name)
+            work = Workspace([name]).work_dir(name)
+            view = summary_view.load(work, Path.read_text, None)
+            assert view
+            return (work / "confirmed-bugs.md").read_text(), "\n".join(summary_view.render(view))
+
+        public, summary = reports(
+            "PARTIALLY KNOWN (cite: http://x; known: path A; new: path B of MC-1 <soon> in `Map<K>`)"
+        )
+        self.assertIn(
+            "**Prior report** · [Partly reported](<http://x>)\n\n"
+            "**Already known** · path A\n\n"
+            "**New here** · path B of Bug 1 &lt;soon> in `Map<K>`\n",
+            public,
+        )
+        self.assertNotIn("path A", summary)
+        others = ("PARTIALLY KNOWN (cite: http://x)", "KNOWN (cite: http://x; fix-status: unfixed)", "NEW")
+        for number, novelty in enumerate(others):
+            with self.subTest(novelty=novelty):
+                public, _ = reports(novelty, f"T{number}")
+                self.assertIn("## Bug 1: the bug", public)
+                self.assertNotIn("**Already known**", public)
+                self.assertNotIn("**New here**", public)
+
     def test_partially_known_without_citation_stays_unknown(self) -> None:
         self.assertEqual(C._novelty("- **Novelty**: PARTIALLY KNOWN (known: path A; new: path B)"), "UNKNOWN")
         self.assertEqual(C._novelty("- **Novelty**: partially-known (cite: issue-7; new: path B)"), "PARTIALLY KNOWN")

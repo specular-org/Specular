@@ -2137,7 +2137,7 @@ class SummaryViewParts(unittest.TestCase):
                 "KNOWN", "https://github.com/a/b/pull/7", True
             ),
             "- **Novelty**: PARTIALLY KNOWN (cite: https://github.com/a/b/issues/9; known: x; new: y)": (
-                summary_view.Prior("PARTIALLY KNOWN", "https://github.com/a/b/issues/9")
+                summary_view.Prior("PARTIALLY KNOWN", "https://github.com/a/b/issues/9", known_part="x", new_part="y")
             ),
             "- **Novelty**: PARTIALLY KNOWN": summary_view.Prior("UNKNOWN"),
             "no claim": None,
@@ -2153,6 +2153,48 @@ class SummaryViewParts(unittest.TestCase):
             summary_view._prior_label(summary_view.Prior("PARTIALLY KNOWN", "https://github.com/a/b/issues/9")),
             "[#9](<https://github.com/a/b/issues/9>) · Partly reported",
         )
+
+    def test_partially_known_claim_keeps_both_parts_as_written(self) -> None:
+        known = "Path A, where `Overwrite` prunes a delete; the PR is open (unfixed)"
+        new = "Path B, where `Replace.validate()` misses it, has no prior report"
+        cases = {
+            f"(cite: #9; known: {known}; new: {new})": (known, new),
+            f"(cite: #9; known: {known}; new: {new}) — see the log (section 2).": (known, new),
+            f"(cite: #9; new: {new}; known: {known})": (known, new),
+            "(cite: #9; known: x; new: 1) a crash 2) a leak)": ("x", "1) a crash 2) a leak"),
+            f"— cite: #9; known: {known}; new: {new}": (known, new),
+            f"(cite: #9; new: {new})": (None, new),
+            f"(cite: #9; known: {known})": (known, None),
+            "(cite: #9)": (None, None),
+            "(cite: #9; known: ; new: )": (None, None),
+            # Other separators, emphasis and extra fields keep each part under its own label.
+            "(cite: #9, known: a, new: b)": ("a", "b"),
+            "(cite: #9; **known:** a; **new**: b)": ("a", "b"),
+            "(cite: #9; known: a; fix-status: unfixed; new: b)": ("a", "b"),
+            "(cite: #9; known: a; new: b; fix-status: unfixed)": ("a", "b"),
+            "(cite: #9; known: range (0, 5]; new: renew: b)": ("range (0, 5]", "renew: b"),
+            # Unclear or cut off at the line end: show neither part.
+            "(cite: #9; known: a sets new: true; new: b)": (None, None),
+            "(cite: #9; known: a, where\n  b fails; new: c)": (None, None),
+        }
+        for claim, parts in cases.items():
+            with self.subTest(claim=claim):
+                prior = summary_view.prior_report(f"- **Novelty**: PARTIALLY KNOWN {claim}")
+                assert prior
+                self.assertEqual(prior.novelty, "PARTIALLY KNOWN")
+                self.assertEqual((prior.known_part, prior.new_part), parts)
+
+    def test_inline_prose_escapes_text_but_not_code(self) -> None:
+        cases = {
+            "`List<T>` in `a[0]`": "`List<T>` in `a[0]`",
+            "<b>x</b> [y](z) \\": "&lt;b>x&lt;/b> \\[y\\](z) \\\\",
+            "``a`<b>`` <i>": "``a`<b>`` &lt;i>",
+            "``<b>` <i>": "``&lt;b>` &lt;i>",  # unequal backticks are not code
+            "` <b>": "` &lt;b>",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(summary_view._inline_prose(text), expected)
 
     def test_fragment_items_the_validator_accepts_keep_their_title_and_caveat(self) -> None:
         report = (
