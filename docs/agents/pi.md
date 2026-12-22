@@ -14,7 +14,9 @@ Specular's Pi adapter also reads `PI_MODEL` and `PI_EFFORT`. Model names take Pi
 
 ## Sandbox
 
-In the sandbox, Pi uses `specular-sandbox/<hash>` inside its agent directory as its agent directory, and can write only there. The hash comes from the real path of the directory Pi runs in, so runs in different directories don't share sessions or files. Specular links everything else in the agent directory into it, so Pi reads your settings, models, extensions and skills but cannot change them. `auth.json`, `models-store.json` and `mcp-auth.json` are hard links to your files, so a login or token refresh reaches them; if one of them is on another file system than the agent directory, Specular stops before starting Pi.
+In the sandbox, Pi uses `specular-sandbox/<hash>` inside its agent directory as its agent directory. The hash comes from the real path of the directory Pi runs in, so runs in different directories don't share sessions or files. Specular links everything else in the agent directory into it, so Pi reads your settings, models, extensions and skills but cannot change them. `auth.json`, `models-store.json` and `mcp-auth.json` are shared by all sandboxed runs through hard links in `specular-sandbox/shared`, so a login or token refresh reaches your files; if one of them is on another file system than the agent directory, Specular stops before starting Pi.
+
+Pi can write only to those two directories, besides the paths the sandbox policy allows. This means a sandboxed agent can change your credentials, and Pi runs an API key in `auth.json` that starts with `!` as a command, also outside the sandbox. Pi inside and outside the sandbox does not share a lock on `auth.json`, so with a subscription login, avoid running both at the same time: if both refresh the token at once, one can fail.
 
 Sandboxed runs keep their sessions in `specular-sandbox/<hash>/sessions` and ignore `PI_CODING_AGENT_SESSION_DIR` and the `sessionDir` setting, so `pi --resume` outside the sandbox does not list them.
 

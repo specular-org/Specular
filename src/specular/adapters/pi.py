@@ -43,8 +43,10 @@ else:
 
 HELP = __doc__
 SANDBOX_AGENT_DIR = "specular-sandbox"
-# Files Pi locks beside their real path before reading them. The sandbox hard-links
-# them, so a login or token refresh reaches the user's file.
+SHARED_DIR = "shared"
+# Files Pi locks beside their real path before reading them. Hard links to them are
+# in one directory all sandboxed runs share, so a login or token refresh reaches the
+# user's file and parallel runs take the same lock.
 SHARED_FILES = frozenset({"auth.json", "models-store.json", "mcp-auth.json"})
 SANDBOX_STATE = frozenset({"sessions", "crashes.json", "mcp.log", "mcp.log.1", "pi-debug.log", "tmp"})
 
@@ -71,19 +73,24 @@ def _replace(path: Path, make: Callable[[Path], object]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _prepare_sandbox(env: dict[str, str], cwd: str) -> Path:
-    """Build the agent directory sandboxed Pi uses in ``cwd`` and return it.
+def _prepare_sandbox(env: dict[str, str], cwd: str) -> tuple[Path, Path]:
+    """Build the agent directory sandboxed Pi uses in ``cwd``.
+
+    Return it and the directory of the files all sandboxed runs share.
 
     Pi keeps its configuration and its state in one agent directory and takes a
     lock beside its credentials before reading them, so it cannot run with that
     directory read-only. Sandboxed runs use ``specular-sandbox/<hash of the real
-    cwd>`` inside it instead, the only place they may write, so a run cannot change
-    the sessions or files of runs in other directories. Every configuration
+    cwd>`` inside it instead, so a run cannot change the sessions or files of runs
+    in other directories. Every configuration
     entry there is a symbolic link to the user's, so Pi reads the same settings,
     models, extensions and skills but cannot change them; links are restored on
-    each launch. The files Pi locks through their real path are hard links, and
-    Pi's sessions and logs stay in the sandbox directory. The paths are resolved
-    because srt does not follow a symbolic link to a writable path.
+    each launch. The files Pi locks through their real path are links to hard links
+    in ``specular-sandbox/shared``, the only other place a run may write: with a
+    hard link per directory, parallel runs would take different locks and could
+    spend the same single-use refresh token. Pi's sessions and logs stay in the
+    sandbox directory. The paths are resolved because srt does not follow a
+    symbolic link to a writable path.
     """
     agent = _agent_dir(env)
     agent.mkdir(parents=True, exist_ok=True)
@@ -92,7 +99,9 @@ def _prepare_sandbox(env: dict[str, str], cwd: str) -> Path:
     except RuntimeError as exc:  # A symbolic link loop before Python 3.13.
         raise OSError(str(exc)) from exc
     sandbox = agent / SANDBOX_AGENT_DIR / hashlib.sha256(os.path.realpath(cwd).encode()).hexdigest()[:12]
-    sandbox.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shared = agent / SANDBOX_AGENT_DIR / SHARED_DIR
+    for directory in (sandbox, shared):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     for entry in agent.iterdir():
         name = entry.name
         skipped = name == SANDBOX_AGENT_DIR or name in SANDBOX_STATE or name in SHARED_FILES
@@ -103,19 +112,21 @@ def _prepare_sandbox(env: dict[str, str], cwd: str) -> Path:
         if item.name not in SHARED_FILES and not os.path.lexists(entry) and _links_to(item, entry):
             item.unlink(missing_ok=True)
     for name in SHARED_FILES:
-        target = sandbox / name
         try:
             source = (agent / name).resolve(strict=True)
         except FileNotFoundError:
-            if target.is_dir() and not target.is_symlink():
-                shutil.rmtree(target, ignore_errors=True)
-            target.unlink(missing_ok=True)
+            for path in (sandbox / name, shared / name):
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path, ignore_errors=True)
+                path.unlink(missing_ok=True)
             continue
         except RuntimeError as exc:  # A symbolic link loop before Python 3.13.
             raise OSError(str(exc)) from exc
-        if not _same_file(target, source):
-            _replace(target, partial(os.link, source))
-    return sandbox
+        if not _same_file(shared / name, source):
+            _replace(shared / name, partial(os.link, source))
+        if not _links_to(sandbox / name, shared / name):
+            _replace(sandbox / name, partial(os.symlink, shared / name))
+    return sandbox, shared
 
 
 def _same_file(path: Path, other: Path) -> bool:
@@ -186,7 +197,7 @@ def main(argv: list[str]) -> int:
     child_env = os.environ.copy()
     if switch_on("SPECULAR_SANDBOX", child_env):
         try:
-            agent_dir = _prepare_sandbox(child_env, os.getcwd())
+            agent_dir, shared_dir = _prepare_sandbox(child_env, os.getcwd())
         except OSError as exc:
             options.cleanup()
             print(f"pi adapter: cannot prepare Pi's agent directory for the sandbox: {exc}", file=sys.stderr)
@@ -195,7 +206,7 @@ def main(argv: list[str]) -> int:
         # Otherwise Pi takes sessionDir from the work dir's .pi/settings.json.
         child_env["PI_CODING_AGENT_SESSION_DIR"] = str(agent_dir / "sessions")
         work_dir = child_env.get("SPECULAR_WORK_DIR") or os.getcwd()
-        command = wrap_in_sandbox(command, work_dir, write=[str(agent_dir)])
+        command = wrap_in_sandbox(command, work_dir, write=[str(agent_dir), str(shared_dir)])
     return run_json_cli("pi", command, options, child_env=child_env)
 
 
