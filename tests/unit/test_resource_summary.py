@@ -2176,6 +2176,8 @@ class SummaryViewParts(unittest.TestCase):
             "(cite: #9; known: a; new: b; fix-status: unfixed)": ("a", "b"),
             "(cite: #9; known: a;new: renew: b)": ("a", "renew: b"),
             "(cite: #9;known:a;new:b)": ("a", "b"),
+            "(cite: #9; known: a. New: b)": ("a.", "b"),
+            "(cite: #9; known: a (see #7); new: b)": ("a (see #7)", "b"),
             # Labels, parentheses and spaces inside code belong to the text.
             "(cite: #9; known: `new: x`; new: `{old: 1, new: 2}`)": ("`new: x`", "`{old: 1, new: 2}`"),
             "(cite: #9; known: `{old: 1, new: 2}` here)": ("`{old: 1, new: 2}` here", None),
@@ -2191,6 +2193,10 @@ class SummaryViewParts(unittest.TestCase):
             "(cite: #9; known: a; new: crash in commit()\r\nafter timeout)": (None, None),
             "— cite: #9; known: crash in\n  commit; new: c": (None, None),
             "(cite: #9; known: range (0, 5]; new: b)": (None, None),
+            # A label right after a word, or one inside parentheses, may belong to the text.
+            "(cite: #9; known: the flag new: true is ignored)": (None, None),
+            "(cite: #9; new: the option known: false is dropped)": (None, None),
+            "(cite: #9; known: a; new: b (searched; cite: none))": (None, None),
             # A complete claim is not affected by what follows it.
             "(cite: #9; known: a(); new: b())\n- **Location**: x.py:1": ("a()", "b()"),
             "(cite: #9; known: a; new: b)\r\n\r\nText": ("a", "b"),

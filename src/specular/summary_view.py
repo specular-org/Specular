@@ -777,6 +777,16 @@ _CLAIM_FIELD_RE = re.compile(r"(?i)(?<![^\s(;,])[*_]*(cite|known|new|fix[- ]stat
 _NEW_BLOCK_RE = re.compile(r"(?i)[ \t]*(?:$|[\r\n]|[-*+#>|]|VERDICT[ \t]*:)")
 
 
+def _unclosed(text: str) -> bool:
+    depth = 0
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")" and depth:
+            depth -= 1
+    return depth > 0
+
+
 def _claim_parts(details: str) -> tuple[str | None, str | None]:
     """The known and new parts of ``(cite: …; known: …; new: …)``.
 
@@ -803,7 +813,13 @@ def _claim_parts(details: str) -> tuple[str | None, str | None]:
     names = [field[1].lower() for field in fields]
     if not fields or names.count("known") > 1 or names.count("new") > 1:
         return None, None
+    # A label right after a word, as in "the flag new: true", may belong to the text.
+    if any(re.search(r"\w[ \t]*$", prose[start : field.start()]) for field in fields):
+        return None, None
     ends = [field.start() for field in fields[1:]] + [end]
+    # An unclosed parenthesis means a label inside it cut the part short.
+    if any(_unclosed(prose[field.end() : stop]) for field, stop in zip(fields, ends, strict=True)):
+        return None, None
     parts = {
         name: details[field.end() : stop].strip(" \t;,") for name, field, stop in zip(names, fields, ends, strict=True)
     }
