@@ -2166,16 +2166,35 @@ class SummaryViewParts(unittest.TestCase):
             f"(cite: #9; new: {new})": (None, new),
             f"(cite: #9; known: {known})": (known, None),
             "(cite: #9)": (None, None),
+            '("cite: #9")': (None, None),
+            "`(cite: #9; known: a; new: b)`": (None, None),
             "(cite: #9; known: ; new: )": (None, None),
             # Other separators, emphasis and extra fields keep each part under its own label.
             "(cite: #9, known: a, new: b)": ("a", "b"),
             "(cite: #9; **known:** a; **new**: b)": ("a", "b"),
             "(cite: #9; known: a; fix-status: unfixed; new: b)": ("a", "b"),
             "(cite: #9; known: a; new: b; fix-status: unfixed)": ("a", "b"),
-            "(cite: #9; known: range (0, 5]; new: renew: b)": ("range (0, 5]", "renew: b"),
+            "(cite: #9; known: a;new: renew: b)": ("a", "renew: b"),
+            "(cite: #9;known:a;new:b)": ("a", "b"),
+            # Labels, parentheses and spaces inside code belong to the text.
+            "(cite: #9; known: `new: x`; new: `{old: 1, new: 2}`)": ("`new: x`", "`{old: 1, new: 2}`"),
+            "(cite: #9; known: `{old: 1, new: 2}` here)": ("`{old: 1, new: 2}` here", None),
+            "(cite: #9; new: `{a: 1, known: 2}` here)": (None, "`{a: 1, known: 2}` here"),
+            "(cite: #9; known: `range(0, 5]` and `foo)`; new: b)": ("`range(0, 5]` and `foo)`", "b"),
+            '(cite: #9; known: `key = " "`; new: `key = "  "`)': ('`key = " "`', '`key = "  "`'),
             # Unclear or cut off at the line end: show neither part.
             "(cite: #9; known: a sets new: true; new: b)": (None, None),
             "(cite: #9; known: a, where\n  b fails; new: c)": (None, None),
+            "(cite: #9; known: crash in commit()\n  during a retry; new: c)": (None, None),
+            "(cite: #9; known: crash in commit()\n\n  - new: c)": (None, None),
+            "(cite: #9; known: 1) crash\n  2) leak; new: c)": (None, None),
+            "(cite: #9; known: a; new: crash in commit()\r\nafter timeout)": (None, None),
+            "— cite: #9; known: crash in\n  commit; new: c": (None, None),
+            "(cite: #9; known: range (0, 5]; new: b)": (None, None),
+            # A complete claim is not affected by what follows it.
+            "(cite: #9; known: a(); new: b())\n- **Location**: x.py:1": ("a()", "b()"),
+            "(cite: #9; known: a; new: b)\r\n\r\nText": ("a", "b"),
+            "(cite: #9; known: a; new: b)\nVERDICT: REPRODUCED": ("a", "b"),
         }
         for claim, parts in cases.items():
             with self.subTest(claim=claim):
@@ -2191,6 +2210,7 @@ class SummaryViewParts(unittest.TestCase):
             "``a`<b>`` <i>": "``a`<b>`` &lt;i>",
             "``<b>` <i>": "``&lt;b>` &lt;i>",  # unequal backticks are not code
             "` <b>": "` &lt;b>",
+            '  a   b\nc `k = "  "`  d ': 'a b c `k = "  "` d',
         }
         for text, expected in cases.items():
             with self.subTest(text=text):

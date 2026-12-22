@@ -771,7 +771,10 @@ def _issue_record(read: Reader, work_dir: Path, finding_id: str) -> dict[str, ob
     return data
 
 
-_CLAIM_FIELD_RE = re.compile(r"(?i)(?<![^\s(])[*_]*(cite|known|new|fix[- ]status)[*_]*:[*_]*")
+_INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
+_CLAIM_FIELD_RE = re.compile(r"(?i)(?<![^\s(;,])[*_]*(cite|known|new|fix[- ]status)[*_]*:[*_]*")
+# A blank line, or the start of a bullet, heading, table, quote or verdict.
+_NEW_BLOCK_RE = re.compile(r"(?i)[ \t]*(?:$|[\r\n]|[-*+#>|]|VERDICT[ \t]*:)")
 
 
 def _claim_parts(details: str) -> tuple[str | None, str | None]:
@@ -780,11 +783,14 @@ def _claim_parts(details: str) -> tuple[str | None, str | None]:
     Both are free text. When it is unclear where a part starts or ends, return
     neither: a missing part is better than one under the wrong label.
     """
-    details = " ".join(details.split())
-    if details.startswith("("):
+    details = details.strip()
+    # Labels and parentheses inside code belong to the text. Positions stay the same.
+    prose = _INLINE_CODE_RE.sub(lambda code: "x" * len(code[0]), details)
+    start, end = 0, len(details)
+    if prose.startswith("("):
         # The last unmatched parenthesis closes the claim; a note may follow it.
-        depth, end = 0, len(details) - 1 if details.endswith(")") else 0
-        for index, char in enumerate(details[1:], 1):
+        start, end, depth = 1, 0, 0
+        for index, char in enumerate(prose[1:], 1):
             if char == "(":
                 depth += 1
             elif char == ")" and depth:
@@ -792,25 +798,24 @@ def _claim_parts(details: str) -> tuple[str | None, str | None]:
             elif char == ")":
                 end = index
         if not end:
-            return None, None  # the claim continues on another line
-        details = details[1:end]
-    fields = list(_CLAIM_FIELD_RE.finditer(details))
+            return None, None
+    fields = list(_CLAIM_FIELD_RE.finditer(prose, start, end))
     names = [field[1].lower() for field in fields]
-    if names.count("known") > 1 or names.count("new") > 1:
+    if not fields or names.count("known") > 1 or names.count("new") > 1:
         return None, None
-    ends = [field.start() for field in fields[1:]] + [len(details)]
+    ends = [field.start() for field in fields[1:]] + [end]
     parts = {
-        name: details[field.end() : end].strip(" ;,") for name, field, end in zip(names, fields, ends, strict=True)
+        name: details[field.end() : stop].strip(" \t;,") for name, field, stop in zip(names, fields, ends, strict=True)
     }
     return parts.get("known") or None, parts.get("new") or None
 
 
 def prior_report(block: str) -> Prior | None:
     """The entry's last Novelty claim: NEW, PARTIALLY KNOWN with its citation, or KNOWN with its citation and fix status."""
-    claims = re.findall(r"(?im)^\s*-?\s*\*\*Novelty\*\*:\s*([^\r\n]+)", block)
+    claims = list(re.finditer(r"(?im)^\s*-?\s*\*\*Novelty\*\*:\s*([^\r\n]+)", block))
     if not claims:
         return None
-    claim = claims[-1]
+    claim = claims[-1][1]
     match = re.match(r"\s*(NEW|KNOWN|UNKNOWN|PARTIALLY[ -]KNOWN)(?:-(fixed|unfixed))?\b", claim, re.IGNORECASE)
     if match is None:
         return None
@@ -824,6 +829,8 @@ def prior_report(block: str) -> Prior | None:
         # Confirmation counts a partial claim without a citation as UNKNOWN; so does the summary.
         if not re.search(r"(?i)cite:\s*\S", claim):
             return Prior("UNKNOWN")
+        if not _NEW_BLOCK_RE.match(re.sub(r"^\r?\n", "", block[claims[-1].end() :])):
+            return Prior(novelty, url)  # the claim continues on the next line, so its parts are cut off
         known, new = _claim_parts(claim[match.end() :])
         return Prior(novelty, url, known_part=known, new_part=new)
     if not url and re.search(r"(?i)cite:\s*run/", claim):
@@ -877,14 +884,14 @@ def _inline(text: str) -> str:
 
 
 def _inline_prose(text: str) -> str:
-    """Like ``_inline``, but code such as ``List<T>`` stays as written, since escapes show literally there."""
-    one_line = " ".join(text.split())
+    """Like ``_inline``, but code such as ``List<T>`` stays exactly as written, since escapes show literally there."""
+    line = re.sub(r"[\r\n]+", " ", text.strip())
     pieces: list[str] = []
     start = 0
-    for span in re.finditer(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", one_line):
-        pieces += [_escape(one_line[start : span.start()]), span[0]]
-        start = span.end()
-    return "".join([*pieces, _escape(one_line[start:])])
+    for code in _INLINE_CODE_RE.finditer(line):
+        pieces += [_escape(re.sub(r"\s+", " ", line[start : code.start()])), code[0]]
+        start = code.end()
+    return "".join([*pieces, _escape(re.sub(r"\s+", " ", line[start:]))])
 
 
 def _cell(text: str) -> str:
