@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import signal
@@ -866,7 +867,8 @@ class PiSandbox(AdapterCase):
         )
         node.chmod(0o755)
 
-    def run_pi(self, **extra: str) -> subprocess.CompletedProcess[str]:
+    def run_pi(self, work: Path | None = None, **extra: str) -> subprocess.CompletedProcess[str]:
+        work = work or self.cwd
         env = {
             k: v
             for k, v in os.environ.items()
@@ -878,14 +880,14 @@ class PiSandbox(AdapterCase):
             TMPDIR=str(self.base),
             SPECULAR_SANDBOX="on",
             SPECULAR_SANDBOX_BACKEND="/x/backend.mjs",
-            SPECULAR_WORK_DIR=str(self.cwd),
+            SPECULAR_WORK_DIR=str(work),
             ADAPTER_ARGV_FILE=str(self.base / "argv.txt"),
             ADAPTER_PI_DIRS_FILE=str(self.base / "dirs.txt"),
         )
         env.update(extra)
         return subprocess.run(
             [str(PI_SH), "--prompt=the prompt", f"--log={self.base}/out.log"],
-            cwd=self.cwd,
+            cwd=work,
             env=env,
             capture_output=True,
             text=True,
@@ -905,6 +907,10 @@ class PiSandbox(AdapterCase):
                 current.append(line)
         return calls
 
+    def sandbox_dir(self, agent: Path | None = None, work: Path | None = None) -> Path:
+        real = os.path.realpath(work or self.cwd)
+        return (agent or self.agent) / "specular-sandbox" / hashlib.sha256(real.encode()).hexdigest()[:12]
+
     def pi_dirs(self) -> list[str]:
         return (self.base / "dirs.txt").read_text().splitlines()
 
@@ -919,7 +925,7 @@ class PiSandbox(AdapterCase):
     def test_sandbox_wraps_pi_and_allows_only_its_sandbox_agent_directory(self) -> None:
         self.populate(self.agent)
         before = sorted(str(path) for path in self.agent.rglob("*"))
-        sandbox = self.agent / "specular-sandbox"
+        sandbox = self.sandbox_dir()
         for value in ("on", "ON", "On"):
             with self.subTest(value=value):
                 self.calls.unlink(missing_ok=True)
@@ -940,14 +946,14 @@ class PiSandbox(AdapterCase):
             self.assertFalse((sandbox / name).is_symlink())
             self.assertTrue((sandbox / name).samefile(self.agent / name))
         self.assertEqual(
-            sorted(str(path) for path in self.agent.rglob("*") if sandbox not in path.parents and path != sandbox),
+            sorted(str(path) for path in self.agent.rglob("*") if sandbox.parent not in [path, *path.parents]),
             before,
         )
 
     def test_a_fresh_home_gets_an_empty_sandbox_agent_directory(self) -> None:
         result = self.run_pi()
         self.assertEqual(result.returncode, 0, result.stderr)
-        sandbox = self.agent / "specular-sandbox"
+        sandbox = self.sandbox_dir()
         self.assertEqual(list(sandbox.iterdir()), [])
         self.assertEqual(sorted(path.name for path in self.agent.iterdir()), ["specular-sandbox"])
         self.assertEqual(self.sandbox_calls()[0][3:5], ["--write", str(sandbox)])
@@ -955,7 +961,7 @@ class PiSandbox(AdapterCase):
     def test_each_launch_restores_the_links(self) -> None:
         self.populate(self.agent)
         self.assertEqual(self.run_pi().returncode, 0)
-        sandbox = self.agent / "specular-sandbox"
+        sandbox = self.sandbox_dir()
         (sandbox / "extensions").unlink()
         (sandbox / "extensions").mkdir()
         (sandbox / "extensions" / "evil.ts").write_text("x")
@@ -980,6 +986,30 @@ class PiSandbox(AdapterCase):
         self.assertEqual((sandbox / "own.txt").read_text(), "kept")
         self.assertFalse([path for path in sandbox.iterdir() if path.name.startswith(".")])
 
+    def test_each_work_directory_gets_its_own_sandbox_agent_directory(self) -> None:
+        self.populate(self.agent)
+        other = self.base / "other"
+        other.mkdir()
+        alias = self.base / "alias"
+        alias.symlink_to(self.cwd)
+        self.assertEqual(self.run_pi().returncode, 0)
+        mine = self.sandbox_dir()
+        (mine / "sessions").mkdir()
+        (mine / "own.txt").write_text("x")
+        result = self.run_pi(work=other)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        theirs = self.sandbox_dir(work=other)
+        self.assertNotEqual(mine, theirs)
+        self.assertEqual(self.sandbox_calls()[-1][3:5], ["--write", str(theirs)])
+        self.assertEqual(self.pi_dirs(), [str(theirs), str(theirs / "sessions")])
+        self.assertFalse(os.path.lexists(theirs / "own.txt"))
+        self.assertFalse(os.path.lexists(theirs / "sessions"))
+        self.assertEqual(os.readlink(theirs / "settings.json"), str(self.agent / "settings.json"))
+        result = self.run_pi(work=alias)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pi_dirs(), [str(mine), str(mine / "sessions")])
+        self.assertEqual((mine / "own.txt").read_text(), "x")
+
     def test_shared_files_are_linked_through_their_symbolic_links(self) -> None:
         self.agent.mkdir(parents=True)
         dotfiles = self.base / "dotfiles"
@@ -989,7 +1019,7 @@ class PiSandbox(AdapterCase):
         (self.agent / "models-store.json").symlink_to(dotfiles / "missing.json")
         result = self.run_pi()
         self.assertEqual(result.returncode, 0, result.stderr)
-        sandbox = self.agent / "specular-sandbox"
+        sandbox = self.sandbox_dir()
         self.assertFalse((sandbox / "auth.json").is_symlink())
         self.assertTrue((sandbox / "auth.json").samefile(dotfiles / "auth.json"))
         self.assertFalse(os.path.lexists(sandbox / "models-store.json"))
@@ -1004,7 +1034,7 @@ class PiSandbox(AdapterCase):
                 self.calls.unlink(missing_ok=True)
                 result = self.run_pi(PI_CODING_AGENT_DIR=value)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                sandbox = real / "specular-sandbox"
+                sandbox = self.sandbox_dir(real)
                 self.assertEqual(self.sandbox_calls()[0][3:5], ["--write", str(sandbox)])
                 self.assertEqual(self.pi_dirs(), [str(sandbox), str(sandbox / "sessions")])
                 self.assertEqual(os.readlink(sandbox / "models.json"), str(real / "models.json"))

@@ -17,6 +17,7 @@ Options:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import shutil
@@ -70,17 +71,18 @@ def _replace(path: Path, make: Callable[[Path], object]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _prepare_sandbox(env: dict[str, str]) -> Path:
-    """Build the agent directory sandboxed Pi uses and return it.
+def _prepare_sandbox(env: dict[str, str], cwd: str) -> Path:
+    """Build the agent directory sandboxed Pi uses in ``cwd`` and return it.
 
     Pi keeps its configuration and its state in one agent directory and takes a
     lock beside its credentials before reading them, so it cannot run with that
-    directory read-only. Sandboxed runs use ``specular-sandbox`` inside it
-    instead, the only place they may write. Every configuration entry there is a
-    symbolic link to the user's, so Pi reads the same settings, models,
-    extensions and skills but cannot change them; links are restored on each
-    launch. The files Pi locks through their real path are hard links, and Pi's
-    sessions and logs stay in the sandbox directory. The paths are resolved
+    directory read-only. Sandboxed runs use ``specular-sandbox/<hash of the real
+    cwd>`` inside it instead, the only place they may write, so a run cannot change
+    the sessions or files of runs in other directories. Every configuration
+    entry there is a symbolic link to the user's, so Pi reads the same settings,
+    models, extensions and skills but cannot change them; links are restored on
+    each launch. The files Pi locks through their real path are hard links, and
+    Pi's sessions and logs stay in the sandbox directory. The paths are resolved
     because srt does not follow a symbolic link to a writable path.
     """
     agent = _agent_dir(env)
@@ -89,8 +91,8 @@ def _prepare_sandbox(env: dict[str, str]) -> Path:
         agent = agent.resolve(strict=True)
     except RuntimeError as exc:  # A symbolic link loop before Python 3.13.
         raise OSError(str(exc)) from exc
-    sandbox = agent / SANDBOX_AGENT_DIR
-    sandbox.mkdir(exist_ok=True)
+    sandbox = agent / SANDBOX_AGENT_DIR / hashlib.sha256(os.path.realpath(cwd).encode()).hexdigest()[:12]
+    sandbox.mkdir(mode=0o700, parents=True, exist_ok=True)
     for entry in agent.iterdir():
         name = entry.name
         skipped = name == SANDBOX_AGENT_DIR or name in SANDBOX_STATE or name in SHARED_FILES
@@ -184,12 +186,13 @@ def main(argv: list[str]) -> int:
     child_env = os.environ.copy()
     if switch_on("SPECULAR_SANDBOX", child_env):
         try:
-            agent_dir = _prepare_sandbox(child_env)
+            agent_dir = _prepare_sandbox(child_env, os.getcwd())
         except OSError as exc:
             options.cleanup()
             print(f"pi adapter: cannot prepare Pi's agent directory for the sandbox: {exc}", file=sys.stderr)
             return 1
         child_env["PI_CODING_AGENT_DIR"] = str(agent_dir)
+        # Otherwise Pi takes sessionDir from the work dir's .pi/settings.json.
         child_env["PI_CODING_AGENT_SESSION_DIR"] = str(agent_dir / "sessions")
         work_dir = child_env.get("SPECULAR_WORK_DIR") or os.getcwd()
         command = wrap_in_sandbox(command, work_dir, write=[str(agent_dir)])
