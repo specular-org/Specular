@@ -909,10 +909,14 @@ class PiSandbox(AdapterCase):
 
     def sandbox_dir(self, agent: Path | None = None, work: Path | None = None) -> Path:
         real = os.path.realpath(work or self.cwd)
-        return (agent or self.agent) / "specular-sandbox" / hashlib.sha256(real.encode()).hexdigest()[:12]
+        agent = agent or self.agent
+        return agent.with_name(f"{agent.name}-specular-sandbox-{hashlib.sha256(real.encode()).hexdigest()[:12]}")
 
-    def writes(self, sandbox: Path) -> list[str]:
-        return ["--write", str(sandbox), "--write", str(sandbox.parent / "shared"), "--"]
+    def shared_dir(self, agent: Path | None = None) -> Path:
+        return (agent or self.agent) / "specular-sandbox" / "shared"
+
+    def writes(self, sandbox: Path, agent: Path | None = None) -> list[str]:
+        return ["--write", os.path.realpath(sandbox), "--write", str(self.shared_dir(agent)), "--"]
 
     def pi_dirs(self) -> list[str]:
         return (self.base / "dirs.txt").read_text().splitlines()
@@ -946,12 +950,14 @@ class PiSandbox(AdapterCase):
         for name in ("AGENTS.md", "extensions", "models.json", "settings.json", "skills"):
             self.assertEqual(os.readlink(sandbox / name), str(self.agent / name))
         for name in ("auth.json", "models-store.json"):
-            shared = sandbox.parent / "shared" / name
+            shared = self.shared_dir() / name
             self.assertEqual(os.readlink(sandbox / name), str(shared))
             self.assertFalse(shared.is_symlink())
             self.assertTrue(shared.samefile(self.agent / name))
         self.assertEqual(
-            sorted(str(path) for path in self.agent.rglob("*") if sandbox.parent not in [path, *path.parents]),
+            sorted(
+                str(path) for path in self.agent.rglob("*") if self.shared_dir().parent not in [path, *path.parents]
+            ),
             before,
         )
 
@@ -987,7 +993,7 @@ class PiSandbox(AdapterCase):
         self.assertTrue((sandbox / "auth.json").samefile(self.agent / "auth.json"))
         self.assertFalse(os.path.lexists(sandbox / "AGENTS.md"))
         self.assertFalse(os.path.lexists(sandbox / "models-store.json"))
-        self.assertFalse(os.path.lexists(sandbox.parent / "shared" / "models-store.json"))
+        self.assertFalse(os.path.lexists(self.shared_dir() / "models-store.json"))
         self.assertTrue((sandbox / "sessions").is_dir())
         self.assertEqual((sandbox / "own.txt").read_text(), "kept")
         self.assertFalse([path for path in sandbox.iterdir() if path.name.startswith(".")])
@@ -1022,7 +1028,7 @@ class PiSandbox(AdapterCase):
         other = self.base / "other"
         other.mkdir()
         self.assertEqual(self.run_pi().returncode, 0)
-        shared = self.sandbox_dir().parent / "shared"
+        shared = self.shared_dir()
         # A login outside the sandbox may replace the file; a planted link must not survive.
         (self.agent / "auth.json").unlink()
         (self.agent / "auth.json").write_text('{"new": 1}')
@@ -1047,7 +1053,7 @@ class PiSandbox(AdapterCase):
         result = self.run_pi()
         self.assertEqual(result.returncode, 0, result.stderr)
         sandbox = self.sandbox_dir()
-        self.assertFalse((sandbox.parent / "shared" / "auth.json").is_symlink())
+        self.assertFalse((self.shared_dir() / "auth.json").is_symlink())
         self.assertTrue((sandbox / "auth.json").samefile(dotfiles / "auth.json"))
         self.assertFalse(os.path.lexists(sandbox / "models-store.json"))
 
@@ -1061,11 +1067,41 @@ class PiSandbox(AdapterCase):
                 self.calls.unlink(missing_ok=True)
                 result = self.run_pi(PI_CODING_AGENT_DIR=value)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                sandbox = self.sandbox_dir(real)
-                self.assertEqual(self.sandbox_calls()[0][3:8], self.writes(sandbox))
+                sandbox = self.sandbox_dir(self.home / "link")
+                self.assertEqual(self.sandbox_calls()[0][3:8], self.writes(sandbox, real))
                 self.assertEqual(self.pi_dirs(), [str(sandbox), str(sandbox / "sessions")])
                 self.assertEqual(os.readlink(sandbox / "models.json"), str(real / "models.json"))
         self.assertFalse(self.agent.exists())
+
+    def test_relative_paths_in_settings_resolve_as_in_the_agent_directory(self) -> None:
+        # `pi install <path>` stores the path relative to the agent directory.
+        extension = self.base / "extension"
+        extension.mkdir()
+        dotfiles = self.base / "deep" / "er" / "dotfiles"
+        (dotfiles / "agent").mkdir(parents=True)
+        (self.home / ".pi").symlink_to(dotfiles)
+        relative = os.path.relpath(extension, self.agent)
+        result = self.run_pi()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sandbox = self.pi_dirs()[0]
+        self.assertEqual(os.path.normpath(os.path.join(sandbox, relative)), str(extension))
+        self.assertEqual(
+            self.sandbox_calls()[0][3:8], self.writes(self.sandbox_dir(), Path(os.path.realpath(self.agent)))
+        )
+
+    def test_a_sandbox_directory_replaced_by_a_link_stops_before_launch(self) -> None:
+        self.populate(self.agent)
+        for directory in (self.sandbox_dir(), self.shared_dir()):
+            with self.subTest(directory=directory.name):
+                directory.parent.mkdir(exist_ok=True)
+                directory.symlink_to(self.agent)
+                result = self.run_pi()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("is a symbolic link", result.stderr)
+                self.assertEqual(self.sandbox_calls(), [])
+                self.assertTrue((self.agent / "skills" / "demo").is_dir())
+                self.assertFalse((self.agent / "skills").is_symlink())
+                directory.unlink()
 
     def test_an_agent_directory_that_cannot_be_prepared_stops_before_launch(self) -> None:
         loop = self.base / "loop"
