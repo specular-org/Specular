@@ -522,6 +522,28 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
 
         self.assertEqual(resumed._manual_launch_cwd, launch_cwd.resolve())
 
+    def test_attach_may_change_the_silence_timeout_and_later_attaches_keep_it(self) -> None:
+        root = self.tmp()
+        first = self._pipeline(["--run-id=silence", "--silence-timeout=0", "foo|o/r|Go|ref"], root)
+        self._seed_active_turn(first)
+        assert first.run_dir is not None
+        self.assertEqual(resumelib.load_configuration(first.run_dir)["silence_timeout"], 0)
+
+        restored = pl.Pipeline()
+        self.assertIsNone(restored.parse_args(["--run-id=silence"]))
+        self.assertIsNone(restored.resolve_run_dir())
+        self.assertEqual(restored.silence_timeout, 0)
+
+        changed = pl.Pipeline()
+        self.assertIsNone(changed.parse_args(["--run-id=silence", "--silence-timeout=30"]))
+        self.assertIsNone(changed.resolve_run_dir())
+        self.assertEqual(changed.silence_timeout, 30)
+
+        later = pl.Pipeline()
+        self.assertIsNone(later.parse_args(["--run-id=silence"]))
+        self.assertIsNone(later.resolve_run_dir())
+        self.assertEqual(later.silence_timeout, 30)
+
     def test_fresh_context_restores_omitted_run_config_and_allows_override(self) -> None:
         root = self.tmp()
         first = self._pipeline(

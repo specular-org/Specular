@@ -98,6 +98,7 @@ Options:
   --max-turns=N          Adapter-specific turn limit (default: 0 = unlimited)
   --policy-retries=N     Policy continuation budget for the conversation (default: 40)
   --transient-resumes=N  Transient session recovery budget for the conversation (default: 20)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --artifact=PATH        Source checkout (default: reuse the initialized path)
   --guidance=PATH        Modeling guidance (default: reuse the current CI guidance)
   --tlc-memory-limit=SIZE

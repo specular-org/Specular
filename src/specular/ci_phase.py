@@ -53,6 +53,7 @@ class IncrementalPhase(Phase):
             )
         prompt = render(
             "incremental",
+            compaction=self._compaction_section("incremental-compaction"),
             skill=prompt_skill_ids("incremental-modeling"),
             target=target,
             old_source=inputs["old_source"],

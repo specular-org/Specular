@@ -14,6 +14,7 @@ import os
 import re
 import signal
 import sys
+import time
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -1094,6 +1095,27 @@ _STRUCTURED_STREAM_ADAPTERS = frozenset(
 )
 
 
+def _is_heartbeat(adapter_name: str, record: object) -> bool:
+    """A record the CLI prints on a timer while a tool runs, which says nothing about progress.
+
+    Claude Code prints one every 30 seconds for as long as a tool call lasts, so
+    a tool stuck on stdin would otherwise never look silent.
+    """
+    if adapter_name == "claude-code":
+        return isinstance(record, dict) and record.get("type") == "tool_progress" and record.get("heartbeat") is True
+    return False
+
+
+def last_output_path(log_path: Path) -> Path:
+    """The hidden file beside an adapter's ``--log`` that dates the CLI's last output.
+
+    The phase runner creates it before a launch when the silence timeout is on,
+    and reads its mtime; ``stream_events`` only refreshes an existing file. The
+    leading dot keeps it out of workspace snapshots, which skip hidden paths.
+    """
+    return log_path.with_name(f".{log_path.name}.last-output")
+
+
 def stream_events(
     adapter: str,
     activity_path: Path,
@@ -1155,6 +1177,19 @@ def stream_events(
     except OSError as exc:
         readable_failures.append(f"readable log {log_path}: {exc}")
 
+    last_output = last_output_path(log_path)
+    last_output_marked_at = float("-inf")
+
+    def mark_output() -> None:
+        # At most once a second: the phase runner counts silence in minutes.
+        nonlocal last_output_marked_at
+        now = time.monotonic()
+        if now - last_output_marked_at < 1.0:
+            return
+        last_output_marked_at = now
+        with contextlib.suppress(OSError):
+            os.utime(last_output)
+
     def write_raw(data: bytes) -> None:
         nonlocal raw_log
         if not data or raw_log is None:
@@ -1191,6 +1226,8 @@ def stream_events(
         nonlocal structured_error, successful_terminal, terminal_record
         decoded = raw_line.decode(errors="replace")
         keep, events, record = _read_line(adapter_name, decoded, concise=False, structured=structured_stream)
+        if not _is_heartbeat(adapter_name, record):
+            mark_output()
         if structured_stream and decoded.strip():
             if record is _INVALID_RECORD:
                 # In a promised JSON stream, non-JSON output belongs to the CLI

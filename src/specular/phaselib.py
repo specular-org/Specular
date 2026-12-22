@@ -41,14 +41,25 @@ if __package__ in (None, ""):
     sys.modules["specular.phaselib"] = sys.modules[__name__]
 import specular.progress as progress
 from specular import brief as modeling_brief
-from specular import layout, output_contract, policy_recovery, quota, rename_check, resumelib, runtime, tlc_tasks
+from specular import (
+    layout,
+    output_contract,
+    policy_recovery,
+    quota,
+    rename_check,
+    resumelib,
+    runtime,
+    stop_gate,
+    tlc_tasks,
+)
+from specular.adapters.utils.event_stream import last_output_path
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.adapters.utils.switches import on as switch_on
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC, TRANSIENT_FAILURE_RC
 from specular.agent_config import codex_profile_name_error
-from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES
+from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES, TOOL_NAME
 from specular.finding_reports import (
     CLASSIFICATION,
     CONFIRMATION,
@@ -110,6 +121,11 @@ AUTH_REFRESH_RESUMES = 2
 # background tasks are dropped while preserving workspace files. Keep the cap
 # small so a genuinely broken job fails fast instead of looping 20 times.
 STALL_TIMEOUT_RESUMES = 3
+# Minutes an agent turn may print nothing before it is stopped and resumed like
+# a stall. Longer than the longest single wait the skills prescribe (1 hour).
+DEFAULT_SILENCE_TIMEOUT = 70
+# Length of one minute of --silence-timeout; tests shorten it.
+SILENCE_MINUTE_SECONDS = 60.0
 TRANSIENT_RESUME_BACKOFF_MAX_SECONDS = 60.0
 BYOM_PATH_ENV = "SPECULAR_BYOM_PATH"
 
@@ -362,6 +378,87 @@ def _parse_transient_resumes(raw: str) -> int:
     if not re.fullmatch(r"[0-9]+", raw):
         raise ValueError("expected a non-negative integer")
     return int(raw)
+
+
+def _parse_silence_timeout(raw: str) -> int:
+    """Parse the silence timeout in whole minutes; 0 turns it off."""
+    if not re.fullmatch(r"[0-9]+", raw):
+        raise ValueError("expected a non-negative integer")
+    return int(raw)
+
+
+def _start_silence_clock(log_file: Path, silence_timeout: int) -> float:
+    """Arm the last-output file of the invocation about to start; return the clock's start."""
+    if silence_timeout > 0:
+        with contextlib.suppress(OSError):
+            last_output_path(log_file).touch()
+    return time.time()
+
+
+def _silence_expired(log_file: Path, work_dir: Path, since: float, silence_timeout: int) -> tuple[bool, float]:
+    """Whether the agent printed nothing for ``silence_timeout`` minutes, and the clock's new start.
+
+    The clock runs from the later of ``since`` and the CLI's last output. An
+    agent is never stopped while the turn owns a live TLC task, since a
+    model-checking run can keep it quiet for a long time without anything being
+    stuck; the clock then starts again from the moment the check found the task.
+    """
+    if silence_timeout <= 0:
+        return False, since
+    with contextlib.suppress(OSError):
+        since = max(since, last_output_path(log_file).stat().st_mtime)
+    now = time.time()
+    if now - since < silence_timeout * SILENCE_MINUTE_SECONDS:
+        return False, since
+    if tlc_tasks.live_owned_tasks(work_dir, log_file):
+        return False, now
+    return True, since
+
+
+def _silence_note(silence_timeout: int) -> str:
+    return f"no agent output for {silence_timeout} min; stopping the agent"
+
+
+def _wait_blocking_turn(
+    proc: subprocess.Popen[bytes], name: str, log_file: Path, work_dir: Path, since: float, silence_timeout: int
+) -> int:
+    """Wait for a blocking turn's exit status; 81 when the silence timeout stopped it."""
+    try:
+        while True:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                return proc.wait(timeout=1.0)
+            silenced, since = _silence_expired(log_file, work_dir, since, silence_timeout)
+            if silenced:
+                # Exit 81 resumes the session like an adapter watchdog's stall.
+                print(f"[{_ts()}] {name}: {_silence_note(silence_timeout)}", flush=True)
+                _terminate_process_tree(proc)
+                return STALL_TIMEOUT_RC
+    except BaseException:
+        proc.kill()  # as subprocess.run did: an interrupted wait never leaves the adapter behind
+        raise
+
+
+def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Stop a child of this process together with all its descendants.
+
+    A blocking turn shares the phase's process group, so signals sent to the
+    phase also reach it; it cannot be stopped alone with killpg the way a
+    background agent is (see Phase._terminate_processes).
+    """
+    parents = stop_gate._ps_ppid_map()
+    pids = [proc.pid]
+    for pid in pids:
+        pids.extend(child for child, parent in parents.items() if parent == pid and child not in pids)
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + AGENT_TERMINATION_GRACE_SECONDS
+    while time.monotonic() < deadline and proc.poll() is None:
+        time.sleep(0.05)
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+    proc.wait()
 
 
 def _resume_state_path(log_file: Path) -> Path:
@@ -854,7 +951,8 @@ class Phase:
     _agy_project: str | None = None  # Antigravity --project name/ID; agy adapter only
     _policy_retries = DEFAULT_POLICY_RETRIES
     _transient_resumes = DEFAULT_TRANSIENT_RESUMES
-    _rate_limit_agent = "claude-code"
+    _silence_timeout = DEFAULT_SILENCE_TIMEOUT
+    _agent = "claude-code"
 
     # ── per-phase hooks ──
     def parse_flag(self, arg: str, extra: dict[str, str | bool]) -> bool:
@@ -887,6 +985,13 @@ class Phase:
 
     def build_prompt(self, ws: Workspace, target: str) -> str:
         raise NotImplementedError
+
+    def _compaction_section(self, template: str, **subs: str) -> str:
+        if not policy_recovery.can_compact(self._agent) or self._codex_profile:
+            return ""
+        # Only the Kiro adapter knows whether this CLI version can supply the command.
+        method = "the compaction command" if self._agent == "kiro-cli" else f"the `{TOOL_NAME}` tool"
+        return render(template, method=method, **subs).rstrip()
 
     def prepare_fresh_outputs(self, ws: Workspace, name: str) -> None:
         """Remove phase-owned outputs that a fresh agent must replace."""
@@ -930,6 +1035,17 @@ class Phase:
         for agent in running:
             rc = agent.proc.poll()
             if rc is None:
+                silenced, agent.silence_since = _silence_expired(
+                    agent.log, agent.work_dir, agent.silence_since, self._silence_timeout
+                )
+                if silenced:
+                    # Exit 81 resumes the session like an adapter watchdog's stall.
+                    if show_progress:
+                        progress.report([agent], self.progress_config)
+                    print(f"[{_ts()}] {agent.name}: {_silence_note(self._silence_timeout)}", flush=True)
+                    self._terminate_agents([agent], announce=False)
+                    completed.append((agent, STALL_TIMEOUT_RC))
+                    continue
                 live.append(agent)
             else:
                 if show_progress:
@@ -1139,7 +1255,7 @@ class Phase:
         return os.environ.get("SPECULAR_RATE_LIMIT_REACTIVE", "").lower() in {"1", "true", "yes", "on"}
 
     def _wait_for_rate_limit(self) -> None:
-        agent = self._rate_limit_agent
+        agent = self._agent
         if quota.check_for_agent(agent) is None:
             seconds = quota.RATE_LIMIT_FALLBACK_SECONDS
             print(
@@ -1206,6 +1322,7 @@ class Phase:
         max_turns = "0"
         policy_retries = DEFAULT_POLICY_RETRIES
         transient_resumes = DEFAULT_TRANSIENT_RESUMES
+        silence_timeout = DEFAULT_SILENCE_TIMEOUT
         dry_run = False
         check_only = False
         agent = "claude-code"
@@ -1255,6 +1372,13 @@ class Phase:
                     transient_resumes = _parse_transient_resumes(raw)
                 except ValueError:
                     print(f"Invalid --transient-resumes: '{raw}' (expected a non-negative integer)")
+                    return 1
+            elif arg.startswith("--silence-timeout="):
+                raw = arg[len("--silence-timeout=") :]
+                try:
+                    silence_timeout = _parse_silence_timeout(raw)
+                except ValueError:
+                    print(f"Invalid --silence-timeout: '{raw}' (expected a non-negative integer)")
                     return 1
             elif arg.startswith("--agent="):
                 agent = arg[len("--agent=") :]
@@ -1314,6 +1438,7 @@ class Phase:
         self._agy_project = agy_project
         self._policy_retries = policy_retries
         self._transient_resumes = transient_resumes
+        self._silence_timeout = silence_timeout
         self._policy_ladders: dict[str, Ladder] = {}
 
         # A direct multi-target phase command has no Pipeline.run_dir, but its
@@ -1361,7 +1486,7 @@ class Phase:
         warn_unsandboxed_agents([agent])
         if self._runtime_stack is not None and not dry_run and not check_only:
             runtime.preflight(self._runtime_stack, {self.key}, {agent}, interactive=self.key != "incremental")
-        self._rate_limit_agent = agent
+        self._agent = agent
 
         ws = Workspace(targets, artifact=artifact, opts=extra)
         names = [self.target_name(t) for t in targets]
@@ -1416,6 +1541,7 @@ class Phase:
         print(f"Max turns:    {max_turns}")
         print(f"Policy retries: {policy_retries}")
         print(f"Transient resumes: {transient_resumes}")
+        print(f"Silence timeout: {silence_timeout} min")
         print()
 
         if not dry_run and not check_only:
@@ -2142,6 +2268,7 @@ class Phase:
                     root=SPECULAR_ROOT,
                 )
             tlc_tasks.prepare_environment(env, files["log"], SPECULAR_ROOT)
+            silence_since = _start_silence_clock(files["log"], self._silence_timeout)
             proc = subprocess.Popen(
                 command,
                 env=env,
@@ -2168,6 +2295,7 @@ class Phase:
                 resume_state=resume_state,
                 policy_step=policy_step.value if policy_step is not None else "",
                 policy_receipt=compaction_receipt,
+                silence_since=silence_since,
             )
             if owner is not None:
                 owner.append(launched)
@@ -2266,6 +2394,7 @@ def run_agent_blocking(
     agy_project: str | None = None,
     policy_retries: int = DEFAULT_POLICY_RETRIES,
     transient_resumes: int = DEFAULT_TRANSIENT_RESUMES,
+    silence_timeout: int = DEFAULT_SILENCE_TIMEOUT,
     policy_state: PolicyRetryState | None = None,
     resume_logical: tuple[str, ...] | None = None,
     resume_phase: str | None = None,
@@ -2524,12 +2653,16 @@ def run_agent_blocking(
                 retry = False
                 try:
                     tlc_tasks.prepare_environment(env, log_file, SPECULAR_ROOT)
-                    rc = subprocess.run(
+                    silence_since = _start_silence_clock(log_file, silence_timeout)
+                    with subprocess.Popen(
                         run_cmd,
                         env=env,
                         cwd=run_cwd,
                         pass_fds=resumelib.inherited_run_lock_fds(),
-                    ).returncode
+                    ) as proc:
+                        rc = _wait_blocking_turn(
+                            proc, tlc_wait_name, log_file, work_dir, silence_since, silence_timeout
+                        )
                     if receipt is not None:
                         if policy_recovery.compaction_completed(receipt):
                             _resource_note_policy(work_dir, "compaction")
@@ -2638,6 +2771,7 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
@@ -2762,6 +2896,7 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
@@ -2920,6 +3055,7 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
@@ -3082,6 +3218,7 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
@@ -3396,6 +3533,7 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
@@ -3581,6 +3719,7 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
@@ -3734,6 +3873,7 @@ Prerequisites:
                 agy_project=self._agy_project,
                 policy_retries=self._policy_retries,
                 transient_resumes=self._transient_resumes,
+                silence_timeout=self._silence_timeout,
                 repair_round=repair_round,
                 repair_token=repair_token,
                 reconfirm_all=bool(ws.opts.get("reconfirm_all")),
@@ -4074,6 +4214,7 @@ Options (after <phase>):
   --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
 
 Phases:
   analysis    — Review code analysis output (modeling-brief.md, analysis-report.md)
@@ -4100,6 +4241,7 @@ Output:
         agy_project: str | None = None
         policy_retries = DEFAULT_POLICY_RETRIES
         transient_resumes = DEFAULT_TRANSIENT_RESUMES
+        silence_timeout = DEFAULT_SILENCE_TIMEOUT
         targets: list[str] = []
         for arg in argv[1:]:
             if arg.startswith("--agent="):
@@ -4128,6 +4270,13 @@ Output:
                 except ValueError:
                     print(f"Invalid --transient-resumes: '{raw}' (expected a non-negative integer)")
                     return 1
+            elif arg.startswith("--silence-timeout="):
+                raw = arg[len("--silence-timeout=") :]
+                try:
+                    silence_timeout = _parse_silence_timeout(raw)
+                except ValueError:
+                    print(f"Invalid --silence-timeout: '{raw}' (expected a non-negative integer)")
+                    return 1
             elif arg in ("--help", "-h"):
                 sys.stdout.write(self.usage)
                 return 0
@@ -4144,6 +4293,7 @@ Output:
         self._agy_project = agy_project
         self._policy_retries = policy_retries
         self._transient_resumes = transient_resumes
+        self._silence_timeout = silence_timeout
         self._policy_ladders: dict[str, Ladder] = {}
 
         if not phase or not targets:
@@ -4157,7 +4307,7 @@ Output:
             print(f"ERROR: Unknown agent '{agent}' — adapter not found at {adapter}")
             return 1
         warn_unsandboxed_agents([agent])
-        self._rate_limit_agent = agent
+        self._agent = agent
 
         ws = Workspace(targets)
         names = [_trim(t) for t in targets]
@@ -4202,6 +4352,7 @@ Output:
         print("========================================")
         print(f"Policy retries: {policy_retries}")
         print(f"Transient resumes: {transient_resumes}")
+        print(f"Silence timeout: {silence_timeout} min")
         print()
 
         with _cleanup_on_signal():
@@ -4530,6 +4681,7 @@ Output:
                     usage=usage_path,
                     root=SPECULAR_ROOT,
                 )
+            silence_since = _start_silence_clock(log_file, self._silence_timeout)
             proc = subprocess.Popen(
                 command,
                 env=env,
@@ -4553,6 +4705,7 @@ Output:
                 transient_attempt=transient_attempt,
                 invocation_attempt=invocation_attempt,
                 resume_state=resume_state,
+                silence_since=silence_since,
             )
             pid_file.write_text(f"{proc.pid}\n")
             print(f"  PID={proc.pid}  Log: {log_file}")
