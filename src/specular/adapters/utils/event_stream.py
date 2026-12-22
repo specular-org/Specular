@@ -78,10 +78,11 @@ class _LogEvent:
     text: str = ""
     fragment: bool = False
     message_end: bool = False
-    # "text" is the agent's own words to the user, "tool" a tool call it made.
-    # "activity" is anything else worth logging: diagnostics, sub-agents, and
-    # text that a later event repeats.
-    kind: Literal["text", "tool", "activity"] = "text"
+    # "text" is the agent's own words to the user, "tool" a tool call it made,
+    # and "tool_end" the end of one. "activity" is anything else worth logging:
+    # diagnostics, sub-agents, and text that a later event repeats.
+    kind: Literal["text", "tool", "tool_end", "activity"] = "text"
+    call_id: object = None
     # The agent finished its turn. A background command can still start another.
     ends_turn: bool = False
 
@@ -94,6 +95,9 @@ class _AnswerCollector:
     label each event; nothing here depends on the adapter. The text of every
     finished turn is kept, since one started by a background command often only
     acknowledges it.
+
+    A call that is only reported once it ended still counts. The end of a known
+    call does not, as a background one can end after the answer.
     """
 
     def __init__(self) -> None:
@@ -102,11 +106,14 @@ class _AnswerCollector:
         self._fragments: list[str] = []
         # A streamed message's end may repeat its whole text.
         self._streamed = False
+        self._calls: set[object] = set()
 
     def add(self, event: _LogEvent) -> None:
-        if event.kind == "tool":
-            self._messages.clear()
-            self._fragments.clear()
+        if event.kind in ("tool", "tool_end"):
+            if event.kind == "tool" or event.call_id not in self._calls:
+                self._messages.clear()
+                self._fragments.clear()
+            self._calls.add(event.call_id)
         elif event.kind == "text":
             if event.fragment:
                 self._fragments.append(event.text)
@@ -135,8 +142,8 @@ _INVALID_RECORD = object()
 _PLAIN_DIAGNOSTIC_TAIL_LINES = 8
 
 
-def _tool_event(text: str) -> _LogEvent:
-    return _LogEvent(text=text, kind="tool")
+def _tool_event(text: str, call_id: object = None) -> _LogEvent:
+    return _LogEvent(text=text, kind="tool", call_id=call_id)
 
 
 def _activity_event(text: str) -> _LogEvent:
@@ -161,6 +168,12 @@ def _diagnostic_message(value: object) -> str:
 def _diagnostic_event(kind: str, message: str, concise: bool) -> list[_LogEvent]:
     text = _text_event(message, concise).text
     return [_activity_event(f"adapter {kind}: {text}")] if text else []
+
+
+def _tool_end_events(call_id: object, error: str | None, concise: bool) -> list[_LogEvent]:
+    """The end of a tool call; only a failed one has a line to log."""
+    events = _diagnostic_event("tool error", error, concise) if error else [_LogEvent()]
+    return [replace(event, kind="tool_end", call_id=call_id) for event in events]
 
 
 def _claude_events(record: object, concise: bool) -> list[_LogEvent]:
@@ -790,14 +803,14 @@ def _agy_events(record: object, concise: bool) -> list[_LogEvent]:
             tool_info = update.get("tool_info")
             if not isinstance(tool_name, str) and isinstance(tool_info, dict):
                 tool_name = tool_info.get("name")
-            if state == "ACTIVE" and isinstance(tool_name, str):
-                params = tool_info.get("parameters") if isinstance(tool_info, dict) else None
-                return [_tool_event(tool_summary(tool_name, params))]
-            if state == "DONE" and isinstance(tool_info, dict) and tool_info.get("error"):
-                error = _diagnostic_message(tool_info.get("error"))
-                if error:
-                    label = summary(tool_name, 60) if isinstance(tool_name, str) else "tool"
-                    return _diagnostic_event("tool error", f"{label}: {error}", concise)
+            name = tool_name if isinstance(tool_name, str) else "tool"
+            info = tool_info if isinstance(tool_info, dict) else {}
+            step_index = update.get("step_index")
+            call_id = name if step_index is None else step_index
+            if state == "ACTIVE":
+                return [_tool_event(tool_summary(name, info.get("parameters")), call_id)]
+            error = _diagnostic_message(info.get("error"))
+            return _tool_end_events(call_id, f"{summary(name, 60)}: {error}" if error else None, concise)
         return []
     if event_type == "result":
         res = record.get("result")
@@ -903,13 +916,12 @@ def _cursor_cli_events(record: object, concise: bool) -> list[_LogEvent]:
         if tool is None:
             return []
         name, body = tool
+        call_id = record.get("call_id")
         if record.get("subtype") == "started":
-            line = _cursor_cli_tool_line(name, body.get("args"))
-            return [_tool_event(line)] if line else []
+            return [_tool_event(_cursor_cli_tool_line(name, body.get("args")) or "", call_id)]
         if record.get("subtype") == "completed":
             failure = _cursor_cli_tool_failure(body)
-            if failure:
-                return _diagnostic_event("tool error", f"{name}: {failure}", concise)
+            return _tool_end_events(call_id, f"{name}: {failure}" if failure else None, concise)
         return []
     if event_type == "result" and _cursor_cli_result_failed(record):
         message = _diagnostic_message(record.get("result")) or f"cursor-cli result {record.get('subtype')}"
@@ -1010,13 +1022,15 @@ def _kiro_cli_events(record: object, concise: bool) -> list[_LogEvent]:
         if concise or not isinstance(text, str) or not text:
             return []
         return [_LogEvent(text=readable_fragment(text), fragment=True)]
+    call_id = update.get("toolCallId")
     if kind == "tool_call":
-        line = _kiro_cli_tool_line(update)
-        return [_tool_event(line)] if line else []
+        return [_tool_event(_kiro_cli_tool_line(update) or "", call_id)]
+    if kind == "tool_call_update" and update.get("status") == "completed":
+        return _tool_end_events(call_id, None, concise)
     if kind == "tool_call_update" and update.get("status") == "failed":
         title = update.get("title")
         label = summary(title, 60) if isinstance(title, str) and title else "tool"
-        return _diagnostic_event("tool error", f"{label}: {_kiro_cli_tool_failure(update)}", concise)
+        return _tool_end_events(call_id, f"{label}: {_kiro_cli_tool_failure(update)}", concise)
     return []
 
 
@@ -1052,7 +1066,7 @@ _PARSERS: dict[str, Callable[[object, bool], list[_LogEvent]]] = {
 def _is_tool_echo(adapter_name: str, record: object) -> bool:
     """True for records that only replay a tool's output back to the model.
 
-    Nothing downstream reads them — not the parsers above, not the adapter's
+    Nothing downstream reads that output — not the parsers above, not the adapter's
     result lookup — yet they carry the full text of every file the agent opened,
     which is the bulk of a long phase's stream. Claude keeps its own complete
     session JSONL under `CLAUDE_CONFIG_DIR/projects/`, so dropping them from our
@@ -1128,9 +1142,7 @@ def _read_line(
         if text and (is_error or not concise):
             return True, [_activity_event(f"adapter error: {text}" if is_error else text)], _INVALID_RECORD
         return True, [], _INVALID_RECORD
-    if _is_tool_echo(adapter_name, record):
-        return False, [], record
-    return True, _PARSERS[adapter_name](record, concise), record
+    return not _is_tool_echo(adapter_name, record), _PARSERS[adapter_name](record, concise), record
 
 
 def parse_events(adapter_name: str, lines: list[str], *, concise: bool = True) -> list[str]:

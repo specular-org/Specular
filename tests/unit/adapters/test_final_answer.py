@@ -367,3 +367,54 @@ def test_copilot_task_complete_does_not_hide_the_report(tmp_path: Path) -> None:
         *_copilot("end"),
     ]
     assert _run(tmp_path, "copilot-json", records)[1] == f"{REPORT}\n\nDone\n"
+
+
+def _failed_tool(adapter: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The records an adapter's CLI prints when a tool call starts and when it fails."""
+    if adapter == "agy":
+        step = {"conversation_id": "c", "step_index": 2, "step_type": "tool", "tool_name": "run_command"}
+        error = {"error": {"type": "ToolError", "message": "permission denied"}}
+        return (
+            {"event": "step_update", "step_update": {**step, "state": "ACTIVE"}},
+            {"event": "step_update", "step_update": {**step, "state": "DONE", "tool_info": error}},
+        )
+    if adapter == "cursor-cli":
+        call = {"type": "tool_call", "call_id": "2"}
+        result = {"args": _LS, "result": {"error": {"message": "permission denied"}}}
+        return (
+            {**call, "subtype": "started", "tool_call": {"shellToolCall": {"args": _LS}}},
+            {**call, "subtype": "completed", "tool_call": {"shellToolCall": result}},
+        )
+    call = {"toolCallId": "2", "title": "Run"}
+    content = [{"type": "content", "content": {"type": "text", "text": "permission denied"}}]
+    start = {**call, "sessionUpdate": "tool_call", "rawInput": _LS}
+    end = {**call, "sessionUpdate": "tool_call_update", "status": "failed", "content": content}
+    return (
+        {"type": "sessionUpdate", "data": {"sessionId": "s", "update": start}},
+        {"type": "sessionUpdate", "data": {"sessionId": "s", "update": end}},
+    )
+
+
+@pytest.mark.parametrize("adapter", ["agy", "cursor-cli", "kiro-cli"])
+def test_a_tool_call_reported_only_when_it_failed_still_ends_a_note(tmp_path: Path, adapter: str) -> None:
+    make = _BUILD[adapter]
+    _, failed = _failed_tool(adapter)
+    records = [*make("text", "Checking /home/me/iceberg."), failed, *make("text", REPORT), *make("end", REPORT)]
+    log, answer = _run(tmp_path, adapter, records)
+    assert answer == REPORT + "\n"
+    assert "Checking /home/me/iceberg." in log
+    assert "permission denied" in log
+
+
+@pytest.mark.parametrize("adapter", ["agy", "cursor-cli", "kiro-cli"])
+def test_a_background_call_that_ends_after_the_answer_does_not_remove_it(tmp_path: Path, adapter: str) -> None:
+    make = _BUILD[adapter]
+    started, failed = _failed_tool(adapter)
+    assert _run(tmp_path, adapter, [started, *make("text", REPORT), failed, *make("end", REPORT)])[1] == REPORT + "\n"
+
+
+def test_agy_tool_call_reported_only_when_it_finished_still_ends_a_note(tmp_path: Path) -> None:
+    update = {"conversation_id": "c", "step_index": 2, "step_type": "tool", "tool_name": "run_command", "state": "DONE"}
+    done = {"event": "step_update", "step_update": {**update, "tool_info": {"output": "hi"}}}
+    records = [*_agy("text", "Checking /home/me/iceberg."), done, *_agy("text", REPORT), *_agy("end", REPORT)]
+    assert _run(tmp_path, "agy", records)[1] == REPORT + "\n"
