@@ -27,6 +27,7 @@ from adapters import harness
 from specular import context_runner, phaselib
 from specular import tlc_resources as resources
 from specular import tlc_tasks as tasks
+from specular.adapters.utils.final_answer import last_message_path
 from specular.adapters.utils.resume import capture_session_id
 
 
@@ -779,7 +780,7 @@ def test_blocking_phase_registers_tools_automatically(
         " assert not _lock_is_held(Path(previous.read_text()))\n"
         f"elif {retry!r}:\n"
         " previous.write_text(str(lock)); sys.exit(74)\n"
-        f"Path({str(log)!r}).write_text('tools available')\n"
+        f"Path({str(last_message_path(log))!r}).write_text('tools available')\n"
     )
     adapter.chmod(0o755)
     rc, text = phaselib.run_agent_blocking(

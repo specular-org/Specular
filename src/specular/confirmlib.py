@@ -46,6 +46,7 @@ from urllib.parse import quote_from_bytes
 
 from specular import brief as modeling_brief
 from specular import confirm_first, persistent_findings, quota, resumelib, summary_view
+from specular.adapters.utils.final_answer import last_message_path, read_answer
 from specular.finding_reports import CLASSIFICATION, CONFIRMATION, record_path, unfenced, without_severity_fields
 from specular.notes import worker_notes_identity, worker_notes_section
 from specular.phaselib import (
@@ -324,7 +325,6 @@ def _lease_atomic_write(path: Path, value: dict[str, Any]) -> None:
 
 
 def _turn_result_file(
-    cfg: ConfirmConfig,
     f: Finding,
     turn_no: int,
     role: str,
@@ -336,8 +336,8 @@ def _turn_result_file(
     )
     for candidate_role in candidates:
         log = f.fdir / f"turn{turn_no:02d}_{candidate_role}.log"
-        result = log.with_name(f"{log.stem}.last-message.txt") if cfg.adapter.stem == "codex" else log
-        if result.is_file() and result.read_text(errors="replace") == text:
+        result = last_message_path(log)
+        if result.is_file() and read_answer(log) == text:
             return result
     # Unit embedders may replace the adapter primitive without creating its
     # normal result file. Keep one uniform durable result in that case.
@@ -351,7 +351,7 @@ def _persist_lease(cfg: ConfirmConfig, f: Finding, lease: _FindingLease) -> None
         return
     completed: list[dict[str, Any]] = []
     for (turn_no, role), item in sorted(lease.completed_turns.items()):
-        result_path = item.result_path or _turn_result_file(cfg, f, turn_no, role, item.text, lease)
+        result_path = item.result_path or _turn_result_file(f, turn_no, role, item.text, lease)
         try:
             relative = result_path.absolute().relative_to(f.fdir.absolute())
         except ValueError as exc:
@@ -1412,7 +1412,7 @@ def _accept_turn(
 ) -> None:
     """Commit a semantically accepted turn before making it non-resumable."""
     turn_cwd = str(Path(cwd).absolute()) if cwd is not None else None
-    result_path = _turn_result_file(cfg, f, turn_no, role, text, lease)
+    result_path = _turn_result_file(f, turn_no, role, text, lease)
     digest = hashlib.sha256(result_path.read_bytes()).hexdigest()
     lease.completed_turns[(turn_no, role)] = _CompletedTurn(
         _turn_prompt_digest(prompt),

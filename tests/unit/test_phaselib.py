@@ -1196,7 +1196,7 @@ class TestRulePinning(PhaseCase):
     def test_blocking_turn_pins_rules_on_every_invocation(self) -> None:
         self.write_adapter(
             'if [ "$attempt" -eq 1 ]; then printf "session-1\\n" > "$resume"; exit 74; fi\n'
-            'printf "answer\\n" > "$log"\n'
+            'printf "answer\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         prompt_file = self.captures / "turn.prompt.md"
 
@@ -1222,7 +1222,7 @@ class TestRulePinning(PhaseCase):
 
     def test_blocking_turn_without_rules_keeps_legacy_argv(self) -> None:
         self.set_env("SPECULAR_RULES", "off")
-        self.write_adapter('printf "answer\\n" > "$log"\n')
+        self.write_adapter('printf "answer\\n" | tee "$log" > "${log%.log}.last-message.txt"\n')
         prompt_file = self.captures / "turn.prompt.md"
 
         rc, _ = phaselib.run_agent_blocking(
@@ -3392,7 +3392,7 @@ class TestRunAgentBlocking(PhaseCase):
         adapter.write_text(
             "#!/bin/sh\n"
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
-            'printf "done\\n" > "$log"\n'
+            'printf "done\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
             "usage=${log%.log}.usage.json\n"
             "printf '%s\\n' "
             '\'{"agent":"fake","total_cost_usd":0,"usage":{"total_tokens":0,'
@@ -3438,7 +3438,7 @@ class TestRunAgentBlocking(PhaseCase):
             'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
             "usage=${log%.log}.usage.json\n"
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             'if [ "$attempt" -eq 1 ]; then\n'
             "  printf '%s\\n' "
             '\'{"session_id":"claude-turn","total_cost_usd":0.001784,'
@@ -3508,7 +3508,7 @@ class TestRunAgentBlocking(PhaseCase):
             "probe_rc=$?\n"
             f'printf "%s\\n%s\\n%s\\n%s\\n" "$probe_rc" "${{GIT_DIR-unset}}" '
             f'"$GIT_SSH_COMMAND" "$GIT_CEILING_DIRECTORIES" > "{capture}"\n'
-            'printf "done\\n" > "$log"\n'
+            'printf "done\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         adapter.chmod(0o755)
         self.set_env("SPECULAR_SOURCE_SNAPSHOT", "1")
@@ -3547,7 +3547,7 @@ class TestRunAgentBlocking(PhaseCase):
             'for arg do case "$arg" in --prompt-file=*) prompt=${arg#*=} ;; --log=*) log=${arg#*=} ;; esac; done\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
             '[ "$attempt" -gt 2 ] || exit 76\n'
-            'printf "continued\\n" > "$log"\n'
+            'printf "continued\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         adapter.chmod(0o755)
         self.set_env("COUNT_FILE", str(count))
@@ -4002,7 +4002,7 @@ class TestRunAgentBlocking(PhaseCase):
             "  exit 74\n"
             "fi\n"
             '[ "$(cat "$resume")" = "blocking-session-456" ]\n'
-            'printf "continued answer\\n" > "$log"\n'
+            'printf "continued answer\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         adapter.chmod(0o755)
         self.set_env("COUNT_FILE", str(count))
@@ -4042,7 +4042,7 @@ class TestRunAgentBlocking(PhaseCase):
             'printf x >> "$COUNT_FILE"\n'
             'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             "set -- $ADAPTER_CODES\n"
             "shift $((attempt - 1))\n"
             'exit "${1:-99}"\n'
@@ -4100,7 +4100,7 @@ class TestRunAgentBlocking(PhaseCase):
             "esac; done\n"
             'if [ ! -f "$resume" ]; then printf "conv-stall-session\\n" > "$resume"; fi\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             f'if [ "$attempt" -eq 1 ]; then exit {STALL_TIMEOUT_RC}; fi\n'
             "exit 0\n"
         )
@@ -4196,7 +4196,7 @@ class TestRunAgentBlocking(PhaseCase):
             '[ "$(cat "$resume")" = "shared-session-789" ]\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
             'cat "$resume" >> "$CAPTURE_DIR/sessions"\n'
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             'case "$attempt" in\n'
             "  1) exit 74 ;;\n"
             "  2) exit 76 ;;\n"
@@ -4270,7 +4270,7 @@ class TestRunAgentBlocking(PhaseCase):
             "esac; done\n"
             'if [ ! -f "$resume" ]; then printf "manual-session\n" > "$resume"; fi\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
-            'printf "attempt-%s\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             'case "$attempt" in\n'
             "  1) exit 74 ;;\n"
             "  2) exit 76 ;;\n"
@@ -4493,34 +4493,26 @@ class TestRunAgentBlocking(PhaseCase):
         self.assertEqual(text, "VERDICT: REPRODUCED\n")
         self.assertEqual(log_file.read_text(), "Codex CLI transcript\ncommand output\n")
 
-    def test_codex_missing_final_message_does_not_return_transcript(self) -> None:
-        adapter = self.tmp() / "codex.sh"
-        adapter.write_text("#!/bin/sh\nexit 0\n")
-        adapter.chmod(0o755)
-        prompt_file = self.tmp() / "prompt.md"
-        log_file = self.tmp() / "turn.log"
-
-        class _Result:
-            returncode = 0
-
-        def fake_run(_cmd: list[str], **_kwargs: Any) -> _Result:
-            log_file.write_text("successful CLI transcript without a final-message sidecar\n")
-            return _Result()
-
-        with mock.patch("specular.phaselib.subprocess.Popen", _completed_turn(fake_run)):
-            rc, text = phaselib.run_agent_blocking(
-                adapter,
-                "prompt body",
-                prompt_file,
-                log_file,
-                phase_key="bug_confirmation",
-                work_dir=self.work_dir(),
-                claude_alias="profile",
-            )
-
-        self.assertEqual(rc, 0)
-        self.assertEqual(text, "")
-        self.assertIn("successful CLI transcript", log_file.read_text())
+    def test_missing_final_message_never_returns_the_log(self) -> None:
+        for agent in ("claude-code", "codex"):
+            with self.subTest(agent=agent):
+                base = self.tmp()
+                log_file = base / "turn.log"
+                (base / "turn.last-message.txt").write_text("answer of an earlier turn\n")
+                adapter = base / f"{agent}.sh"
+                adapter.write_text(f"#!/bin/sh\nprintf 'running ls\\nVERDICT: MASKED\\n' > '{log_file}'\n")
+                adapter.chmod(0o755)
+                rc, text = phaselib.run_agent_blocking(
+                    adapter,
+                    "prompt body",
+                    base / "prompt.md",
+                    log_file,
+                    phase_key="bug_confirmation",
+                    work_dir=self.work_dir(),
+                    claude_alias="profile",
+                )
+                self.assertEqual((rc, text), (0, ""))
+                self.assertIn("VERDICT: MASKED", log_file.read_text())
 
     def test_codex_non_log_suffix_uses_bash_compatible_sidecar(self) -> None:
         adapter = self.tmp() / "codex.sh"

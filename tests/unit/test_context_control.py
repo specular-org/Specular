@@ -270,7 +270,8 @@ def test_internal_yield_compacts_and_continues_original_session(
         " (work/'ci-context.md').write_text('Unresolved cex: do not mark passed.')\n"
         " request_compaction('ci-context.md')\n"
         " response='SPECULAR_CONTEXT_YIELD '+os.environ['SPECULAR_CONTEXT_TOKEN']\n"
-        "log.write_text(response+'\\n'); log.with_suffix('.last-message.txt').write_text(response+'\\n')\n"
+        # The log can end with a CLI warning after the answer.
+        "log.write_text(response+'\\n'+('' if second else 'CLI warning\\n')); log.with_suffix('.last-message.txt').write_text(response+'\\n')\n"
         f"log.with_suffix('.usage.json').write_text(json.dumps({{'agent':{agent!r},'session_id':'original-session','total_cost_usd':2.0 if second else 1.0,'usage':{{'total_tokens':200 if second else 100,'cached_input_tokens':20 if second else 10}}}}))\n"
         f"raise SystemExit(9 if second and {native_failure!r} else 0)\n"
     )
@@ -387,13 +388,14 @@ def test_round_without_a_usage_file_does_not_count_the_round_before_it_again(
         "from specular.context_control import request_compaction\n"
         "opts=dict(x[2:].split('=',1) for x in sys.argv[1:] if x.startswith('--') and '=' in x)\n"
         "work=Path(os.environ['SPECULAR_WORK_DIR']); log=Path(opts['log']); resume=Path(opts['resume-state'])\n"
+        "answer=log.with_suffix('.last-message.txt')\n"
         "if resume.exists():\n"
-        " log.write_text('SPECULAR_INCREMENTAL_COMPLETE test-run\\n')\n"  # The second launch writes no usage.
+        " answer.write_text('SPECULAR_INCREMENTAL_COMPLETE test-run\\n')\n"  # The second launch writes no usage.
         " raise SystemExit(0)\n"
         f"resume.write_text(json.dumps({{'adapter':{agent!r},'session_id':'original-session','cwd':{str(tmp_path)!r}}}))\n"
         "(work/'ci-context.md').write_text('Pending')\n"
         "request_compaction('ci-context.md')\n"
-        "log.write_text('SPECULAR_CONTEXT_YIELD '+os.environ['SPECULAR_CONTEXT_TOKEN']+'\\n')\n"
+        "answer.write_text('SPECULAR_CONTEXT_YIELD '+os.environ['SPECULAR_CONTEXT_TOKEN']+'\\n')\n"
         f"log.with_suffix('.usage.json').write_text(json.dumps({{'agent':{agent!r},'session_id':'original-session',"
         "'total_cost_usd':1.0,'usage':{'total_tokens':100,'cached_input_tokens':0}}))\n"
     )

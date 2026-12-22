@@ -53,6 +53,7 @@ from specular import (
     tlc_tasks,
 )
 from specular.adapters.utils.event_stream import last_output_path
+from specular.adapters.utils.final_answer import last_message_path, read_answer
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
@@ -273,7 +274,7 @@ def _policy_runtime_files(log_file: Path, *extra: Path) -> list[Path]:
     """Launcher-owned files of one agent turn that never show agent progress."""
     return [
         log_file,
-        _last_message_path(log_file),
+        last_message_path(log_file),
         log_file.with_suffix(".activity.jsonl"),
         log_file.with_suffix(".raw.json"),
         log_file.with_suffix(".usage.json"),
@@ -2117,7 +2118,7 @@ class Phase:
         attempt_files = (
             files["prompt"],
             files["log"],
-            _last_message_path(files["log"]),
+            last_message_path(files["log"]),
             activity_sidecar,
             files["log"].with_suffix(".raw.json"),
             files["log"].with_suffix(".usage.json"),
@@ -2216,7 +2217,7 @@ class Phase:
             _system_prompt_path(files["prompt"]),
             files["pid"],
             files["log"],
-            _last_message_path(files["log"]),
+            last_message_path(files["log"]),
             activity_sidecar,
             files["log"].with_suffix(".raw.json"),
             files["log"].with_suffix(".usage.json"),
@@ -2368,13 +2369,6 @@ def _checkpoint_tuning(adapter: Path, model: str | None, effort: str | None) -> 
     return forwarded_model, forwarded_effort
 
 
-def _last_message_path(log_file: Path) -> Path:
-    """Mirror the Codex adapter's bash `${log_file%.log}` derivation."""
-    raw = str(log_file)
-    stem = raw[:-4] if raw.endswith(".log") else raw
-    return Path(stem + ".last-message.txt")
-
-
 def run_agent_blocking(
     adapter: Path,
     prompt: str,
@@ -2468,13 +2462,12 @@ def run_agent_blocking(
     if before_launch is not None:
         before_launch()
     prompt_file.parent.mkdir(parents=True, exist_ok=True)
-    last_message_file = _last_message_path(log_file)
     resume_state = _resume_state_path(log_file)
     activity_file = log_file.with_suffix(".activity.jsonl")
     attempt_files = (
         prompt_file,
         log_file,
-        last_message_file,
+        last_message_path(log_file),
         activity_file,
         log_file.with_suffix(".raw.json"),
         log_file.with_suffix(".usage.json"),
@@ -2625,9 +2618,8 @@ def run_agent_blocking(
                 prompt_file.write_text(current_prompt)
                 with contextlib.suppress(OSError):
                     log_file.unlink()
-                if adapter.stem == "codex":
-                    with contextlib.suppress(OSError):
-                        last_message_file.unlink()
+                with contextlib.suppress(OSError):
+                    last_message_path(log_file).unlink()
 
                 usage_path = log_file.with_suffix(".usage.json")
                 _resource_note_agent(
@@ -2693,14 +2685,9 @@ def run_agent_blocking(
                     if not keep_tlc_tasks:
                         tlc_tasks.stop_owned_tasks(work_dir, log_file)
                 persist_cursor()
-                # Codex stdout is a complete CLI transcript, not the assistant's final
-                # response. The adapter keeps that transcript in `log_file` for
-                # diagnosis and asks `codex exec --output-last-message` for the response
-                # separately. A missing Codex sidecar is an incomplete turn; never
-                # reinterpret the CLI transcript as an assistant answer. Other
-                # adapters' log contract remains result-only.
-                result_file = last_message_file if adapter.stem == "codex" else log_file
-                text = result_file.read_text(errors="replace") if result_file.is_file() else ""
+                # A missing answer is an incomplete turn. Never read the log as one:
+                # it also lists the agent's tool calls and its notes between them.
+                text = read_answer(log_file)
                 # Resource runtime is target-level wall time. A Phase 4a target can
                 # have sibling turns running, so only outer target schedulers pause it.
                 transient_limit = _transient_resume_limit(rc, transient_resumes)
@@ -4527,7 +4514,7 @@ Output:
         attempt_files = (
             prompt_file,
             log_file,
-            _last_message_path(log_file),
+            last_message_path(log_file),
             activity_log,
             log_file.with_suffix(".raw.json"),
             log_file.with_suffix(".usage.json"),
@@ -4633,7 +4620,7 @@ Output:
             log_file,
             pid_file,
             _system_prompt_path(prompt_file),
-            _last_message_path(log_file),
+            last_message_path(log_file),
             activity_log,
             log_file.with_suffix(".raw.json"),
             log_file.with_suffix(".usage.json"),
