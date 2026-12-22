@@ -1794,8 +1794,8 @@ class TestHandoffGate(PhaseCase):
         self.assertIn("(16/17): starting fresh conversation 2 with research context 1", out)
         self.assertNotIn("(18/17)", out)
 
-    def test_sandboxed_agents_skip_compaction_and_others_still_compact(self) -> None:
-        for agent, compacted in (("claude-code", False), ("codex", False), ("copilot-cli", False), ("pi", True)):
+    def test_sandboxed_agents_skip_compaction(self) -> None:
+        for agent in ("claude-code", "codex", "copilot-cli", "pi"):
             with self.subTest(agent=agent):
                 captures = self.use_ladder_adapter(agent=agent)
                 self.set_env("SPECULAR_SANDBOX", "On")
@@ -1804,18 +1804,13 @@ class TestHandoffGate(PhaseCase):
                 rc, out = self.run_analysis(options=["--policy-retries=7"])
 
                 self.assertEqual(rc, POLICY_BLOCKED_RC, out)
-                compactions = captures / "compactions"
-                if compacted:
-                    self.assertEqual(compactions.read_text().split(), ["s-1", "s-1"])
-                    self.assertIn("(6/7): compacting the session before continuing (1/2)", out)
-                else:
-                    self.assertFalse(compactions.exists())
-                    self.assertEqual(
-                        _ladder_sessions(captures),
-                        ["1 new", *[f"{n} resumed s-1" for n in range(2, 7)], "7 new", "8 resumed s-7"],
-                    )
-                    self.assertIn("(6/7): starting fresh conversation 1", out)
-                    self.assertNotIn("compacting the session", out)
+                self.assertFalse((captures / "compactions").exists())
+                self.assertEqual(
+                    _ladder_sessions(captures),
+                    ["1 new", *[f"{n} resumed s-1" for n in range(2, 7)], "7 new", "8 resumed s-7"],
+                )
+                self.assertIn("(6/7): starting fresh conversation 1", out)
+                self.assertNotIn("compacting the session", out)
 
     def test_failed_compaction_starts_a_fresh_conversation_on_the_same_budget_unit(self) -> None:
         captures = self.use_ladder_adapter()

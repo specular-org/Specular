@@ -158,7 +158,7 @@ export SPECULAR_SANDBOX_EXTRA_WRITE="/path/to/source:$HOME/.cache"
 specular run --artifact=/path/to/source "name|owner/repository|language|reference"
 ```
 
-The sandbox is a guardrail, not a security boundary: its default policy restricts writes but leaves reads and network access open. Kiro CLI and Pi do not run in it; they print a warning and run without it. The first sandboxed run copies the default policy to `~/.specular/sandbox.json` unless a policy already exists there or in `.specular/sandbox.json` in the launch directory. Read the [sandbox guide](../scripts/launch/sandbox/README.md) before enabling it or tightening the policy.
+The sandbox is a guardrail, not a security boundary: its default policy restricts writes but leaves reads and network access open. Kiro CLI does not run in it; it prints a warning and runs without it. The first sandboxed run copies the default policy to `~/.specular/sandbox.json` unless a policy already exists there or in `.specular/sandbox.json` in the launch directory. Read the [sandbox guide](../scripts/launch/sandbox/README.md) before enabling it or tightening the policy.
 
 ### First run
 
@@ -598,6 +598,7 @@ specular run [options] "name|owner/repository|language|reference"
 | `--policy-retries=N` | Set provider-policy recovery retries for each phase agent or confirmation turn (default `40`; `0` disables recovery) |
 | `--transient-resumes=N` | Set session resumes after temporary provider or transport failures (default `20`; `0` disables recovery) |
 | `--silence-timeout=MIN` | Stop an agent that prints nothing for `MIN` minutes and resume its session, at most 3 times, but not while a TLC task it started is running (default `70`; `0` disables; `--run-id` may change it) |
+| `--phase-time-limit=PHASE=MIN,...` | Stop the run when a phase has run for `MIN` minutes, for example `harness=120,validate=600`; phases left out have no limit. The time starts again each time the phase starts, such as for each repair round. It includes model checking and rate-limit waits during the phase, and all targets of the run share it. Phase names are those of the [hybrid agent configuration](#hybrid-agent-configuration), plus `incremental` for incremental CI; `validate` does not cover `repair`. With `--run-id`, a new value replaces all earlier limits |
 | `--enable-reviews` | Enable reviews between steps |
 | `--legacy-confirm` | Use one confirmation agent instead of per-finding agents |
 | `--confirm-first=MODE` | Confirm the code-analysis bug candidates before modeling; see [Confirm bugs during code analysis](#confirm-bugs-during-code-analysis) |
