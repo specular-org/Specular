@@ -867,7 +867,7 @@ class PiSandbox(AdapterCase):
         )
         node.chmod(0o755)
 
-    def run_pi(self, work: Path | None = None, **extra: str) -> subprocess.CompletedProcess[str]:
+    def run_pi(self, work: Path | None = None, /, **extra: str) -> subprocess.CompletedProcess[str]:
         work = work or self.cwd
         env = {
             k: v
@@ -996,7 +996,7 @@ class PiSandbox(AdapterCase):
         mine = self.sandbox_dir()
         (mine / "sessions").mkdir()
         (mine / "own.txt").write_text("x")
-        result = self.run_pi(work=other)
+        result = self.run_pi(other)
         self.assertEqual(result.returncode, 0, result.stderr)
         theirs = self.sandbox_dir(work=other)
         self.assertNotEqual(mine, theirs)
@@ -1005,7 +1005,7 @@ class PiSandbox(AdapterCase):
         self.assertFalse(os.path.lexists(theirs / "own.txt"))
         self.assertFalse(os.path.lexists(theirs / "sessions"))
         self.assertEqual(os.readlink(theirs / "settings.json"), str(self.agent / "settings.json"))
-        result = self.run_pi(work=alias)
+        result = self.run_pi(alias)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.pi_dirs(), [str(mine), str(mine / "sessions")])
         self.assertEqual((mine / "own.txt").read_text(), "x")
