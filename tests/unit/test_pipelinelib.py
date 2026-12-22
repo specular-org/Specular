@@ -36,6 +36,7 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 from specular import pipelinelib as pl
 from specular import resumelib
 from specular.adapters.utils.transient import STALL_TIMEOUT_RC
+from specular.ci_workflow import CIPipeline
 from specular.phaselib import Workspace, _logical_cwd
 from specular.resource_summary import RunDetails
 from specular.snapshotlib import SOURCE_MAP, SnapshotError
@@ -1480,6 +1481,26 @@ class TestParsing(TmpCwd):
         self.assertIsNone(resumed.parse_args(["--run-id=existing"]))
         resumed._restore_resume_configuration(saved)
         self.assertEqual(resumed.silence_timeout, 70)
+
+    def test_phase_time_limit_accepts_only_the_phases_of_the_run(self) -> None:
+        for options, value, error in (
+            ([], "harness=120,validate=600,repair=0", None),
+            (["--orchestration=single-session"], "main=600,confirm=60", None),
+            (["--incremental", "--ci-dir=ci"], "incremental=600,confirm=60", None),
+            ([], "main=600", "this run has no phase 'main' (phases: analyze, specgen, harness, validate,"),
+            (["--orchestration=single-session"], "validate=600", "(phases: main, confirm, classify)"),
+            (["--incremental", "--ci-dir=ci"], "validate=600", "(phases: incremental, confirm)"),
+            ([], "600", "must be PHASE=MIN"),
+            ([], "harness=1.5", "must be PHASE=MIN"),
+            ([], "harness=1,harness=2", "names 'harness' twice"),
+        ):
+            with self.subTest(options=options, value=value):
+                p = CIPipeline() if "--incremental" in options else pl.Pipeline()
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = p.parse_args([*options, f"--phase-time-limit={value}", "t|g|l|r"])
+                self.assertEqual(rc, None if error is None else 1, err.getvalue())
+                self.assertIn(error or "", err.getvalue())
 
     def test_invalid_transient_resume_budget_is_rejected_at_parse(self) -> None:
         for value in ("", "-1", "1.5", "bad", "+1"):
@@ -4225,6 +4246,8 @@ class TestDeferredMoves(RRDirCase):
 class TestRunLauncherExitCodes(TmpCwd):
     def _pipeline(self, body: str) -> pl.Pipeline:
         (self.tmp / "fake.sh").write_text(body)
+        for script in ("launch_harness_generation.sh", "launch_spec_validation.sh"):
+            (self.tmp / script).write_text(body)
         p = make_pipeline(["t|g|l|r"])
         self.addCleanup(setattr, pl, "LAUNCH_DIR", pl.LAUNCH_DIR)
         pl.LAUNCH_DIR = self.tmp
@@ -4259,6 +4282,33 @@ class TestRunLauncherExitCodes(TmpCwd):
             out.getvalue(),
         )
         self.assertIn('See "Resuming a Run" in docs/Usage.md.', out.getvalue())
+
+    def test_phase_time_limit_stops_the_phase_and_names_both_ways_on(self) -> None:
+        # The sleep outlives a stop that reaches only the launcher.
+        p = self._pipeline("sleep 10 &\necho $! > child.pid\nwait\n")
+        p.run_id = "my-run"
+        p._resource_phase_key = "phase2_5"
+        p.phase_time_limits = {"harness": 0.01}  # type: ignore[dict-item]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            p._run_launcher("launch_harness_generation.sh", [])
+        self.assertEqual(ctx.exception.code, pl.PHASE_TIME_LIMIT_RC)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.tmp / "child.pid").read_text()), 0)
+        self.assertIn("The harness phase was stopped at its time limit (--phase-time-limit=harness=", out.getvalue())
+        self.assertIn("  specular run --run-id=my-run\n", out.getvalue())
+        self.assertIn("specular run --run-id=my-run --fresh-context --skip-analysis --skip-specgen\n", out.getvalue())
+
+    def test_phase_time_limit_leaves_other_phases_alone(self) -> None:
+        p = self._pipeline("sleep 0.5\n")
+        for limits, script, args in (
+            ({"harness": 0.001}, "launch_spec_validation.sh", []),
+            ({"validate": 0.001}, "launch_spec_validation.sh", ["--repair"]),
+            ({"validate": 0}, "launch_spec_validation.sh", []),
+        ):
+            with self.subTest(limits=limits, args=args):
+                p.phase_time_limits = limits  # type: ignore[assignment]
+                p._run_launcher(script, args)
 
     def test_session_change_names_both_ways_on(self) -> None:
         p = self._pipeline("exit 79\n")
