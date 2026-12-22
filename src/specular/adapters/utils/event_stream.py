@@ -85,6 +85,8 @@ class _LogEvent:
     call_id: object = None
     # The agent finished its turn. A background command can still start another.
     ends_turn: bool = False
+    # The model call behind this message failed, so the CLI may retry it.
+    failed: bool = False
 
 
 class _AnswerCollector:
@@ -98,11 +100,16 @@ class _AnswerCollector:
 
     A call that is only reported once it ended still counts. The end of a known
     call does not, as a background one can end after the answer.
+
+    What a failed model call wrote is dropped: the CLI retries the call, and the
+    new attempt can reach another verdict.
     """
 
     def __init__(self) -> None:
         self._finished: list[str] = []
         self._messages: list[str] = []
+        # How many of these messages came from a model call that succeeded.
+        self._completed = 0
         self._fragments: list[str] = []
         # A streamed message's end may repeat its whole text.
         self._streamed = False
@@ -112,21 +119,30 @@ class _AnswerCollector:
         if event.kind in ("tool", "tool_end"):
             if event.kind == "tool" or event.call_id not in self._calls:
                 self._messages.clear()
+                self._completed = 0
                 self._fragments.clear()
             self._calls.add(event.call_id)
+        elif event.failed:
+            del self._messages[self._completed :]
+            self._fragments.clear()
+            self._streamed = False
         elif event.kind == "text":
             if event.fragment:
                 self._fragments.append(event.text)
-                self._streamed = True
+                # An empty fragment streams nothing, so the end still has the text.
+                self._streamed = self._streamed or bool(event.text)
             else:
                 self._close_message()
                 if not (event.message_end and self._streamed):
                     self._messages.append(event.text)
                 self._streamed = False
+                if event.message_end:
+                    self._completed = len(self._messages)
         if event.ends_turn:
             self._close_message()
             self._finished += self._messages
             self._messages.clear()
+            self._completed = 0
 
     def _close_message(self) -> None:
         self._messages.append("".join(self._fragments))
@@ -283,6 +299,10 @@ def _codex_events(record: object, concise: bool) -> list[_LogEvent]:
     return []
 
 
+def _opencode_step_end(concise: bool, *, failed: bool = False) -> list[_LogEvent]:
+    return [] if concise else [_LogEvent(message_end=True, failed=failed)]
+
+
 def _opencode_events(record: object, concise: bool) -> list[_LogEvent]:
     if not isinstance(record, dict):
         return []
@@ -294,7 +314,12 @@ def _opencode_events(record: object, concise: bool) -> list[_LogEvent]:
             name = error.get("name")
             if not message and isinstance(name, str):
                 message = name
-        return _diagnostic_event("error", message, concise)
+        return [*_diagnostic_event("error", message, concise), *_opencode_step_end(concise, failed=True)]
+    if record.get("type") == "step_start":
+        # A step that never finished failed, and this one retries it.
+        return _opencode_step_end(concise, failed=True)
+    if record.get("type") == "step_finish":
+        return _opencode_step_end(concise)
     part = record.get("part")
     if not isinstance(part, dict):
         return []
@@ -759,14 +784,16 @@ def _pi_events(record: object, concise: bool) -> list[_LogEvent]:
         if terminal_error:
             events = _diagnostic_event("error", terminal_error, concise)
             if not concise:
-                events.append(_LogEvent(message_end=True))
+                events.append(_LogEvent(message_end=True, failed=True))
             return events
         if not concise:
             # Pi usually streams text_delta records first, but some providers
             # populate only the terminal message. The stream handler uses this
             # full text strictly as a fallback when it saw no deltas.
             text = _pi_message_text(message)
-            return [_LogEvent(text=readable(text) if text else "", message_end=True)]
+            # Pi also drops an answer cut off by the length limit and retries it.
+            truncated = message.get("stopReason") == "length"
+            return [_LogEvent(text=readable(text) if text else "", message_end=True, failed=truncated)]
         text = _pi_message_text(message)
         return [_text_event(text, concise=True)] if text else []
     if record_type == "tool_execution_start":

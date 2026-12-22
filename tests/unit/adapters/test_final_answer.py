@@ -418,3 +418,61 @@ def test_agy_tool_call_reported_only_when_it_finished_still_ends_a_note(tmp_path
     done = {"event": "step_update", "step_update": {**update, "tool_info": {"output": "hi"}}}
     records = [*_agy("text", "Checking /home/me/iceberg."), done, *_agy("text", REPORT), *_agy("end", REPORT)]
     assert _run(tmp_path, "agy", records)[1] == REPORT + "\n"
+
+
+def _failed_attempt(adapter: str, how: str) -> list[dict[str, Any]]:
+    """What the CLI printed in a real run when the provider broke off mid-answer and it retried."""
+    if adapter == "opencode":
+        text = {"type": "text", "part": {"type": "text", "text": "VERDICT: CONFIRMED"}}
+        notice = {"retry": {"type": "retry", "attempt": 2, "error": {"message": "overloaded"}}}
+        notice["error"] = {"type": "error", "error": {"name": "APIError", "data": {"message": "overloaded"}}}
+        start = [] if how == "error" else [{"type": "step_start", "part": {"type": "step-start"}}]
+        return [text, *([notice[how]] if how in notice else []), *start]
+    message = {"role": "assistant", "content": [{"type": "text", "text": "VERDICT: CONFIRMED"}], "stopReason": how}
+    delta = {"type": "text_delta", "delta": "VERDICT: CONFIRMED"}
+    return [
+        {"type": "message_update", "assistantMessageEvent": delta},
+        {"type": "message_end", "message": {**message, "errorMessage": "overloaded"}},
+        {"type": "agent_end", "willRetry": True},
+        {"type": "auto_retry_start", "attempt": 1, "errorMessage": "overloaded"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("adapter", "how"),
+    [
+        ("opencode", "retry"),
+        ("opencode", "no notice"),
+        ("opencode", "error"),
+        ("pi", "error"),
+        ("pi", "aborted"),
+        ("pi", "length"),
+    ],
+)
+def test_a_failed_attempt_is_not_part_of_the_answer(tmp_path: Path, adapter: str, how: str) -> None:
+    make = _BUILD[adapter]
+    records = [*make("tool"), *_failed_attempt(adapter, how), *make("text", "It is masked."), *make("end")]
+    log, answer = _run(tmp_path, adapter, records)
+    assert answer == "It is masked.\n"
+    assert "VERDICT: CONFIRMED" in log
+
+
+@pytest.mark.parametrize("adapter", ["opencode", "pi"])
+def test_a_failed_attempt_leaves_the_message_before_it(tmp_path: Path, adapter: str) -> None:
+    make = _BUILD[adapter]
+    how = "retry" if adapter == "opencode" else "error"
+    records = [
+        *make("text", REPORT),
+        *make("end"),
+        *_failed_attempt(adapter, how),
+        *make("text", "The background test also passed."),
+        *make("end"),
+    ]
+    assert _run(tmp_path, adapter, records)[1] == f"{REPORT}\n\nThe background test also passed.\n"
+
+
+def test_pi_empty_fragment_does_not_hide_the_answer(tmp_path: Path) -> None:
+    empty = {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": ""}}
+    log, answer = _run(tmp_path, "pi", [empty, _pi("text", REPORT)[-1], *_pi("end")])
+    assert answer == REPORT + "\n"
+    assert log == REPORT + "\n"
