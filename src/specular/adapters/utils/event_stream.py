@@ -1482,7 +1482,9 @@ def stream_events(
                     continue
                 last_event = ""
                 fragment_active = True
-                if adapter_name in {"pi", "cursor-cli"}:
+                # Cursor's background-task notice only breaks the line: a message
+                # that then arrives whole was not streamed and must be written.
+                if adapter_name in {"pi", "cursor-cli"} and event.kind == "text":
                     pi_message_had_fragments = True
                 write_readable(event.text)
                 line_open = not event.text.endswith("\n")

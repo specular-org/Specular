@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `confirmed-bugs.md` now holds only each agent's final answer. With every agent except Codex, it also showed the agent's work log, such as `running …` and `reading …` lines. The full log is still in the run's `.log` files.
+- Cursor's log no longer leaves out a message that arrives right after a background command finishes.
 - Specular rates each finding once using its impact. Confirmed bugs and their final ratings now appear together in `confirmed-bugs.md`.
 
 ## [1.7.1] - 2026-12-19
