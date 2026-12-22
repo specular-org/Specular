@@ -1091,7 +1091,7 @@ class PiSandbox(AdapterCase):
 
     def test_switching_a_linked_agent_directory_drops_the_old_configuration(self) -> None:
         self.agent.parent.mkdir()
-        for profile, name in (("work", "AGENTS.md"), ("personal", "models.json")):
+        for profile, name in (("profile-a", "AGENTS.md"), ("profile-b", "models.json")):
             directory = self.base / profile
             directory.mkdir()
             (directory / name).write_text("{}")

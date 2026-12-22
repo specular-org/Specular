@@ -88,10 +88,11 @@ def _prepare_sandbox(env: dict[str, str], cwd: str) -> tuple[Path, Path]:
     relative paths in its settings from there. Every configuration entry there is a
     symbolic link to the user's, so Pi reads the same settings, models, extensions
     and skills but cannot change them; links are restored on each launch. The files
-    Pi locks through their real path are links to hard links in ``specular-sandbox/shared`` inside the agent directory, the only other place
-    a run may write: with a hard link per directory, parallel runs would take
-    different locks and could spend the same single-use refresh token. Pi's sessions
-    and logs stay in the sandbox directory.
+    Pi locks through their real path are links to hard links in
+    ``specular-sandbox/shared`` inside the agent directory, the only other place a
+    run may write: with a hard link per directory, parallel runs would take different
+    locks and could spend the same single-use refresh token. Pi's sessions and logs
+    stay in the sandbox directory.
     """
     named = _agent_dir(env)
     named.mkdir(parents=True, exist_ok=True)
