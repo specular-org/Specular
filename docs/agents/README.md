@@ -44,7 +44,7 @@ Each agent runs under the account its CLI is logged into. Only Claude Code can s
 
 ## Sandbox
 
-With `SPECULAR_SANDBOX=on`, the agent and every process it starts run in Specular's agent sandbox, which allows writes only to the workspace and to the paths you add. Agents that have to record their own sessions to run are also allowed to write those records, and nothing else in their configuration; the [sandbox guide](../../scripts/launch/sandbox/README.md) lists them for each agent. [Optional sandbox dependencies](../Usage.md#optional-sandbox-dependencies) explains how to install and configure the sandbox.
+With `SPECULAR_SANDBOX=on`, the agent and every process it starts run in Specular's agent sandbox, which allows writes only to the workspace and to the paths you add. Agents that have to record their own sessions to run are also allowed to write those records, and nothing else in their configuration, except that [Pi](pi.md#sandbox) can also write its credentials; the [sandbox guide](../../scripts/launch/sandbox/README.md) lists them for each agent. [Optional sandbox dependencies](../Usage.md#optional-sandbox-dependencies) explains how to install and configure the sandbox.
 
 ## Resource monitoring
 

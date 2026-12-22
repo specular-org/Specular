@@ -908,9 +908,9 @@ class PiSandbox(AdapterCase):
         return calls
 
     def sandbox_dir(self, agent: Path | None = None, work: Path | None = None) -> Path:
-        real = os.path.realpath(work or self.cwd)
         agent = agent or self.agent
-        return agent.with_name(f"{agent.name}-specular-sandbox-{hashlib.sha256(real.encode()).hexdigest()[:12]}")
+        key = f"{os.path.realpath(agent)}\0{os.path.realpath(work or self.cwd)}"
+        return agent.with_name(f"{agent.name}-specular-sandbox-{hashlib.sha256(key.encode()).hexdigest()[:12]}")
 
     def shared_dir(self, agent: Path | None = None) -> Path:
         return (agent or self.agent) / "specular-sandbox" / "shared"
@@ -1088,6 +1088,18 @@ class PiSandbox(AdapterCase):
         self.assertEqual(
             self.sandbox_calls()[0][3:8], self.writes(self.sandbox_dir(), Path(os.path.realpath(self.agent)))
         )
+
+    def test_switching_a_linked_agent_directory_drops_the_old_configuration(self) -> None:
+        self.agent.parent.mkdir()
+        for profile, name in (("work", "AGENTS.md"), ("personal", "models.json")):
+            directory = self.base / profile
+            directory.mkdir()
+            (directory / name).write_text("{}")
+            self.agent.unlink(missing_ok=True)
+            self.agent.symlink_to(directory)
+            result = self.run_pi()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([path.name for path in Path(self.pi_dirs()[0]).iterdir()], [name])
 
     def test_a_sandbox_directory_replaced_by_a_link_stops_before_launch(self) -> None:
         self.populate(self.agent)

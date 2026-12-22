@@ -80,13 +80,15 @@ def _prepare_sandbox(env: dict[str, str], cwd: str) -> tuple[Path, Path]:
 
     Pi keeps its configuration and its state in one agent directory and takes a
     lock beside its credentials before reading them, so it cannot run with that
-    directory read-only. Sandboxed runs use ``<agent directory>-specular-sandbox-<hash
-    of the real cwd>`` instead, so a run cannot change the sessions or files of runs
-    in other directories. It is beside the agent directory because Pi resolves the
+    directory read-only. Sandboxed runs use ``<agent
+    directory>-specular-sandbox-<hash of the real agent directory and cwd>`` instead,
+    so a run cannot change the sessions or files of runs in other directories, and
+    an agent directory that is a symbolic link can be switched without keeping the
+    old configuration. It is beside the agent directory because Pi resolves the
     relative paths in its settings from there. Every configuration entry there is a
     symbolic link to the user's, so Pi reads the same settings, models, extensions
-    and skills but cannot change them; links are restored on each launch. The files Pi locks through their real path are links to hard links
-    in ``specular-sandbox/shared`` inside the agent directory, the only other place
+    and skills but cannot change them; links are restored on each launch. The files
+    Pi locks through their real path are links to hard links in ``specular-sandbox/shared`` inside the agent directory, the only other place
     a run may write: with a hard link per directory, parallel runs would take
     different locks and could spend the same single-use refresh token. Pi's sessions
     and logs stay in the sandbox directory.
@@ -97,7 +99,7 @@ def _prepare_sandbox(env: dict[str, str], cwd: str) -> tuple[Path, Path]:
         agent = named.resolve(strict=True)
     except RuntimeError as exc:  # A symbolic link loop before Python 3.13.
         raise OSError(str(exc)) from exc
-    digest = hashlib.sha256(os.path.realpath(cwd).encode()).hexdigest()[:12]
+    digest = hashlib.sha256(f"{agent}\0{os.path.realpath(cwd)}".encode()).hexdigest()[:12]
     sandbox = named.with_name(f"{named.name}-{SANDBOX_AGENT_DIR}-{digest}")
     shared = agent / SANDBOX_AGENT_DIR / SHARED_DIR
     for directory in (sandbox, shared):
