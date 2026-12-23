@@ -3962,6 +3962,9 @@ Prerequisites:
         raw = _read_safe_file(work, work / "confirmed-bugs.md")
         previous = snapshot[name]["reports"].get("confirmed-bugs.md")
         publish_confirmation(work, name, without_severity_fields(raw), previous_public=previous)
+        from specular.confirmlib import drop_parallel_results
+
+        drop_parallel_results(work)
 
     def discard_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
         # Legacy confirmation writes directly to the public fallback path.

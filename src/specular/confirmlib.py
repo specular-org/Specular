@@ -5634,6 +5634,18 @@ def _prior_report_catalog(cfg: ConfirmConfig) -> tuple[list[dict[str, Any]], lis
     return catalog, outcomes
 
 
+def drop_parallel_results(work_dir: Path) -> None:
+    """A newer legacy report replaces the parallel candidates and verdicts; repair would prefer them."""
+    spec = work_dir / "spec"
+    for path in (spec / "candidates.json", spec / _CANDIDATE_CACHE):
+        path.unlink(missing_ok=True)
+    root = work_dir / "confirmation"
+    if root.is_dir() and not root.is_symlink():
+        for fdir in root.iterdir():
+            if fdir.is_dir() and not fdir.is_symlink():
+                (fdir / "verdict.json").unlink(missing_ok=True)
+
+
 def _save_imported_verdict(outcome: Outcome) -> None:
     """Materialize legacy report evidence without making it a cache hit."""
     outcome.finding.fdir.mkdir(parents=True, exist_ok=True)
