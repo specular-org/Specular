@@ -564,6 +564,18 @@ class TestCheckOnly(PhaseCase):
                 self.assertEqual(rc, 0, out)
                 self.assertIn(spec["ok"], out)
 
+    def test_each_phase_rejects_unsafe_target_names(self) -> None:
+        outside = self.tmp() / "outside"
+        for spec in PHASES:
+            for target in ("../escape", "a/b", str(outside)):
+                with self.subTest(phase=spec["key"], target=target):
+                    args = ["--check", *([self.artifact_flag()] if spec["artifact"] else []), target]
+                    rc, out = self.run_phase(spec["key"], args)
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn(f"ERROR: unsafe target name: {target!r}", out)
+        self.assertFalse(outside.exists())
+        self.assertFalse((self.run_dir.parent / "escape").exists())
+
     def test_validation_check_remains_a_shallow_preflight(self) -> None:
         spec_dir = self.work_dir() / "spec"
         spec_dir.mkdir(parents=True)
@@ -1560,6 +1572,17 @@ class TestHandoffGate(PhaseCase):
                     self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [])
                     (self.work_dir() / rel).write_text(" \n")
                     self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [(NAME, 1)])
+
+    def test_review_rejects_unsafe_target_name_before_launch(self) -> None:
+        outside = self.tmp() / "outside"
+        self.write_adapter('touch "$0.ran"\n')
+
+        rc, out = self.run_phase("review", ["analysis", f"--agent={self.adapter.stem}", str(outside)])
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR: unsafe target name: {str(outside)!r}", out)
+        self.assertFalse(Path(f"{self.adapter}.ran").exists())
+        self.assertFalse(outside.exists())
 
     def test_disabled_skill_does_not_claim_a_session_or_archive_outputs(self) -> None:
         self.adapter = self.adapter.with_name("codex.sh")

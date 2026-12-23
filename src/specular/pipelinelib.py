@@ -812,6 +812,10 @@ class Pipeline:
         if not self.targets:
             self.targets.append(_logical_cwd().name)  # bash `basename "$PWD"` (logical)
         self._targets_given = targets_given
+        for name in self.extract_names():
+            if not is_safe_target_name(name):
+                print(f"ERROR: unsafe target name: {name!r}", file=sys.stderr)
+                return 1
         if self.findings_from is not None and len(self.targets) != 1:
             print("ERROR: --findings-from supports exactly one target", file=sys.stderr)
             return 1
@@ -1639,6 +1643,9 @@ class Pipeline:
                 raise resumelib.ResumeError("targets differ from this run; pass --fresh-context to change them")
         else:
             self.targets = list(stored_targets)
+        for name in self.extract_names():
+            if not is_safe_target_name(name):
+                raise resumelib.ResumeError(f"unsafe stored target name: {name!r}")
         if self.findings_from is not None and len(self.targets) != 1:
             raise resumelib.ResumeError("stored findings history requires exactly one target")
 

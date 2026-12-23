@@ -178,7 +178,7 @@ specular run \
   "cometbft|cometbft/cometbft|Go|Tendermint BFT"
 ```
 
-Quote the target descriptor, because `|` is special in the shell. Its fields are the output name, the GitHub repository, the primary language, and the reference algorithm or design document.
+Quote the target descriptor, because `|` is special in the shell. Its fields are the output name, the GitHub repository, the primary language, and the reference algorithm or design document. The output name must be a single folder name, without `/` or `..`.
 
 By default Specular works in the `--artifact` checkout itself, and harness generation and bug reproduction may modify it. Add `--keep-original` to work on a private copy instead; see [Output Structure](#output-structure).
 
