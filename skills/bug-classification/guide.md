@@ -61,6 +61,7 @@ The likelihood examples do not cover every system. If a bug does not fit them we
 - Routine actions can still need unlikely timing. If one must land in a short gap between two steps, treat that as a narrow race. A window that stays open for a whole request or timeout is not narrow.
 - A fault and its recovery usually count as one event. Steady use is not an event.
 - Judge what is typical from the evidence, such as defaults, documentation, examples or real callers. Not every system has settings or defaults. Missing information alone does not decide the level. If it leaves real doubt, say so in Conditions.
+- If a bug has several consequences, rate the likelihood of the one that sets its severity.
 - Rate each bug on its own, never relative to the other entries.
 - This is not a probability. Trial counts and the reproduction method describe the test, not real use. A test may control the timing of a wide window, or trigger a rare setup every time.
 - A severe consequence does not raise the likelihood, and a low likelihood does not reduce the severity.
