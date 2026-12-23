@@ -2349,8 +2349,12 @@ def _without_verdict_lines(text: str) -> str:
 def _repro_files(cfg: ConfirmConfig, f: Finding) -> list[Path]:
     # The prompts name `repro/test_bug<ID>_*` relative to the work dir; a worker
     # in its finding directory may resolve that path there instead.
-    dirs = (cfg.ws.work_dir(cfg.name) / "repro", f.fdir / "repro")
-    return [p for d in dirs for p in d.glob(f"test_bug{f.id}_*") if p.is_file()]
+    work = cfg.ws.work_dir(cfg.name)
+    shared = [p for p in (work / "repro").glob(f"test_bug{f.id}_*") if p.is_file()]
+    longer = [d.name for d in (work / "confirmation").glob(f"{f.id}_*") if d.is_dir()]
+    # IDs may contain underscores: a shared test_bugMC-1_2_* belongs to MC-1_2, not MC-1.
+    shared = [p for p in shared if not any(p.name.startswith(f"test_bug{fid}_") for fid in longer)]
+    return shared + [p for p in (f.fdir / "repro").glob(f"test_bug{f.id}_*") if p.is_file()]
 
 
 def _validate_turn_output(f: Finding, status: str | None, text: str) -> str:
