@@ -207,32 +207,18 @@ def severity_report_issue(report: str, confirmed: str, *, require_likelihood: bo
 
 
 _SEVERITY_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*)?severity(?:\*\*)?\s*:", re.I)
-_LIKELIHOOD_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*)?likelihood(?:\*\*)?\s*:", re.I)
-_SEVERITY_RATING = re.compile(r"\bseverity(?:\*\*)?\s*:\s*[*` ]*(?:critical|high|medium|low)\b", re.I)
-# A level followed by a noun, as in "high write contention" or "low-memory mode",
-# describes what the bug needs. A rating ends there or goes on to give its reason.
-_LIKELIHOOD_RATING = re.compile(
-    r"""\blikelihood(?:\*\*)?\s*:\s*[*`\ ]*(?:high|medium|low)\b[*`]*[ \t]*
-    (?:
-        $ | [.,;:!?|()—–]
-        | -+[ \t]
-        | (?:[-/] | (?:to|or|and)[ ]) [ ]*(?:high|medium|low)\b
-        | (?:because|since|as|due|given|when|if|unless|under|with|without|for|in)\b
-    )""",
-    re.I | re.M | re.X,
-)
+# Only a bare level. A line that says more can describe the trigger.
+_LIKELIHOOD_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?\**likelihood\**\s*:[\s*`]*(?:high|medium|low)[\s*`.]*$", re.I)
+_RATING = re.compile(r"\b(?:severity|likelihood)(?:\*\*)?\s*:\s*[*` ]*(?:critical|high|medium|low)\b", re.I)
 
 
 def contains_rating(text: str) -> bool:
     """Identify explicit severity or likelihood labels without treating ordinary words like 'high' as ratings."""
-    return _SEVERITY_RATING.search(text) is not None or _LIKELIHOOD_RATING.search(text) is not None
+    return _RATING.search(text) is not None
 
 
 def without_severity_fields(text: str) -> str:
-    """Drop early ratings from all rounds, preserving fenced reproduction logs.
-
-    A likelihood line without a rating stays, since it can describe the trigger.
-    """
+    """Drop early ratings from all rounds, preserving fenced reproduction logs."""
     lines: list[str] = []
     fence = ""
     for line in text.splitlines(keepends=True):
@@ -242,8 +228,8 @@ def without_severity_fields(text: str) -> str:
                 fence = ""
         elif match := re.match(r"^\s*(`{3,}|~{3,})", line):
             fence = match[1]
-        elif (_SEVERITY_FIELD.match(line) and (contains_rating(line) or "**" in line or "—" in line)) or (
-            _LIKELIHOOD_FIELD.match(line) and contains_rating(line)
+        elif _LIKELIHOOD_FIELD.match(line) or (
+            _SEVERITY_FIELD.match(line) and (contains_rating(line) or "**" in line or "—" in line)
         ):
             continue
         lines.append(line)

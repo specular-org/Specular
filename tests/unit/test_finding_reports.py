@@ -198,15 +198,10 @@ def test_likelihood_line_keeps_code_and_labels_the_caveat_as_limits(tmp_path: Pa
     ("line", "kept"),
     [
         ("- **Likelihood**: High\n", False),
-        ("Likelihood: `low`, since it needs a restart\n", False),
-        ("- **Likelihood:** **Low** (needs a restart)\n", False),
-        ("Likelihood: Medium - needs a restart\n", False),
-        ("Likelihood: Medium-High\n", False),
-        ("Likelihood: low to medium\n", False),
-        ("Likelihood: High because normal use hits it\n", False),
+        ("- **Likelihood:** **Low**.\n", False),
+        ("Likelihood: `medium`\n", False),
+        ("Likelihood: Low (needs a restart)\n", True),
         ("Likelihood: low-memory mode must be enabled.\n", True),
-        ("- **Likelihood**: High write contention is required.\n", True),
-        ("Likelihood: high and sustained load is required.\n", True),
         ("- **Likelihood**: depends on the retry setting, which is off by default\n", True),
         ("The likelihood is high under load.\n", True),
         ("```\nLikelihood: High\n```\n", True),
@@ -216,9 +211,9 @@ def test_early_likelihood_ratings_are_dropped_but_descriptions_stay(line: str, k
     assert without_severity_fields(f"Before.\n{line}After.\n") == f"Before.\n{line if kept else ''}After.\n"
 
 
-def test_only_a_likelihood_rating_counts_as_a_rating() -> None:
+def test_a_likelihood_label_counts_as_a_rating() -> None:
     assert contains_rating("Fails late. Likelihood: Low. Other dispositions")
-    assert not contains_rating("Fails late. Likelihood: low-memory mode must be enabled.")
+    assert not contains_rating("Fails late. The likelihood is low.")
 
 
 def test_empty_conditions_keep_the_severity_of_a_masked_finding(tmp_path: Path) -> None:

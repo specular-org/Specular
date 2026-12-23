@@ -49,8 +49,10 @@ Use the confirmation record to judge what it would take to hit the bug in real u
 | Likelihood | When to assign |
 |---|---|
 | **High** | Normal use can hit it. A common setup and at most one ordinary event are enough, without special timing. |
-| **Medium** | Something more is needed, such as an optional feature, a specific fault, a narrow race, or several events together. |
+| **Medium** | Something more is needed, such as an optional feature, a fault that must hit a particular point, a narrow race, or several events together. |
 | **Low** | An unusual combination is needed, such as a rare setup or input, or several events that must also hit a narrow race. |
+
+To choose between High and Medium, ask whether a typical user would meet the trigger in regular operation. An ordinary event is one the system is expected to handle routinely, such as a clean shutdown, a restart, a brief connection error or a failed call that is retried. A bug that needs only one such event, at any time or within a wide window, is High. It is Medium when the event must hit a particular step or message, last unusually long, or combine with another event.
 
 To choose between Medium and Low, look at what the bug needs beyond normal use. A narrow race with at most one other event, several events with a wide window, or an optional feature with one fault is usually Medium. Use Low when the setup or input is itself rare, or when several events must also hit a narrow race.
 
@@ -155,7 +157,7 @@ Include every entry whose leading canonical Status is `REPRODUCED`, `MASKED`, or
 - the stable finding ID;
 - a short, plain title naming the observable effect and trigger. Prefer about 10 words. Keep conditions that determine who is affected, even if the title needs more words. For example, "A leader stepping down can crash clusters of five or more nodes". Leave code identifiers to the detailed report.
 - the canonical Status, and
-- a `Caveat:` when needed. Prefer about 15 words. Preserve material limits such as configuration, timing, rarity, modifications, incomplete searches and named masks. The Reproduction column links the least assisted successful method to its test. Trial counts belong in the detailed evidence. Keep the conditions that determine applicability in the short title. Omit the caveat if nothing needs qualification.
+- a `Caveat:` when needed. Prefer about 15 words. For `REPRODUCED`, state only the limits of the evidence, such as source modifications, added delays, incomplete searches, or a consequence that was argued but not shown. Leave out what the bug needs, because the Conditions column already says it. For `MASKED` and `ENV_LIMITED`, preserve material limits such as configuration, timing, rarity and named masks. The Reproduction column links the least assisted successful method to its test. Trial counts belong in the detailed evidence. Keep the conditions that determine applicability in the short title. Omit the caveat if nothing needs qualification.
 
 Do not list or describe other dispositions; Specular lists them from the report.
 
