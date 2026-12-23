@@ -1540,6 +1540,28 @@ class TestHandoffGate(PhaseCase):
         self.assertIn("MISSING modeling-brief.md", out)
         self.assertIn("Handoff validation failures:", out)
 
+    def test_zero_adapter_exit_with_empty_brief_fails_the_analysis_handoff(self) -> None:
+        self.write_adapter('printf "\\n" > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
+
+        rc, out = self.run_analysis()
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn("EMPTY modeling-brief.md", out)
+        self.assertIn(f"FAILED  {NAME}: next-phase prerequisites not met", out)
+
+    def test_each_handoff_rejects_an_empty_input(self) -> None:
+        ws = phaselib.Workspace([NAME], artifact=str(self.tmp()))
+        for producer in phaselib.PHASES.values():
+            consumer = phaselib.PHASES.get(producer.next_phase_key or "")
+            if consumer is None or not consumer.handoff_inputs:
+                continue
+            for rel in consumer.handoff_inputs:
+                with self.subTest(handoff=consumer.key, empty=rel), contextlib.redirect_stdout(io.StringIO()):
+                    self.seed(list(consumer.handoff_inputs))
+                    self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [])
+                    (self.work_dir() / rel).write_text(" \n")
+                    self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [(NAME, 1)])
+
     def test_review_rejects_unsafe_target_name_before_launch(self) -> None:
         outside = self.tmp() / "outside"
         self.write_adapter('touch "$0.ran"\n')
