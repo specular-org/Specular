@@ -1,0 +1,26 @@
+digraph "D24" {
+labelloc=t; label="D24";
+"task: not started\nwatch: Held\nwait_lost: not called" [shape=box, peripheries=2];
+"task: running\nwatch: Held\nwait_lost: not called" [shape=box];
+"task: running\nwatch: Held\nwait_lost: in changed().await" [shape=box];
+"task: exiting (died)\nwatch: Held\nwait_lost: not called" [shape=box];
+"task: exiting (died)\nwatch: Held\nwait_lost: in changed().await" [shape=box];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: not called" [shape=box];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: in changed().await" [shape=box];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: status(): read watch" [shape=box];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: status(): read finished bit" [shape=box];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: RETURNED Held" [shape=box, color=red, fontcolor=red, penwidth=2];
+"task: finished (died)\nwatch: Held, sender dropped\nwait_lost: RETURNED Held" [shape=box, color=red, fontcolor=red, penwidth=2];
+"task: not started\nwatch: Held\nwait_lost: not called" -> "task: running\nwatch: Held\nwait_lost: not called" [label="task/driver step"];
+"task: running\nwatch: Held\nwait_lost: not called" -> "task: exiting (died)\nwatch: Held\nwait_lost: not called" [label="task dies"];
+"task: running\nwatch: Held\nwait_lost: not called" -> "task: running\nwatch: Held\nwait_lost: in changed().await" [label="wait_lost step"];
+"task: running\nwatch: Held\nwait_lost: in changed().await" -> "task: exiting (died)\nwatch: Held\nwait_lost: in changed().await" [label="task dies"];
+"task: exiting (died)\nwatch: Held\nwait_lost: not called" -> "task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: not called" [label="task exit step"];
+"task: exiting (died)\nwatch: Held\nwait_lost: not called" -> "task: exiting (died)\nwatch: Held\nwait_lost: in changed().await" [label="wait_lost step"];
+"task: exiting (died)\nwatch: Held\nwait_lost: in changed().await" -> "task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: in changed().await" [label="task exit step"];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: not called" -> "task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: in changed().await" [label="wait_lost step"];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: in changed().await" -> "task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: status(): read watch" [label="wait_lost step"];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: status(): read watch" -> "task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: status(): read finished bit" [label="wait_lost step"];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: status(): read finished bit" -> "task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: RETURNED Held" [label="wait_lost step", color=red, fontcolor=red, penwidth=2];
+"task: exiting (died)\nwatch: Held, sender dropped\nwait_lost: RETURNED Held" -> "task: finished (died)\nwatch: Held, sender dropped\nwait_lost: RETURNED Held" [label="task exit step"];
+}

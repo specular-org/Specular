@@ -43,12 +43,13 @@ COMMANDS: list[tuple[str, str, str]] = [
     ("validate", "launch/launch_spec_validation.sh", "Phase 3 - trace validation + model checking (bug hunting)"),
     ("confirm", "launch/launch_bug_confirmation.sh", "Phase 4a - confirm & reproduce model-checking bugs"),
     ("classify", "launch/launch_bug_classification.sh", "Phase 4b - assign severity tiers to confirmed bugs"),
+    ("diagram", "launch/launch_finding_diagrams.sh", "Draw diagrams for reproduced model-checking findings"),
     ("review", "launch/launch_review.sh", "Run an inter-phase review agent"),
     ("setup", "infra/setup.sh", "Install Specular agent skills + MCP tools"),
 ]
 
 AGENT_COMMANDS = frozenset(
-    {"run", "ci", "batch", "analyze", "specgen", "harness", "validate", "confirm", "classify", "review"}
+    {"run", "ci", "batch", "analyze", "specgen", "harness", "validate", "confirm", "classify", "diagram", "review"}
 )
 
 

@@ -4725,7 +4725,7 @@ def _validate_candidates(
 
 
 def _expected_mc_ids(
-    spec_dir: Path, *, require_complete: bool = False
+    spec_dir: Path, *, require_complete: bool = False, check_counterexamples: bool = True
 ) -> tuple[dict[str, dict[str, Any]] | None, list[str]]:
     """New validation handoffs require a completion flag. Standalone confirmation
     can still read older reports, but must respect an explicit incomplete result."""
@@ -4763,7 +4763,7 @@ def _expected_mc_ids(
                 if not isinstance(finding.get(field), str) or not str(finding[field]).strip():
                     errs.append(f"invalid findings.json: {fid} requires non-empty {field}")
             counterexample = finding.get("counterexample")
-            if isinstance(counterexample, str) and counterexample.strip():
+            if check_counterexamples and isinstance(counterexample, str) and counterexample.strip():
                 raw = Path(counterexample)
                 if raw.is_absolute() or ".." in raw.parts:
                     errs.append(f"invalid findings.json: {fid} counterexample must stay under the work directory")

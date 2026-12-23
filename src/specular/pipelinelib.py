@@ -93,6 +93,7 @@ from specular.phaselib import (
     _wc_l,
 )
 from specular.resource_summary import (
+    DIAGRAMS,
     RESOURCE_INVOCATION_ENV,
     RESOURCE_PHASE_ENV,
     RESOURCE_ROOT_ENV,
@@ -209,14 +210,18 @@ Options:
   --reconfirm-all        Repair loop: confirm every current violation again after each repair, instead of
                          keeping the verdicts the repair did not change
   --enable-reviews        Enable review steps (disabled by default)
+  --enable-diagrams      Draw saved counterexamples before the summary (default: off)
+  --full-diagrams        Enable diagrams and explore the state space for BFS findings.
+                         Simulation and unknown search modes fall back to replay only.
+  --diagram-timeout=N    Time limit in seconds for the entire diagram batch (default: 1200)
   --orchestration=MODE   phased (default): one agent session per phase. single-session (experimental): one
                          main agent session per target performs analysis through validation and repairs,
                          while confirmation and classification keep separate clean contexts; with
                          --skip-analysis it starts at spec generation from the existing Phase 1 outputs.
                          Single-session runs also pin the hard rules and add the working-notes area unless
                          SPECULAR_RULES/SPECULAR_NOTES are set, and reject options they do not support yet
-  --max-parallel=N       Hard limit for concurrent agents. When omitted, ordinary phases run 1 target
-                         agent at a time and per-finding bug confirmation runs up to 4 at a time
+  --max-parallel=N       Hard limit for concurrent agents. Ordinary phases default to 1 target at a time.
+                         Per-finding confirmation and diagrams default to 4 findings at a time.
   --max-turns=N          Max agent turns (default: 0 = unlimited)
   --policy-retries=N     Policy-block recovery retries after the initial attempt (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes after the initial attempt (default: 20; 0 disables)
@@ -497,6 +502,9 @@ class Pipeline:
         self._repair_loop_targets: list[str] = []
         self.skip_reviews = True
         self._enable_reviews_given = False
+        self.enable_diagrams = False
+        self.full_diagrams = False
+        self.diagram_timeout: str | None = None
         # Phased unless --orchestration=single-session is requested (parse_args)
         # or restored from a single-session run's configuration.
         self.orchestration = "phased"
@@ -631,6 +639,15 @@ class Pipeline:
             elif arg == "--enable-reviews":
                 self.skip_reviews = False
                 self._enable_reviews_given = True
+            elif arg in ("--enable-diagrams", "--full-diagrams"):
+                self.enable_diagrams = True
+                self.full_diagrams |= arg == "--full-diagrams"
+            elif arg.startswith("--diagram-timeout="):
+                seconds = arg.split("=", 1)[1]
+                if not re.fullmatch(r"[1-9][0-9]{0,8}", seconds):
+                    print("ERROR: --diagram-timeout requires a positive number of seconds", file=sys.stderr)
+                    return 1
+                self.diagram_timeout = seconds
             elif arg.startswith("--orchestration="):
                 mode = arg.split("=", 1)[1]
                 if mode not in ORCHESTRATION_MODES or self._orchestration_requested is not None:
@@ -1328,6 +1345,9 @@ class Pipeline:
             "confirm_debate": self.confirm_debate,
             "max_repair_rounds": self.max_repair_rounds,
             "skip_reviews": self.skip_reviews,
+            **({"enable_diagrams": True} if self.enable_diagrams else {}),
+            **({"full_diagrams": True} if self.full_diagrams else {}),
+            **({"diagram_timeout": self.diagram_timeout} if self.diagram_timeout else {}),
             "targets": list(self.targets),
             "artifact": self.artifact,
             "findings_from": str(self.findings_from) if self.findings_from else None,
@@ -1580,6 +1600,22 @@ class Pipeline:
                 raise resumelib.ResumeError("this run uses a different review mode; pass --fresh-context to change it")
         else:
             self.skip_reviews = stored_skip_reviews
+
+        stored_diagrams = raw.get("enable_diagrams", False)
+        if not isinstance(stored_diagrams, bool):
+            raise resumelib.ResumeError("invalid stored enable_diagrams")
+        stored_full = raw.get("full_diagrams", False)
+        stored_timeout = raw.get("diagram_timeout")
+        if not isinstance(stored_full, bool):
+            raise resumelib.ResumeError("invalid stored full_diagrams")
+        if stored_timeout is not None and (
+            not isinstance(stored_timeout, str) or not re.fullmatch(r"[1-9][0-9]{0,8}", stored_timeout)
+        ):
+            raise resumelib.ResumeError("invalid stored diagram_timeout")
+        if not self.enable_diagrams:
+            self.enable_diagrams = stored_diagrams
+            self.full_diagrams = stored_full
+        self.diagram_timeout = self.diagram_timeout or stored_timeout
 
         stored_max_parallel = raw.get("max_parallel")
         if stored_max_parallel is not None and not isinstance(stored_max_parallel, str):
@@ -2653,6 +2689,7 @@ class Pipeline:
                 run_details={name: self._summary_run_details(name) for name in targets},
                 validation_limits=self._summary_validation_limits(),
                 findings_summary_enabled=self._summary_findings_enabled(),
+                diagrams_enabled=self.enable_diagrams,
             )
             restarted = participants if self.fresh_context else ()
             tracker.initialize(resume=self.run_dir is not None, restart_names=restarted)
@@ -4214,6 +4251,31 @@ class Pipeline:
             self._phase_args(self.extract_names(), with_artifact=False, phase="classify"),
         )
 
+    def run_diagrams(self) -> None:
+        """Account for the optional batch separately from the pipeline total."""
+        names = self.extract_names()
+        args = self._phase_args(names, with_artifact=False)
+        # A diagram gets one attempt. Keep the dry-run command consistent with the launcher.
+        args = [arg for arg in args if not arg.startswith(("--policy-retries=", "--transient-resumes="))]
+        if self.full_diagrams:
+            args.append("--full")
+        if self.diagram_timeout:
+            args.append(f"--diagram-timeout={self.diagram_timeout}")
+        try:
+            with self.resource_phase(DIAGRAMS.key, names):
+                self._phase(
+                    "FINDING DIAGRAMS (optional)",
+                    "launch_finding_diagrams.sh",
+                    args,
+                )
+        except SystemExit as exc:
+            # Preserve interrupts and session-control exits from the shared launcher.
+            if exc.code not in (1, _quota.RATE_LIMIT_RC):
+                raise
+            log(f"WARNING: finding diagrams incomplete (exit {exc.code}). Continuing with the summary.")
+        except OSError as exc:
+            log(f"WARNING: cannot launch finding diagrams ({exc}). Continuing with the summary.")
+
     def repair_loop_state_path(self) -> Path:
         if self.run_dir is not None:
             return self.run_dir / "repair-loop.json"
@@ -4967,6 +5029,8 @@ class Pipeline:
                 log(f"ERROR: pipeline cannot complete with unfinished conversation(s) in {phases}")
                 return 1
 
+        if self.enable_diagrams and self.confirm_first != "only":
+            self.run_diagrams()
         self.generate_summary()
         self._complete_resource_summaries(names)
         self.refresh_output_indexes()

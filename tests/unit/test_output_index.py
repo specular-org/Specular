@@ -251,6 +251,51 @@ class TestTargetIndex(OutputIndexCase):
                 self.assertNotIn("Working notes", rendered)
                 self.assertNotIn("- TLA+ models:", rendered)
 
+    def test_diagram_links_only_include_validated_workspace_files(self) -> None:
+        from specular import diagramlib, resource_summary
+
+        work_dir = self.root / ".specular-output"
+        work_dir.mkdir()
+        resource_summary.publish_confirmation(
+            work_dir,
+            "demo",
+            "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n| 1 | MC-5 | REPRODUCED | yes |\n\n"
+            "## Entry 1: Cancelled task keeps retrying\n",
+        )
+        self.write(
+            work_dir,
+            "spec/findings.json",
+            '{"workflow_complete":true,"findings":[{"id":"MC-5","source":"model-checking","invariant":"Safe",'
+            '"config":"MC.cfg","counterexample":"spec/output/trace.txt"}]}',
+        )
+        for name in ("MC.tla", "base.tla", "MC.cfg", "output/trace.txt"):
+            self.write(work_dir / "spec", name)
+        (task,) = diagramlib.load_diagram_tasks(work_dir)
+        workspace = diagramlib.prepare_workspace(task)
+        caption = self.write(workspace, "CAPTION.md")
+        picture = self.write(workspace, "final/main graph.png")
+        self.write(workspace, "final/main graph.dot")
+        self.write(workspace, "intermediate.png")
+        before = oi.render_target_index("demo", work_dir)
+        self.assertNotIn("## Finding Diagrams", before)
+
+        with mock.patch.object(diagramlib, "validate_diagram", return_value=[picture]):
+            diagramlib.validate_and_record_diagram(task, "done")
+        with mock.patch.object(Path, "rglob", side_effect=AssertionError("recursive scan attempted")):
+            rendered = oi.render_target_index("demo", work_dir)
+        self.assertIn("## Finding Diagrams", rendered)
+        self.assertNotIn(".confirmed-bugs.md", rendered)
+        bug = "[Bug 1](confirmed-bugs.md#bug-1-cancelled-task-keeps-retrying)"
+        self.assertEqual(rendered.count(bug), 2)
+        self.assertIn(
+            f"| {bug} (Trace) | [Diagram](diagrams/MC-5/trace/workspace/final/main%20graph.png) | "
+            "[Caption](diagrams/MC-5/trace/workspace/CAPTION.md) |",
+            rendered,
+        )
+        self.assertNotIn("intermediate.png", rendered)
+        caption.write_text("changed after validation")
+        self.assertEqual(oi.render_target_index("demo", work_dir), before)
+
     def test_finding_rows_without_a_report_are_naturally_sorted_and_link_evidence(self) -> None:
         work_dir = self.root / ".specular-output"
         self.write(work_dir, "confirmation/MC-2/investigation.md")

@@ -84,6 +84,7 @@ from specular.resource_summary import (
     invalidate_summary,
     publish_classified_report,
     publish_confirmation,
+    publish_diagram_summary,
     publish_findings_summary,
     write_unrated_report,
 )
@@ -4195,6 +4196,152 @@ Prerequisites:
         return self._monitor(ws, "bug-confirmation.log", "  Monitor: tail -f */bug-confirmation.log")
 
 
+class FindingDiagramsPhase(Phase):
+    key = "finding_diagrams"
+    title = "Specular — Finding Diagrams (optional)"
+    accepts_artifact = False
+    _preview = True
+    usage = r"""
+Draw diagrams for reproduced model-checking findings in an existing .specular-output.
+
+Usage:
+  specular diagram [options] [name ...]
+  specular diagram guava --finding=MC-6 --dry-run
+
+Options:
+  --full              Add state-space exploration for BFS findings (default: replay only).
+                      Simulation and unknown search modes fall back to replay only.
+  --diagram-timeout=N  Time limit in seconds for the entire diagram batch (default: 1200)
+  --finding=ID        Select one reproduced model-checking finding (default: all)
+  --check             Check the selected inputs, Java, TLC and Graphviz
+  --dry-run           List selected findings and output paths without running agents
+  --max-parallel=N    Max concurrent findings (default: 4)
+  --max-turns=N       Max agent turns (default: 0 = unlimited)
+  --agent=NAME        Agent adapter (default: claude-code)
+  --model=NAME        Model forwarded to the selected adapter
+  --effort=LEVEL      Reasoning effort forwarded to the selected adapter
+  --claude-alias=NAME Claude CLI profile (default: claude)
+  --codex-profile=NAME  Codex config profile (codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (agy only)
+
+Outputs go to .specular-output/diagrams/<finding-id>/<mode>/.
+Repeat runs skip validated diagrams and restart incomplete ones for the selected mode.
+"""
+
+    def parse_flag(self, arg: str, extra: dict[str, str | bool]) -> bool:
+        if arg == "--full":
+            extra["full"] = True
+            return True
+        if arg.startswith("--diagram-timeout="):
+            seconds = arg.split("=", 1)[1]
+            if not re.fullmatch(r"[1-9][0-9]{0,8}", seconds):
+                return False
+            extra["diagram_timeout"] = seconds
+            return True
+        if not arg.startswith("--finding=") or "finding" in extra or arg == "--finding=":
+            return False
+        extra["finding"] = arg.removeprefix("--finding=")
+        return True
+
+    def default_max_parallel(self, extra: dict[str, str | bool]) -> int:
+        return 4
+
+    def run(self, argv: list[str]) -> int:
+        # Previews inspect every input. Live runs isolate input failures in each worker.
+        self._preview = "--check" in argv or "--dry-run" in argv
+        # Each finding has a single attempt, including when invoked from a shared launcher.
+        return super().run([*argv, "--policy-retries=0", "--transient-resumes=0"])
+
+    def check(self, ws: Workspace, names: list[str]) -> bool:
+        from specular.diagramlib import check_diagram_tools, plan_diagram, preview_diagrams
+
+        if any(not is_safe_target_name(name) for name in names):
+            print("ERROR: expected a project name for each target")
+            return False
+        try:
+            check_diagram_tools()
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}")
+            return False
+        if not self._preview:
+            return True
+
+        finding_id = str(ws.opts["finding"]) if "finding" in ws.opts else None
+        full = bool(ws.opts.get("full"))
+        ok = True
+        for name in names:
+            try:
+                tasks = preview_diagrams(ws.work_dir(name), finding_id)
+            except (OSError, ValueError) as exc:
+                print(f"  {name}: {exc}")
+                ok = False
+                continue
+            print(f"  {name}: {len(tasks)} reproduced model-checking finding(s)")
+            for task in tasks:
+                task, message, _ = plan_diagram(task, full)
+                print(f"    [{task.finding_id}] {message}: {task.config} -> {task.output_dir}")
+        return ok
+
+    def run_alternate(
+        self,
+        ws: Workspace,
+        names: list[str],
+        *,
+        adapter: Path,
+        claude_alias: str,
+        max_parallel: int,
+        max_turns: str,
+        dry_run: bool,
+    ) -> int:
+        from specular.diagramlib import DiagramConfig, run_parallel_diagrams
+
+        timeout = int(ws.opts.get("diagram_timeout", "1200"))
+        print(f"Diagram batch time limit: {timeout}s")
+        if dry_run:
+            print(f"[DRY RUN] Adapter: {adapter.stem}. No workspaces created.")
+            return 0
+        cfg = DiagramConfig(
+            adapter=adapter,
+            model=self._model,
+            effort=self._effort,
+            codex_profile=self._codex_profile,
+            claude_alias=claude_alias,
+            max_turns=max_turns,
+            agy_project=self._agy_project,
+            max_parallel=max_parallel,
+            full=bool(ws.opts.get("full")),
+            timeout=timeout,
+            deadline=time.monotonic() + timeout,
+        )
+        finding_id = str(ws.opts["finding"]) if "finding" in ws.opts else None
+        failures: list[tuple[str, int]] = []
+        for name in names:
+            work_dir = ws.work_dir(name)
+            print(f"  {name}: {work_dir / 'diagrams'}")
+            _resource_start_target(name, work_dir)
+            started = time.monotonic()
+            try:
+                batch = run_parallel_diagrams(cfg, work_dir, finding_id)
+            finally:
+                _resource_finish_target(name)
+            if _RESOURCE_RECORDER is None:
+                records = {
+                    r.task.output_dir.relative_to(work_dir / "diagrams").as_posix(): r.usage
+                    for r in batch.results
+                    if r.usage is not None
+                }
+                try:
+                    publish_diagram_summary(name, work_dir, records, time.monotonic() - started)
+                except (OSError, ValueError) as exc:
+                    print(f"WARNING: resource summary for {name}: {exc}", file=sys.stderr)
+            if batch.error or any(r.returncode != quota.RATE_LIMIT_RC for r in batch.failed):
+                failures.append((name, 1))
+            if any(r.returncode == quota.RATE_LIMIT_RC for r in batch.failed):
+                failures.append((name, quota.RATE_LIMIT_RC))
+                break
+        return self._failure_code(failures)
+
+
 class ReviewPhase(Phase):
     """Inter-phase review agent (used by launch_pipeline.sh between phases; off by
     default). The outlier: args are `<phase> <name...>`, no --dry-run/--check, an
@@ -4918,6 +5065,7 @@ PHASES: dict[str, Phase] = {
         BugClassificationPhase(),
         SpecValidationPhase(),
         BugConfirmationPhase(),
+        FindingDiagramsPhase(),
         ReviewPhase(),
     ]
 }

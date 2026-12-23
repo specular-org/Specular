@@ -21,6 +21,9 @@ from specular.pipelinelib import Pipeline
 from specular.resumelib import ResumeError
 
 PHASE_FLAGS = (
+    "--enable-diagrams",
+    "--full-diagrams",
+    "--diagram-timeout=30",
     "--legacy-confirm",
     "--max-repair-rounds=1",
 )

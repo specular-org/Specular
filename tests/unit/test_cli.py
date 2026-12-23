@@ -46,6 +46,7 @@ commands:
   validate   Phase 3 - trace validation + model checking (bug hunting)
   confirm    Phase 4a - confirm & reproduce model-checking bugs
   classify   Phase 4b - assign severity tiers to confirmed bugs
+  diagram    Draw diagrams for reproduced model-checking findings
   review     Run an inter-phase review agent
   setup      Install Specular agent skills + MCP tools
 

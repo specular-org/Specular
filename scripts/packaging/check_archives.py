@@ -23,6 +23,7 @@ INPUTS = (
     "tools/cfa/src/main",
     "tools/cfa/pom.xml",
     "tools/context_control",
+    "tools/finding_diagrams",
     "tools/tlc_tools",
     "tools/trace_debugger",
     "tools/inv_checking_tool",

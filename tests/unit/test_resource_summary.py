@@ -11,6 +11,7 @@ from unittest import mock
 
 from specular import finding_reports, summary_view
 from specular.resource_summary import (
+    DIAGRAMS,
     FINDINGS_SUMMARY_FILENAME,
     INVOCATION_DIRNAME,
     PHASES,
@@ -19,9 +20,11 @@ from specular.resource_summary import (
     ResourceInvocationRecorder,
     ResourceSummaryTracker,
     RunDetails,
+    UsageRecord,
     _confirmation_finding_statuses,
     findings_fragment_issue,
     invalidate_summary,
+    publish_diagram_summary,
 )
 
 
@@ -90,6 +93,7 @@ class ResourceSummaryCase(unittest.TestCase):
         run_details: RunDetails | dict[str, RunDetails] | None = None,
         validation_limits: tuple[str, ...] = (),
         findings_summary_enabled: bool = True,
+        diagrams_enabled: bool = False,
     ) -> ResourceSummaryTracker:
         return ResourceSummaryTracker(
             targets or {"demo": self.work_dir},
@@ -100,6 +104,7 @@ class ResourceSummaryCase(unittest.TestCase):
             run_details=run_details,
             validation_limits=validation_limits,
             findings_summary_enabled=findings_summary_enabled,
+            diagrams_enabled=diagrams_enabled,
         )
 
     def recorder(self, phase: str, invocation_id: str) -> ResourceInvocationRecorder:
@@ -133,6 +138,66 @@ class ResourceSummaryCase(unittest.TestCase):
     @staticmethod
     def summary(work_dir: Path) -> str:
         return (work_dir / SUMMARY_FILENAME).read_text()
+
+
+class TestDiagramUsage(ResourceSummaryCase):
+    def test_diagrams_are_below_total_and_do_not_change_it_on_resume(self) -> None:
+        tracker = self.tracker(diagrams_enabled=True)
+        tracker.initialize(resume=False)
+        for i, phase in enumerate(PHASES):
+            key = f"{i:032x}"
+            recorder = self.recorder(phase.key, key)
+            recorder.start_target("demo", self.work_dir)
+            recorder.finish_target("demo")
+            tracker.capture_invocation(phase.key, ["demo"], key)
+        tracker.complete_run()
+        before = self.summary(self.work_dir)
+        usage = tracker.usage("demo")
+        self.assertIn("| **Total** |", before)
+        self.assertNotIn(DIAGRAMS.label, before)
+
+        key = "d" * 32
+        recorder = self.recorder(DIAGRAMS.key, key)
+        with mock.patch("specular.resource_summary.time.monotonic", side_effect=[10.0, 100.0]):
+            recorder.start_target("demo", self.work_dir)
+            for i, cost in enumerate((0.5, None)):
+                mode = ("trace", "full")[i]
+                path = f"diagrams/MC-1/{mode}/diagram.usage.json"
+                recorder.note_agent(self.work_dir, self.work_dir / path)
+                self.write_json(self.work_dir, path, _normalized(session=str(i), tokens=200, cached=75, cost=cost))
+            recorder.finish_target("demo")
+        tracker.capture_invocation(DIAGRAMS.key, ["demo"], key)
+        row = "| Finding diagrams (optional) | 1m 30s | 400 total (150 cached) | N/A |"
+        after = self.summary(self.work_dir)
+        total = next(line for line in before.splitlines() if line.startswith("| **Total** |"))
+        self.assertEqual(after, before.replace(total, f"{total}\n{row}"))
+        self.assertEqual(tracker.usage("demo"), usage)
+        self.tracker(diagrams_enabled=True).initialize(resume=True)
+        self.assertEqual(self.summary(self.work_dir), after)
+        self.tracker().initialize(resume=True)
+        self.assertEqual(self.summary(self.work_dir), before)
+
+    def test_interrupted_diagrams_leave_the_pipeline_status_and_usage_alone(self) -> None:
+        tracker = self.tracker(diagrams_enabled=True)
+        tracker.initialize(resume=False)
+        tracker.complete_run()
+        key = "f" * 32
+        self.recorder(DIAGRAMS.key, key).start_target("demo", self.work_dir)
+        tracker.capture_invocation(DIAGRAMS.key, ["demo"], key)
+        self.assertIsNone(tracker.usage("demo"))
+        self.assertIn("Run status: **Complete**", self.summary(self.work_dir))
+        self.assertFalse(self.state(self.work_dir)["history_incomplete"])
+
+    def test_standalone_diagrams_preserve_the_existing_report(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        before = self.summary(self.work_dir)
+        record = UsageRecord("claude-code", None, 120, 80, 0.25, True)
+        publish_diagram_summary("demo", self.work_dir, {"MC-1": record}, 8.0)
+        row = "| Finding diagrams (optional) | 8s | 120 total (80 cached) | $0.25 |\n"
+        after = self.summary(self.work_dir)
+        self.assertIn(row, after)
+        self.assertEqual(after.replace(row, ""), before)
 
 
 class TestPolicyRecoverySummary(ResourceSummaryCase):

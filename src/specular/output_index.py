@@ -166,8 +166,7 @@ def _natural_key(name: str) -> list[tuple[int, int | str]]:
     return [(0, int(part)) if part.isdigit() else (1, part) for part in re.split(r"(\d+)", name)]
 
 
-def _confirmation_rows(work_dir: Path) -> list[str]:
-    """A file directory, independent of classification and the summary fragment."""
+def _finding_links(work_dir: Path) -> dict[str, str]:
     links: dict[str, str] = {}
     report = record_path(work_dir, CONFIRMATION)
     if _is_file_under(work_dir, report):
@@ -185,6 +184,11 @@ def _confirmation_rows(work_dir: Path) -> list[str]:
                     f.id: summary_view.entry_link(f) if f.status == "REPRODUCED" or f.ci_detail else f.label
                     for f in view.findings
                 }
+    return links
+
+
+def _confirmation_rows(work_dir: Path, links: dict[str, str]) -> list[str]:
+    """A file directory, independent of classification and the summary fragment."""
     root = work_dir / "confirmation"
     ids = set(links)
     if _is_dir_under(work_dir, root):
@@ -211,6 +215,25 @@ def _confirmation_rows(work_dir: Path) -> list[str]:
         ]
         if fid in links or any(cell != _NONE for cell in cells):
             rows.append("| " + " | ".join([links.get(fid, f"Evidence {len(rows) + 1}"), *cells]) + " |")
+    return rows
+
+
+def _diagram_rows(work_dir: Path, finding_links: dict[str, str]) -> list[str]:
+    if not _is_dir_under(work_dir, work_dir / "diagrams"):
+        return []
+    from specular.diagramlib import validated_diagrams
+
+    rows = []
+    for finding_id, pictures, caption in validated_diagrams(work_dir):
+        links = " · ".join(
+            _link("Diagram" if len(pictures) == 1 else f"Diagram {i}", picture, work_dir)
+            for i, picture in enumerate(pictures, start=1)
+        )
+        label = finding_links.get(finding_id, _markdown_text(finding_id))
+        mode = caption.parent.parent.name
+        if mode in ("trace", "full"):
+            label += f" ({mode.title()})"
+        rows.append(f"| {label} | {links} | {_link('Caption', caption, work_dir)} |")
     return rows
 
 
@@ -303,7 +326,8 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
     if validation:
         lines += ["", "## Validation", "", *validation]
 
-    evidence = _confirmation_rows(work_dir)
+    finding_links = _finding_links(work_dir)
+    evidence = _confirmation_rows(work_dir, finding_links)
     if evidence:
         lines += [
             "",
@@ -312,6 +336,17 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
             "| Finding | Investigation | Reproduction | Logs | Discussion |",
             "|---|---|---|---|---|",
             *evidence,
+        ]
+
+    diagram_rows = _diagram_rows(work_dir, finding_links)
+    if diagram_rows:
+        lines += [
+            "",
+            "## Finding Diagrams",
+            "",
+            "| Finding | Diagram | Description |",
+            "|---|---|---|",
+            *diagram_rows,
         ]
 
     diagnostics: list[str] = []

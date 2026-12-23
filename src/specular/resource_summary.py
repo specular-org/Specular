@@ -84,6 +84,9 @@ PHASE_BY_KEY[INCREMENTAL_PHASE.key] = INCREMENTAL_PHASE
 # Single-session orchestration runs Phases 1-3 and their repairs in one main session.
 MAIN_PHASE = PhaseDefinition("main", "Main session (Phases 1-3)", ("main.usage.json",))
 PHASE_BY_KEY[MAIN_PHASE.key] = MAIN_PHASE
+# Record diagrams like any other invocation, but keep them out of PHASES and usage_totals().
+DIAGRAMS = PhaseDefinition("diagrams", "Finding diagrams (optional)", ())
+PHASE_BY_KEY[DIAGRAMS.key] = DIAGRAMS
 
 _TURN_USAGE_RE = re.compile(r"^turn[0-9]{2}_(?:A|B|A-repair|A-issue|A-verdict|B-verdict)\.usage\.json$")
 CLASSIFICATION_SKIPPED_LIMIT = "Final findings reporting was skipped."
@@ -234,10 +237,9 @@ class TargetState:
     target: str
     run_complete: bool = False
     history_incomplete: bool = False
-    # The main-session phase is recorded only once observed, so phased state
-    # files keep their existing shape.
+    # Optional entries appear only when observed.
     phases: dict[str, PhaseState] = field(
-        default_factory=lambda: {key: PhaseState() for key in PHASE_BY_KEY if key != MAIN_PHASE.key}
+        default_factory=lambda: {phase.key: PhaseState() for phase in (*PHASES, INCREMENTAL_PHASE)}
     )
     invocation_signatures: dict[str, str] = field(default_factory=dict)
     sessions: dict[str, SessionState] = field(default_factory=dict)
@@ -288,8 +290,9 @@ class TargetState:
         phases["incremental"] = (
             PhaseState.from_object(phases_data["incremental"]) if "incremental" in phases_data else PhaseState()
         )
-        if MAIN_PHASE.key in phases_data:
-            phases[MAIN_PHASE.key] = PhaseState.from_object(phases_data[MAIN_PHASE.key])
+        for optional in (MAIN_PHASE, DIAGRAMS):
+            if optional.key in phases_data:
+                phases[optional.key] = PhaseState.from_object(phases_data[optional.key])
         configuration = _string_mapping(data.get("configuration")) or {}
         return cls(
             target=expected_target,
@@ -542,6 +545,7 @@ class ResourceSummaryTracker:
         run_details: RunDetails | Mapping[str, RunDetails] | None = None,
         validation_limits: Iterable[str] = (),
         findings_summary_enabled: bool = True,
+        diagrams_enabled: bool = False,
     ) -> None:
         self._targets = {name: Path(os.path.abspath(path)) for name, path in targets.items()}
         self._output_root = Path(os.path.abspath(output_root))
@@ -557,6 +561,7 @@ class ResourceSummaryTracker:
             limit for limit in validation_limits if isinstance(limit, str) and limit.strip()
         )
         self._findings_summary_enabled = findings_summary_enabled
+        self._diagrams_enabled = diagrams_enabled
         self._states: dict[str, TargetState] = {}
 
     def initialize(self, resume: bool, *, restart_names: Iterable[str] = ()) -> None:
@@ -777,7 +782,8 @@ class ResourceSummaryTracker:
                 self._mark_incomplete(state, phase)
                 state.invocation_signatures[invocation_id] = signature
             return
-        state.run_complete = False
+        if phase != DIAGRAMS.key:
+            state.run_complete = False
         if record["status"] == "active":
             self._mark_incomplete(state, phase)
         else:
@@ -788,6 +794,8 @@ class ResourceSummaryTracker:
     def _mark_incomplete(state: TargetState, phase: str) -> None:
         state.phases.setdefault(phase, PhaseState()).runtime_incomplete = True
         state.phases[phase].usage_incomplete = True
+        if phase == DIAGRAMS.key:
+            return
         state.history_incomplete = True
         state.run_complete = False
 
@@ -797,6 +805,8 @@ class ResourceSummaryTracker:
         phase: str,
         record: dict[str, object],
     ) -> None:
+        if phase == DIAGRAMS.key and not record["usage"] and record["usage_complete"] is True:
+            return  # No diagram agent was started for this target.
         phase_state = state.phases.setdefault(phase, PhaseState())
         elapsed = _nonnegative_float(record.get("elapsed_seconds"))
         assert elapsed is not None
@@ -830,7 +840,11 @@ class ResourceSummaryTracker:
         if not record.complete:
             phase_state.usage_incomplete = True
 
-        if record.agent == "codex" and record.total_tokens is not None and record.cost_usd is None:
+        if (
+            (phase == DIAGRAMS.key or record.agent == "codex")
+            and record.total_tokens is not None
+            and record.cost_usd is None
+        ):
             phase_state.cost_unavailable = True
 
         cumulative_session = record.agent in {"codex", "copilot-cli"} and record.session_id is not None
@@ -909,6 +923,7 @@ class ResourceSummaryTracker:
                 render_summary(
                     state,
                     work_dir=work_dir,
+                    diagrams_enabled=self._diagrams_enabled,
                 ),
             )
         except (OSError, UnicodeError, ValueError) as exc:
@@ -1011,36 +1026,65 @@ def publish_classified_report(work: Path, name: str, confirmed: str, ratings: st
     (work / "bug-severity.md").unlink(missing_ok=True)
 
 
+def _standalone_state(target_name: str, target: Path) -> TargetState:
+    state_path = target / STATE_FILENAME
+    try:
+        state_path.lstat()
+    except FileNotFoundError:
+        if (target / SUMMARY_FILENAME).exists():
+            raise ValueError(f"cannot rebuild the existing summary without {state_path}") from None
+        return TargetState(target=target_name)
+    try:
+        document = json.loads(_read_safe_file(target, state_path))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid resource summary state: {state_path}") from exc
+    state = TargetState.from_object(document, target_name)
+    if state is None:
+        raise ValueError(f"invalid resource summary state: {state_path}")
+    return state
+
+
+def _publish_standalone(state: TargetState, target: Path, *, diagrams_enabled: bool = False) -> None:
+    _atomic_write(target, target / STATE_FILENAME, json.dumps(state.to_object(), indent=2, sort_keys=True) + "\n")
+    summary = render_summary(state, work_dir=target, diagrams_enabled=diagrams_enabled)
+    _atomic_write(target, target / SUMMARY_FILENAME, summary)
+
+
 def publish_findings_summary(target_name: str, work_dir: Path, output_root: Path) -> None:
     """Rebuild one summary after standalone final reporting succeeds."""
     root = Path(os.path.abspath(output_root))
     target = Path(os.path.abspath(work_dir))
     invalidate_summary(target, root)
-    state_path = target / STATE_FILENAME
-    try:
-        state_path.lstat()
-    except FileNotFoundError:
-        state = TargetState(target=target_name)
-    else:
-        document: object
-        try:
-            document = json.loads(_read_safe_file(target, state_path))
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"invalid resource summary state: {state_path}") from exc
-        loaded_state = TargetState.from_object(document, target_name)
-        if loaded_state is None:
-            raise ValueError(f"invalid resource summary state: {state_path}")
-        state = loaded_state
+    state = _standalone_state(target_name, target)
     state.findings_summary_enabled = True
     state.validation_limits = tuple(limit for limit in state.validation_limits if limit != CLASSIFICATION_SKIPPED_LIMIT)
-    _atomic_write(target, state_path, json.dumps(state.to_object(), indent=2, sort_keys=True) + "\n")
-    _atomic_write(target, target / SUMMARY_FILENAME, render_summary(state, work_dir=target))
+    _publish_standalone(state, target, diagrams_enabled=DIAGRAMS.key in state.phases)
+
+
+def publish_diagram_summary(
+    name: str, work_dir: Path, records: Mapping[str, UsageRecord], elapsed_seconds: float | None
+) -> None:
+    """Add a standalone diagram batch without changing the target's completion status."""
+    if not records:
+        return
+    state = _standalone_state(name, work_dir)
+    diagrams = state.phases.setdefault(DIAGRAMS.key, PhaseState())
+    if elapsed_seconds is not None:
+        diagrams.runtime_seconds += elapsed_seconds
+        diagrams.runtime_observed = True
+    else:
+        diagrams.runtime_incomplete = True
+    for directory, record in records.items():
+        relative = f"diagrams/{directory}/diagram.usage.json"
+        ResourceSummaryTracker._accumulate_record(state, DIAGRAMS.key, relative, record)
+    _publish_standalone(state, work_dir, diagrams_enabled=True)
 
 
 def render_summary(
     state: TargetState,
     *,
     work_dir: Path | None = None,
+    diagrams_enabled: bool = False,
 ) -> str:
     """Render the target's human-facing entry point without inferring findings."""
     details = state.run_details
@@ -1107,30 +1151,15 @@ def render_summary(
         "|---|---:|---:|---:|",
     ]
     totals = usage_totals(state)
+    unavailable = {key for key, phase in state.phases.items() if phase.cost_unavailable}
     for row in totals.phases:
-        runtime = _format_runtime(row.runtime_seconds) if row.runtime_seconds is not None else "-"
-        tokens = (
-            f"{_format_count(row.total_tokens)} total ({_format_count(row.cached_input_tokens or 0)} cached)"
-            if row.total_tokens is not None
-            else "-"
-        )
-        cost = _format_cost(row.cost_usd) if row.cost_usd is not None else "-"
-        if row.key in state.phases and state.phases[row.key].cost_unavailable:
-            cost = "N/A"
-        lines.append(f"| {row.label} | {runtime} | {tokens} | {cost} |")
+        lines.append(_usage_row(row.label, row, row.key in unavailable))
     incomplete = not state.run_complete or not totals.complete
     total_label = "**Total (incomplete)**" if incomplete else "**Total**"
-    runtime_total = _format_runtime(totals.runtime_seconds) if totals.runtime_seconds is not None else "-"
-    token_total = (
-        f"{_format_count(totals.total_tokens)} total ({_format_count(totals.cached_input_tokens or 0)} cached)"
-        if totals.total_tokens is not None
-        else "-"
-    )
-    cost_total = _format_cost(totals.cost_usd) if totals.cost_usd is not None else "-"
-    if any(phase.cost_unavailable for phase in state.phases.values()):
-        cost_total = "N/A"
+    lines.append(_usage_row(total_label, totals, bool(unavailable - {DIAGRAMS.key})))
+    if diagrams_enabled and (diagrams := state.phases.get(DIAGRAMS.key)):
+        lines.append(_usage_row(DIAGRAMS.label, _phase_usage(DIAGRAMS, diagrams), diagrams.cost_unavailable))
     lines += [
-        f"| {total_label} | {runtime_total} | {token_total} | {cost_total} |",
         "",
         f"- Configured maximum parallelism: {_markdown_text(state.maximum_parallelism)}",
         (
@@ -1215,6 +1244,33 @@ class RunUsage:
         }
 
 
+def _usage_row(label: str, usage: PhaseUsage | RunUsage, cost_unavailable: bool) -> str:
+    runtime = _format_runtime(usage.runtime_seconds) if usage.runtime_seconds is not None else "-"
+    tokens = (
+        f"{_format_count(usage.total_tokens)} total ({_format_count(usage.cached_input_tokens or 0)} cached)"
+        if usage.total_tokens is not None
+        else "-"
+    )
+    cost = _format_cost(usage.cost_usd) if usage.cost_usd is not None else "-"
+    if cost_unavailable:
+        cost = "N/A"
+    return f"| {label} | {runtime} | {tokens} | {cost} |"
+
+
+def _phase_usage(definition: PhaseDefinition, phase: PhaseState) -> PhaseUsage:
+    runtime_available = phase.runtime_observed and not phase.runtime_incomplete
+    cost_available = phase.cost_observed and not phase.cost_unavailable
+    return PhaseUsage(
+        key=definition.key,
+        label=definition.label,
+        runtime_seconds=phase.runtime_seconds if runtime_available else None,
+        total_tokens=phase.total_tokens if phase.tokens_observed else None,
+        cached_input_tokens=phase.cached_input_tokens if phase.tokens_observed else None,
+        cost_usd=phase.cost_usd if cost_available else None,
+        complete=runtime_available and phase.tokens_observed and cost_available and not phase.usage_incomplete,
+    )
+
+
 def _phase_recorded(phase: PhaseState | None) -> bool:
     return phase is not None and any(
         (
@@ -1254,30 +1310,10 @@ def usage_totals(state: TargetState) -> RunUsage:
     cost_unavailable = False
     for definition in _usage_definitions(state):
         phase = state.phases.get(definition.key, PhaseState())
-        runtime_available = phase.runtime_observed and not phase.runtime_incomplete
+        row = _phase_usage(definition, phase)
+        phases.append(row)
         cost_unavailable |= phase.cost_unavailable
-        phase_complete = not any(
-            (
-                not phase.runtime_observed,
-                not phase.tokens_observed,
-                not phase.cost_observed,
-                phase.cost_unavailable,
-                phase.runtime_incomplete,
-                phase.usage_incomplete,
-            )
-        )
-        phases.append(
-            PhaseUsage(
-                key=definition.key,
-                label=definition.label,
-                runtime_seconds=phase.runtime_seconds if runtime_available else None,
-                total_tokens=phase.total_tokens if phase.tokens_observed else None,
-                cached_input_tokens=phase.cached_input_tokens if phase.tokens_observed else None,
-                cost_usd=phase.cost_usd if phase.cost_observed and not phase.cost_unavailable else None,
-                complete=phase_complete,
-            )
-        )
-        if runtime_available:
+        if row.runtime_seconds is not None:
             runtime = math.fsum((runtime, phase.runtime_seconds))
             runtime_observed = True
         if phase.tokens_observed:
@@ -1287,7 +1323,7 @@ def usage_totals(state: TargetState) -> RunUsage:
         if phase.cost_observed:
             cost = math.fsum((cost, phase.cost_usd))
             cost_observed = True
-        complete = complete and phase_complete
+        complete = complete and row.complete
     return RunUsage(
         phases=tuple(phases),
         runtime_seconds=runtime if runtime_observed else None,
@@ -1300,7 +1336,7 @@ def usage_totals(state: TargetState) -> RunUsage:
 
 def _recorded_usage(state: TargetState) -> RunUsage | None:
     """Usage for a result record, or None when no phase recorded any usage."""
-    if not any(_phase_recorded(phase) for phase in state.phases.values()):
+    if not any(_phase_recorded(phase) for key, phase in state.phases.items() if key != DIAGRAMS.key):
         return None
     return usage_totals(state)
 
@@ -1945,6 +1981,8 @@ def _usage_attempt(relative: str) -> int:
 
 
 def _allowed_canonical_usage_path(phase: str, relative: str) -> bool:
+    if phase == DIAGRAMS.key:
+        return re.fullmatch(r"diagrams/MC-[A-Za-z0-9._-]+/(?:trace/|full/)?diagram\.usage\.json", relative) is not None
     if relative in PHASE_BY_KEY[phase].static_sources:
         return True
     parts = PurePosixPath(relative).parts

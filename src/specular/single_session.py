@@ -709,6 +709,8 @@ class SingleSessionRun:
                 phases = ", ".join(sorted({str(entry.get("phase")) for entry in active}))
                 _log(f"ERROR: pipeline cannot complete with unfinished conversation(s) in {phases}")
                 return 1
+        if p.enable_diagrams:
+            p.run_diagrams()
         p.generate_summary()
         if not p.dry_run:
             self._publish_validation_limits()
