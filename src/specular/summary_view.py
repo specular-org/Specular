@@ -177,7 +177,7 @@ def from_records(
         return None
     entries = _entries(report)
     files = reproduction_files(work_dir, set(rows)) if read else {}
-    rated = _ratings(ratings, entry_links(report)) if ratings else {}
+    rated = ratings_by_id(report, ratings) if ratings else {}
     items, takeaway, limits = _fragment(fragment)
 
     ci_labels = set(re.findall(r"(?m)^## (Finding \d+)$", ci_report or ""))
@@ -496,11 +496,15 @@ def _references(text: str, labels: dict[str, str]) -> str:
 
 
 def ci_finding_details(report: str, view: FindingsView) -> list[str]:
-    """Explain CI failures and warnings whose evidence is outside the reproduced bug list."""
+    """Link rated bugs and explain CI failures and warnings outside the reproduced bug list."""
     entries = _entries(report)
     labels = {f.id: f.label for f in view.findings}
     lines: list[str] = []
-    for finding in view.impact:
+    impact = view.impact
+    bugs = [f for f in impact if f.status == "REPRODUCED"]
+    if any(f.likelihood for f in bugs):
+        lines += ["## Reproduced bugs", "", *_bug_table(bugs, likelihood=True)]
+    for finding in impact:
         if finding.status not in {"ENV_LIMITED", "MASKED"}:
             continue
         status = "Environment limited" if finding.status == "ENV_LIMITED" else "Masked"
@@ -670,7 +674,9 @@ def _entries(report: str) -> dict[int, tuple[str, str]]:
     return entries
 
 
-def _ratings(text: str, links: dict[str, str]) -> dict[str, Rating]:
+def ratings_by_id(report: str, text: str) -> dict[str, Rating]:
+    """Read ratings by stable finding ID before replacing IDs with public bug numbers."""
+    links = entry_links(report)
     ratings: dict[str, Rating] = {}
     # Read the same section that severity_report_issue validated. Older
     # table-only records may omit this heading.

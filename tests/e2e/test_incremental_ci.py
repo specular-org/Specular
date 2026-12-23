@@ -361,6 +361,12 @@ class IncrementalCLI(unittest.TestCase):
         self.assertFalse(any(e["name"] in {"CR-1", "CR-2"} for e in events))
         self.assertTrue(all(e["model"] == "shared-model" for e in events))
         self.assertIn("historical conclusion reused", (newer / "confirmed-bugs.md").read_text())
+        for output in (work, newer):
+            self.assertIn(
+                "**Likelihood** · Medium · Two writes must overlap.", (output / "confirmed-bugs.md").read_text()
+            )
+            for report in ("summary.md", "ci-report.md"):
+                self.assertIn("| High | Medium |", (output / report).read_text())
 
     def test_confirmation_repair_uses_scoped_oneshot_reconciliation(self) -> None:
         self.initialize()

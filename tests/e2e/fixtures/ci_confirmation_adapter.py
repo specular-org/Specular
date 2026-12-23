@@ -148,6 +148,8 @@ if phase == "incremental":
                     },
                 }
             )
+            if verdict["status"] == "REPRODUCED":
+                findings[-1].update(severity="High", likelihood="Medium", conditions="Two writes must overlap.")
         if repair_enabled:
             assert "| MC-1 | FALSE POSITIVE |" in (work / "spec/confirmation-report.md").read_text()
             findings.append(
