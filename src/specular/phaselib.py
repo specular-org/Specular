@@ -70,7 +70,13 @@ from specular.finding_reports import (
     without_severity_fields,
 )
 from specular.notes import notes_section
-from specular.output_index import BYOM_REPORT_FILENAME, PIPELINE_LOG_ENV, is_safe_target_name, write_target_index
+from specular.output_index import (
+    BYOM_REPORT_FILENAME,
+    PIPELINE_LOG_ENV,
+    duplicate_target_name,
+    is_safe_target_name,
+    write_target_index,
+)
 from specular.policy_recovery import Ladder, Step
 from specular.prompts import render
 from specular.resource_summary import (
@@ -1496,6 +1502,10 @@ class Phase:
             _activate_private_sources(ws, names)
         except SnapshotError as exc:
             print(f"ERROR: cannot restore private source: {exc}")
+            return 1
+        duplicate = duplicate_target_name(names)
+        if duplicate is not None:
+            print(f"ERROR: duplicate target name: {duplicate!r}")
             return 1
 
         phase_prefix = ("phase", self.key)
@@ -4321,6 +4331,10 @@ Output:
             _activate_private_sources(ws, names)
         except SnapshotError as exc:
             print(f"ERROR: cannot restore private source: {exc}")
+            return 1
+        duplicate = duplicate_target_name(names)
+        if duplicate is not None:
+            print(f"ERROR: duplicate target name: {duplicate!r}")
             return 1
 
         completed_prefix = ("review", phase)

@@ -55,6 +55,16 @@ def is_safe_target_name(name: str) -> bool:
     )
 
 
+def duplicate_target_name(names: list[str]) -> str | None:
+    """The first name that repeats an earlier one, ignoring case."""
+    seen: set[str] = set()
+    for name in names:
+        if name.casefold() in seen:
+            return name
+        seen.add(name.casefold())
+    return None
+
+
 def _is_file(path: Path) -> bool:
     try:
         return not path.is_symlink() and path.is_file()

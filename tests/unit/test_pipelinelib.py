@@ -1223,6 +1223,28 @@ class TestParsing(TmpCwd):
 
         self.assertEqual(p.guidance_text, "scope: \ufffd\n")
 
+    def test_duplicate_target_names_are_rejected(self) -> None:
+        for targets in (
+            ["dup|o/a|Go|r", "dup|o/b|Rust|r"],
+            ["Foo|o/a|Go|r", "foo|o/b|Go|r"],
+            ["sp|o/a|Go|r", " sp |o/b|Go|r"],
+        ):
+            with self.subTest(targets=targets):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(pl.Pipeline().parse_args(targets), 1)
+                self.assertIn("duplicate target name", err.getvalue())
+
+    def test_resume_rejects_duplicate_stored_targets(self) -> None:
+        initial = pl.Pipeline()
+        self.assertIsNone(initial.parse_args(["t|g|l|r"]))
+        stored = {**initial._resume_configuration_document(), "targets": ["t|g|l|r", "T|h|l|r"]}
+
+        resumed = pl.Pipeline()
+        self.assertIsNone(resumed.parse_args([]))
+        with self.assertRaisesRegex(resumelib.ResumeError, "duplicate stored target name"):
+            resumed._restore_resume_configuration(stored)
+
     def test_guidance_requires_one_readable_file_and_one_target(self) -> None:
         guidance = self.tmp / "guidance.md"
         guidance.write_text("scope\n")
