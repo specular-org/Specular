@@ -5639,10 +5639,15 @@ def drop_parallel_results(work_dir: Path) -> None:
     spec = work_dir / "spec"
     for path in (spec / "candidates.json", spec / _CANDIDATE_CACHE):
         path.unlink(missing_ok=True)
+    # The --confirm-first record binds these verdicts by digest; without them it no longer loads.
+    sealed: set[str] = set()
+    with contextlib.suppress(confirm_first.SealError):
+        record = confirm_first.load(work_dir)
+        sealed = set(record.ids) - set(record.incomplete)
     root = work_dir / "confirmation"
     if root.is_dir() and not root.is_symlink():
         for fdir in root.iterdir():
-            if fdir.is_dir() and not fdir.is_symlink():
+            if fdir.name not in sealed and fdir.is_dir() and not fdir.is_symlink():
                 (fdir / "verdict.json").unlink(missing_ok=True)
 
 
