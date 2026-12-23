@@ -569,7 +569,7 @@ Later steps take only the target `name`. Keep passing `--artifact` to `specgen`,
 specular specgen --agent=codex --artifact=/path/to/source name
 ```
 
-A single-target command uses `.specular-output/` in the current directory, and a multi-target command uses `<name>/.specular-output/`; when `SPECULAR_RUN_DIR` is set, every target uses `$SPECULAR_RUN_DIR/<name>/.specular-output/`.
+A single-target command uses `.specular-output/` in the current directory, and a multi-target command uses `<name>/.specular-output/`; when `SPECULAR_RUN_DIR` is set, every target uses `$SPECULAR_RUN_DIR/<name>/.specular-output/`. Each target in one command needs its own name; names that differ only in letter case count as the same.
 
 Use `--check` to check a step's input paths without starting an agent. It does not validate file contents:
 

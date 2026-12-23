@@ -540,6 +540,15 @@ class TestCheckOnly(PhaseCase):
                 self.assertNotIn("[DRY RUN]", out)
                 self.assertFalse((self.work_dir() / "index.md").exists())
 
+    def test_each_phase_rejects_duplicate_target_names(self) -> None:
+        for spec in PHASES:
+            with self.subTest(phase=spec["key"]):
+                self.seed(spec["inputs"])
+                args = ["--check", *([self.artifact_flag()] if spec["artifact"] else []), NAME, NAME.upper()]
+                rc, out = self.run_phase(spec["key"], args)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"ERROR: duplicate target name: {NAME.upper()!r}", out)
+
     def test_each_artifact_phase_expands_home_directory(self) -> None:
         home = self.tmp()
         repo = home / "cass-operator"
@@ -1669,6 +1678,15 @@ class TestHandoffGate(PhaseCase):
 
         self.assertEqual(rc, 9, out)
         self.assertEqual(calls, [["passed"]])
+
+    def test_review_rejects_duplicate_target_names_before_launch(self) -> None:
+        self.write_adapter('touch "$0.ran"\n')
+
+        rc, out = self.run_phase("review", ["analysis", f"--agent={self.adapter.stem}", NAME, NAME])
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR: duplicate target name: {NAME!r}", out)
+        self.assertFalse(Path(f"{self.adapter}.ran").exists())
 
     def test_handoff_failures_are_attributed_per_target(self) -> None:
         self.write_adapter(
