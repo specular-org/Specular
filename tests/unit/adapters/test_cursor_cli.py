@@ -13,6 +13,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ import pytest
 from specular.adapters import cursor_cli
 from specular.adapters.utils.event_stream import stream_events
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
+from specular.adapters.utils.resume import SESSION_CHANGED_RC
 from specular.adapters.utils.transient import TRANSIENT_FAILURE_RC
 from specular.adapters.utils.usage import UsageTotals
 from specular.skill_refs import materialize_skill_refs, prompt_skill_ids
@@ -96,6 +98,8 @@ def test_recorded_builtin_tools_have_specific_log_lines(tmp_path: Path) -> None:
         "spawning subagent: Count data.txt lines",
     ]
     assert not any("getMcpTools" in line for line in lines)
+    # This message arrived whole, right after the notice that the background command finished.
+    assert lines[-1] == "All ten steps succeeded."
 
 
 def test_text_after_a_background_task_starts_a_new_line(tmp_path: Path) -> None:
@@ -395,7 +399,44 @@ def test_resume_into_a_different_chat_fails(tmp_path: Path) -> None:
         )
     )
     result = _run(["--prompt=continue", f"--log={tmp_path / 'p.log'}", f"--resume-state={state}"], env, tmp_path)
-    assert result.returncode == 1
+    assert result.returncode == 79
+    assert "changed session ID" in result.stderr
+    assert json.loads(state.read_text())["session_id"] == SESSION
+
+
+def test_session_change_on_resume_stops_the_cli_at_once(tmp_path: Path) -> None:
+    # A new chat on the first event, then work that would outlast the test
+    # unless the adapter stops it.
+    bin_dir = tmp_path / "bin"
+    _fake_cli(
+        bin_dir,
+        """
+sys.stdin.read()
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "other-chat"}), flush=True)
+__import__("time").sleep(60)
+""",
+    )
+    env = _env(tmp_path, bin_dir)
+    state = tmp_path / "resume.json"
+    chat = tmp_path / "cursor-config/chats/0123abcd" / SESSION
+    chat.mkdir(parents=True)
+    (chat / "meta.json").write_text("{}")
+    state.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "adapter": "cursor-cli",
+                "session_id": SESSION,
+                "cwd": os.path.realpath(tmp_path),
+                "model": "",
+                "effort": "",
+            }
+        )
+    )
+    started = time.monotonic()
+    result = _run(["--prompt=continue", f"--log={tmp_path / 'p.log'}", f"--resume-state={state}"], env, tmp_path)
+    assert time.monotonic() - started < 20
+    assert result.returncode == SESSION_CHANGED_RC, result.stderr
     assert "changed session ID" in result.stderr
     assert json.loads(state.read_text())["session_id"] == SESSION
 

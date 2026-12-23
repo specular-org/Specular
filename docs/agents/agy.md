@@ -6,11 +6,16 @@ Antigravity CLI (`--agent=agy`) does not report cost.
 
 Install [Antigravity CLI](https://antigravity.google/docs/getting-started/) so that `agy` is on your `PATH`, then log in once in an interactive `agy` session.
 
-Installed globally, the skills go to `~/.gemini/config/skills`, which the Antigravity app reads too; installed for the Specular checkout, they go to `.agents/skills` in the checkout, where `agy` finds them only when it starts inside the checkout. The MCP servers are registered with `agy mcp add` in `~/.gemini/config/mcp_config.json`, each with a 30-minute timeout, because Antigravity CLI otherwise stops a tool call after 3 minutes.
+Global setup uses `~/.gemini/config/skills`, which the Antigravity app also reads.
+Local setup uses `.agents/skills` in the [selected project](README.md).
+Both options use `agy mcp add` to register servers in `~/.gemini/config/mcp_config.json`.
+Setup increases the tool timeout from 3 to 30 minutes.
 
 ## Models and accounts
 
-Antigravity CLI also reads `AGY_MODEL` and `AGY_EFFORT`; `agy models` lists the model names.
+Specular's Antigravity CLI adapter also reads `AGY_MODEL`, `AGY_EFFORT`, and `AGY_PROJECT`; `agy models` lists the model names.
+
+Pass `--agy-project=PROJECT_NAME_OR_ID` or set `AGY_PROJECT=PROJECT_NAME_OR_ID` to create conversations in an existing Antigravity project instead of `default-cli-project`.
 
 ## Resource monitoring
 

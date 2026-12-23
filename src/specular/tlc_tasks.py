@@ -21,6 +21,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from specular import layout
 from specular.context_control import write_json
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,11 +37,13 @@ WAIT_LIMIT_ENV = "SPECULAR_TLC_TOOL_WAIT_LIMIT"
 _LAUNCHER_LOCKS: dict[tuple[Path, Path], tuple[Path, int]] = {}
 _LOCK_GUARD = threading.Lock()
 START_DESCRIPTION = (
-    "Start TLC model checking or simulation in the background using Specular's resource-budgeted wrapper. "
+    "Start model checking or simulation in the background with Specular's configured checker (default TLC). "
+    "Apalache requires a typed spec and uses bounded checks only (-d positive steps, default 10, -w 1). "
+    "With Apalache omit -S, -n, -p, -f, -k, -C, -A and -j. Read its output directory for ITF traces. "
     "Prefer this over starting java/tlc2.TLC in a shell. Returns a durable task ID, log paths, and waiting instructions. "
-    "Pass wrapper options as separate arguments: -m heap (default 50G), -M offheap (200G), -w workers (auto), "
+    "Pass wrapper options separately. Use -m and -M for memory reservations (TLC heap and off-heap), -w workers (auto), "
     "-t minutes (180); choose memory/workers within the run budget. Simulation: -S -n traces -p depth. "
-    "Other options: -d depth, -k checkpoint minutes, -D check deadlocks, -C continue on errors, -A cdot, "
+    "Other options: -d depth, -k checkpoint minutes, -D check deadlocks, -C continue on errors, -A cdot (TLC only), "
     "-j JSON trace path, -f simulation trace prefix. Do not pass -s, -c, or -o; logs are unique per task."
 )
 WAIT_DESCRIPTION = (
@@ -48,7 +51,8 @@ WAIT_DESCRIPTION = (
     "The default waits up to one hour for any listed task to finish. Set mode=all to wait for all. "
     "Timeout or cancellation ends only this wait, not TLC; wait again with the same IDs. "
     "Returns process outcomes and evidence paths, not a verification verdict. Read logs to interpret counterexamples "
-    "and coverage; a normal TLC time budget ending is not itself CI failure."
+    "and coverage; a normal TLC time budget ending is not itself CI failure. "
+    "A replay_warning means TLC could not confirm the reported counterexample."
 )
 
 
@@ -96,6 +100,9 @@ def prepare_environment(env: dict[str, str], log: Path, root: Path = ROOT) -> No
     for key in list(env):
         if key.startswith("SPECULAR_TLC_TOOL_"):
             del env[key]
+    root = layout.runtime_root(root)
+    # Normal phases, confirmation workers and reviews must use the same tools.
+    env["SPECULAR_ROOT"] = str(root)
     python = root / "tools/tlc_tools/.venv/bin/python"
     if not python.is_file():
         print("WARNING: TLC task tools are not installed; run specular setup to enable them.", file=sys.stderr)
@@ -115,15 +122,25 @@ def prepare_environment(env: dict[str, str], log: Path, root: Path = ROOT) -> No
             "SPECULAR_RUN_DIR",
             "SPECULAR_WORK_DIR",
             "SPECULAR_STOP_GATE_WORK_DIR",
+            "SPECULAR_TLC_BACKEND",
+            "SPECULAR_TLC_BINARY",
             "SPECULAR_TLC_MEMORY_LIMIT",
             "SPECULAR_TLC_WORKER_LIMIT",
             "SPECULAR_TLC_RESOURCE_DIR",
             "SPECULAR_TLC_SCOPE",
         }
     }
+    checker_settings = {
+        "statehound": ("STATEHOUND_EVERYSTATE", "STATEHOUND_HUNTERS", "STATEHOUND_HUNT_OPTS"),
+        "irontla": ("SPECULAR_IRONTLA_BIN", "SPECULAR_IRONTLA_GPU", "SPECULAR_IRONTLA_FLAGS"),
+    }
+    for key in checker_settings.get(env.get("SPECULAR_TLC_BACKEND", ""), ()):
+        if key in env:
+            tool_env[key] = env[key]
     tool_env.update(
         {
             "SPECULAR_ROOT": str(root),
+            "SPECULAR_PYTHON": str(python),
             "SPECULAR_TLC_TOOL_OWNER": str(log.resolve()),
             "SPECULAR_TLC_TOOL_PARENT_LOCK": str(_launcher_lock(Path(env["SPECULAR_WORK_DIR"]), log)),
         }
@@ -368,6 +385,9 @@ def worker(path: Path) -> None:
                 stopped or (path / "stop.json").exists() or bool(parent_lock and not _lock_is_held(Path(parent_lock)))
             )
             result.update(exit_code=process.returncode, status="interrupted" if stopped else "exited")
+            warning = path / "tlc.log.replay"
+            if process.returncode == 12 and warning.is_file():
+                result["replay_warning"] = warning.read_text().strip()
     except Exception as exc:
         result["error"] = str(exc)
     finally:

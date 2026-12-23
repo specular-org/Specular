@@ -34,9 +34,10 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from specular import progress
+from specular import layout, progress
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.sandbox import runs_sandboxed
+from specular.context_control import COMPACTION_AGENTS
 from specular.prompts import render
 
 SESSION_CONTINUATIONS = 5
@@ -44,8 +45,6 @@ SESSION_COMPACTIONS = 2
 RESEARCH_CONTEXT_FIRST_CONVERSATION = 2
 RESEARCH_CONTEXT_VARIANTS = 3
 STALLED_CONVERSATION_LIMIT = 2
-# Adapters with a native compactor (native_compaction.compact).
-COMPACTION_AGENTS = frozenset({"claude-code", "codex", "copilot-cli", "opencode", "pi"})
 # Workspace files Specular itself rewrites; they never show agent progress.
 SPECULAR_OWNED_FILES = ("index.md", "summary.md")
 COMPACTION_RECEIPT_SUFFIX = ".policy-compaction.json"
@@ -239,8 +238,9 @@ def compact_command(
     root: Path,
 ) -> list[str]:
     """Wrap an adapter command so it runs only after the session is compacted."""
+    # Analysis-only installs have the compactor but no writable tool environment yet.
     tools = root / "tools" / "context_control"
-    python = tools / ".venv" / "bin" / "python"
+    python = layout.runtime_root(root) / "tools/context_control/.venv/bin/python"
     return [
         sys.executable,
         str(Path(__file__).resolve()),

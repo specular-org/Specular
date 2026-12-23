@@ -24,6 +24,18 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from specular import output_contract, summary_view
+from specular.finding_reports import (
+    CLASSIFICATION,
+    CONFIRMATION,
+    IMPACT_STATUSES,
+    clear_classification,
+    confirmation_entries,
+    contains_rating,
+    record_path,
+    severity_report_issue,
+)
+
 STATE_FILENAME = ".resource-summary-state.json"
 SUMMARY_FILENAME = "summary.md"
 FINDINGS_SUMMARY_FILENAME = ".summary-findings.md"
@@ -73,22 +85,29 @@ PHASE_BY_KEY[INCREMENTAL_PHASE.key] = INCREMENTAL_PHASE
 MAIN_PHASE = PhaseDefinition("main", "Main session (Phases 1-3)", ("main.usage.json",))
 PHASE_BY_KEY[MAIN_PHASE.key] = MAIN_PHASE
 
-_TURN_USAGE_RE = re.compile(r"^turn[0-9]{2}_(?:A|B|A-repair|A-issue)\.usage\.json$")
-_FINDING_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_IMPACT_FINDING_STATUSES = frozenset({"REPRODUCED", "MASKED", "ENV_LIMITED"})
-_REPORT_STATUSES = (
-    "PENDING REPAIR",
-    "FALSE POSITIVE",
-    "NEEDS MORE INFO",
-    "ENV_LIMITED",
-    "REPRODUCED",
-    "INCOMPLETE",
-    "DEFERRED",
-    "DROPPED",
-    "FIXED",
-    "MASKED",
-)
+_TURN_USAGE_RE = re.compile(r"^turn[0-9]{2}_(?:A|B|A-repair|A-issue|A-verdict|B-verdict)\.usage\.json$")
 CLASSIFICATION_SKIPPED_LIMIT = "Final findings reporting was skipped."
+# Run-coverage lines for skipped stages, keyed by pipeline stage: the text and
+# the resource phases whose recorded work shows the stage ran anyway.
+SKIPPED_STAGE_LIMITS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "analysis": ("Source analysis was skipped.", ("phase1", "main")),
+    "specgen": ("Formal model generation was skipped.", ("phase2", "main")),
+    "harness": ("Execution trace collection was skipped.", ("phase2_5", "main")),
+    "validation": ("Trace validation and model checking were skipped.", ("phase3", "main")),
+    "confirmation": ("Candidate confirmation was skipped.", ("phase4a",)),
+    "classification": (CLASSIFICATION_SKIPPED_LIMIT, ("phase4b",)),
+    "repair": ("Automated repair follow-up was skipped.", ()),
+}
+STAGE_NAMES = {
+    "incremental": "incremental model update",
+    "main": "analysis, modeling and validation (single session)",
+    "phase1": "code analysis",
+    "phase2": "model generation",
+    "phase2_5": "harness generation",
+    "phase3": "trace validation and model checking",
+    "phase4a": "bug confirmation",
+    "phase4b": "classification",
+}
 
 
 @dataclass
@@ -101,6 +120,7 @@ class PhaseState:
     tokens_observed: bool = False
     cost_usd: float = 0.0
     cost_observed: bool = False
+    cost_unavailable: bool = False
     usage_incomplete: bool = False
 
     def to_object(self) -> dict[str, object]:
@@ -113,6 +133,7 @@ class PhaseState:
             "tokens_observed": self.tokens_observed,
             "cost_usd": self.cost_usd,
             "cost_observed": self.cost_observed,
+            "cost_unavailable": self.cost_unavailable,
             "usage_incomplete": self.usage_incomplete,
         }
 
@@ -135,6 +156,7 @@ class PhaseState:
             tokens_observed=data.get("tokens_observed") is True and valid_tokens,
             cost_usd=cost or 0.0,
             cost_observed=data.get("cost_observed") is True and cost is not None,
+            cost_unavailable=data.get("cost_unavailable") is True,
             usage_incomplete=data.get("usage_incomplete") is True or not valid_tokens or cost is None,
         )
 
@@ -144,12 +166,14 @@ class SessionState:
     total_tokens: int | None = None
     cached_input_tokens: int | None = None
     cost_usd: float | None = None
+    pricing_version: str | None = None
 
     def to_object(self) -> dict[str, object]:
         return {
             "total_tokens": self.total_tokens,
             "cached_input_tokens": self.cached_input_tokens,
             "cost_usd": self.cost_usd,
+            "pricing_version": self.pricing_version,
         }
 
     @classmethod
@@ -166,6 +190,7 @@ class SessionState:
             total_tokens=tokens,
             cached_input_tokens=cached,
             cost_usd=_optional_nonnegative_float(data.get("cost_usd")),
+            pricing_version=_optional_string(data.get("pricing_version")),
         )
 
 
@@ -291,6 +316,8 @@ class UsageRecord:
     cached_input_tokens: int | None
     cost_usd: float | None
     complete: bool
+    pricing_version: str | None = None
+    credits: float | None = None
 
 
 class ResourceInvocationRecorder:
@@ -803,6 +830,9 @@ class ResourceSummaryTracker:
         if not record.complete:
             phase_state.usage_incomplete = True
 
+        if record.agent == "codex" and record.total_tokens is not None and record.cost_usd is None:
+            phase_state.cost_unavailable = True
+
         cumulative_session = record.agent in {"codex", "copilot-cli"} and record.session_id is not None
         if not cumulative_session:
             if record.total_tokens is not None and record.cached_input_tokens is not None:
@@ -816,13 +846,20 @@ class ResourceSummaryTracker:
 
         logical_relative = _canonical_usage_path(phase, relative)
         assert logical_relative is not None
-        # The turn that corrects an issue proposal continues its worker turn's
-        # native session, so both files are snapshots of one running total.
-        if logical_relative.endswith("_A-issue.usage.json"):
-            logical_relative = logical_relative.removesuffix("_A-issue.usage.json") + "_A.usage.json"
+        # Corrections continue their worker's native session and running total.
+        logical_relative = re.sub(r"-(?:issue|verdict)\.usage\.json$", ".usage.json", logical_relative)
         identity_seed = f"{phase}\0{logical_relative}\0{record.agent}\0{record.session_id}"
         identity = hashlib.sha256(identity_seed.encode("utf-8", errors="replace")).hexdigest()
         previous = state.sessions.get(identity, SessionState())
+        # Subtracting cumulative estimates at different prices would reprice past turns.
+        if (
+            record.agent == "codex"
+            and previous.cost_usd is not None
+            and previous.pricing_version != record.pricing_version
+        ):
+            phase_state.cost_unavailable = True
+            phase_state.usage_incomplete = True
+        previous.pricing_version = record.pricing_version
 
         if record.total_tokens is not None and record.cached_input_tokens is not None:
             if previous.total_tokens is None and previous.cached_input_tokens is None:
@@ -923,6 +960,57 @@ def invalidate_summary(work_dir: Path, output_root: Path) -> None:
     raise OSError(f"resource summary remained after invalidation: {path}")
 
 
+def write_unrated_report(work: Path, name: str, record: str) -> None:
+    """Refresh only the public page, keeping partial classifier outputs resumable."""
+    view = summary_view.from_records(work, lambda path: _read_safe_file(work, path), record)
+    if view is None:
+        raise ValueError("invalid confirmation record")
+    _atomic_write(work, work / "confirmed-bugs.md", summary_view.render_confirmation(name, record, view))
+
+
+def publish_confirmation(work: Path, name: str, record: str, *, previous_public: str | None = None) -> None:
+    """Preserve ratings only for the same confirmation, including on standalone reruns."""
+    if confirmation_entries(record) is None:
+        raise ValueError("invalid confirmation record")
+    path = work / CONFIRMATION
+    if not _safe_regular_file(work, path) or _read_safe_file(work, path) != record:
+        invalidate_summary(work, work)
+        clear_classification(work)
+        _atomic_write(work, path, record)
+    elif _safe_regular_file(work, work / CLASSIFICATION):
+        # A failed run can still write a complete draft and an incomplete summary.
+        # Keep ratings only when they were already published for this confirmation.
+        with suppress(OSError, UnicodeError):
+            ratings = _read_safe_file(work, work / CLASSIFICATION)
+            if severity_report_issue(ratings, record) is None:
+                fragment = _read_valid_fragment(work, record)
+                public = work / "confirmed-bugs.md"
+                published = previous_public if previous_public is not None else _read_safe_file(work, public)
+                if published == _classified_report(work, name, record, ratings, fragment):
+                    _atomic_write(work, public, published)
+                    return
+        invalidate_summary(work, work)
+    write_unrated_report(work, name, record)
+
+
+def _classified_report(work: Path, name: str, confirmed: str, ratings: str, fragment: str | None) -> str:
+    view = summary_view.from_records(work, lambda path: _read_safe_file(work, path), confirmed, ratings, fragment)
+    if view is None:
+        raise ValueError("invalid confirmation record")
+    return summary_view.render_confirmation(name, confirmed, view)
+
+
+def publish_classified_report(work: Path, name: str, confirmed: str, ratings: str, fragment: str | None) -> None:
+    """Add validated ratings to the public report, preserving both inputs for resume."""
+    public = _classified_report(work, name, confirmed, ratings, fragment)
+    # A legacy run may have the only copy of the full record at the public path.
+    if record_path(work, CONFIRMATION).name != CONFIRMATION:
+        _atomic_write(work, work / CONFIRMATION, confirmed)
+    _atomic_write(work, work / CLASSIFICATION, ratings)
+    _atomic_write(work, work / "confirmed-bugs.md", public)
+    (work / "bug-severity.md").unlink(missing_ok=True)
+
+
 def publish_findings_summary(target_name: str, work_dir: Path, output_root: Path) -> None:
     """Rebuild one summary after standalone final reporting succeeds."""
     root = Path(os.path.abspath(output_root))
@@ -956,19 +1044,28 @@ def render_summary(
 ) -> str:
     """Render the target's human-facing entry point without inferring findings."""
     details = state.run_details
-    limits = state.validation_limits
+    reused_analysis = False
+    if work_dir is not None and _phase_recorded(state.phases.get("main")):
+        with suppress(OSError, UnicodeError, ValueError):
+            session = json.loads(_read_safe_file(work_dir, work_dir / output_contract.MAIN_STATE_FILE))
+            reused_analysis = isinstance(session, dict) and session.get("analysis") == "existing"
+    limits = _coverage_limits(state, reused_analysis)
     findings = _findings_summary(state, work_dir, state.findings_summary_enabled)
+    view = None
+    if findings is not None and work_dir is not None:
+        root = work_dir
+        view = summary_view.load(root, lambda path: _read_safe_file(root, path), findings)
+    target = _markdown_text(state.target)
 
-    lines = [
-        "# Specular Summary",
-        "",
-        "## Result",
-        "",
-        f"- Run status: **{'Complete' if state.run_complete else 'Incomplete'}**",
-        "",
-    ]
-    if findings is None:
-        lines += [
+    if view is not None:
+        lines = [f"# {target} — {summary_view.headline(view)}", "", *summary_view.render(view)]
+    elif findings is not None:
+        lines = [f"# {target} — results", "", findings.rstrip(), ""]
+    else:
+        title = "results unavailable" if state.run_complete else "run incomplete"
+        lines = [
+            f"# {target} — {title}",
+            "",
             "## Findings",
             "",
             "The findings summary is unavailable because final reporting did not complete.",
@@ -976,17 +1073,25 @@ def render_summary(
             "## Validation limits",
             "",
             "- The final findings summary is unavailable.",
+            "",
         ]
-    else:
-        lines.append(findings)
-    if limits:
-        lines += ["", "## Run coverage", "", *[f"- {_markdown_text(limit)}" for limit in limits]]
+
+    checked = [f"- Stages that ran: {', '.join(stages)}." for stages in [_stages_run(state, reused_analysis)] if stages]
+    checked += [f"- {_markdown_text(limit)}" for limit in limits]
+    if checked:
+        lines += ["## What Specular checked", "", *checked, ""]
+
+    lines += ["## Reports", "", *_report_links(work_dir, complete=state.run_complete)]
+    if work_dir is not None and _safe_regular_file(work_dir, work_dir / "index.md"):
+        lines.append("- [All outputs](index.md)")
 
     agent = _markdown_optional(details.agent)
     model = _markdown_optional(details.model)
     lines += [
         "",
         "## Run details",
+        "",
+        f"- Run status: **{'Complete' if state.run_complete else 'Incomplete'}**",
         "",
         "| Item | Value |",
         "|---|---|",
@@ -995,10 +1100,6 @@ def render_summary(
         f"| Current attempt source commit | {_markdown_optional(details.attempt_source_commit)} |",
         f"| Agent / model | {agent} / {model} |",
         f"| Reasoning effort | {_markdown_optional(details.reasoning_effort)} |",
-        "",
-        "## Detailed reports",
-        "",
-        *_report_links(work_dir, complete=state.run_complete),
         "",
         "## Resource usage",
         "",
@@ -1014,6 +1115,8 @@ def render_summary(
             else "-"
         )
         cost = _format_cost(row.cost_usd) if row.cost_usd is not None else "-"
+        if row.key in state.phases and state.phases[row.key].cost_unavailable:
+            cost = "N/A"
         lines.append(f"| {row.label} | {runtime} | {tokens} | {cost} |")
     incomplete = not state.run_complete or not totals.complete
     total_label = "**Total (incomplete)**" if incomplete else "**Total**"
@@ -1024,6 +1127,8 @@ def render_summary(
         else "-"
     )
     cost_total = _format_cost(totals.cost_usd) if totals.cost_usd is not None else "-"
+    if any(phase.cost_unavailable for phase in state.phases.values()):
+        cost_total = "N/A"
     lines += [
         f"| {total_label} | {runtime_total} | {token_total} | {cost_total} |",
         "",
@@ -1042,6 +1147,32 @@ def render_summary(
         )
     lines.append("")
     return "\n".join(lines)
+
+
+def _stages_run(state: TargetState, reused_analysis: bool) -> list[str]:
+    """Plain names of the stages that recorded work for this target."""
+    return [
+        "modeling and validation (single session using existing analysis)"
+        if key == "main" and reused_analysis
+        else label
+        for key, label in STAGE_NAMES.items()
+        if _phase_recorded(state.phases.get(key))
+    ]
+
+
+def _coverage_limits(state: TargetState, reused_analysis: bool) -> tuple[str, ...]:
+    """Drop "<stage> was skipped" lines for stages that ran in an earlier invocation.
+
+    The skip lines describe the last command's options. A run continued from a
+    later stage skips the earlier ones in that command, although they ran and
+    recorded their work before."""
+    ran = {key for key in state.phases if _phase_recorded(state.phases.get(key))}
+    hidden = {text for text, phases in SKIPPED_STAGE_LIMITS.values() if ran & set(phases)}
+    if reused_analysis and "phase1" not in ran:
+        hidden.discard(SKIPPED_STAGE_LIMITS["analysis"][0])
+    if not state.findings_summary_enabled:
+        hidden.discard(CLASSIFICATION_SKIPPED_LIMIT)
+    return tuple(limit for limit in state.validation_limits if limit not in hidden)
 
 
 @dataclass(frozen=True)
@@ -1120,14 +1251,17 @@ def usage_totals(state: TargetState) -> RunUsage:
     cost = 0.0
     cost_observed = False
     complete = not state.history_incomplete
+    cost_unavailable = False
     for definition in _usage_definitions(state):
         phase = state.phases.get(definition.key, PhaseState())
         runtime_available = phase.runtime_observed and not phase.runtime_incomplete
+        cost_unavailable |= phase.cost_unavailable
         phase_complete = not any(
             (
                 not phase.runtime_observed,
                 not phase.tokens_observed,
                 not phase.cost_observed,
+                phase.cost_unavailable,
                 phase.runtime_incomplete,
                 phase.usage_incomplete,
             )
@@ -1139,7 +1273,7 @@ def usage_totals(state: TargetState) -> RunUsage:
                 runtime_seconds=phase.runtime_seconds if runtime_available else None,
                 total_tokens=phase.total_tokens if phase.tokens_observed else None,
                 cached_input_tokens=phase.cached_input_tokens if phase.tokens_observed else None,
-                cost_usd=phase.cost_usd if phase.cost_observed else None,
+                cost_usd=phase.cost_usd if phase.cost_observed and not phase.cost_unavailable else None,
                 complete=phase_complete,
             )
         )
@@ -1159,7 +1293,7 @@ def usage_totals(state: TargetState) -> RunUsage:
         runtime_seconds=runtime if runtime_observed else None,
         total_tokens=tokens if tokens_observed else None,
         cached_input_tokens=cached if tokens_observed else None,
-        cost_usd=cost if cost_observed else None,
+        cost_usd=cost if cost_observed and not cost_unavailable else None,
         complete=complete,
     )
 
@@ -1190,8 +1324,15 @@ def _findings_summary(state: TargetState, work_dir: Path | None, enabled: bool) 
     if not state.run_complete or not enabled or work_dir is None:
         return None
     try:
+        confirmed = _read_safe_file(work_dir, record_path(work_dir, CONFIRMATION))
+    except (OSError, UnicodeError):
+        return None
+    return _read_valid_fragment(work_dir, confirmed)
+
+
+def _read_valid_fragment(work_dir: Path, confirmed: str) -> str | None:
+    try:
         content = _read_safe_file(work_dir, work_dir / FINDINGS_SUMMARY_FILENAME)
-        confirmed = _read_safe_file(work_dir, work_dir / "confirmed-bugs.md")
     except (OSError, UnicodeError):
         return None
     return content if content.strip() and findings_fragment_issue(content, confirmed) is None else None
@@ -1214,6 +1355,8 @@ def findings_fragment_issue(content: str, confirmed_bugs: str | None = None) -> 
         return "contains an unexpected heading"
     if re.search(r"(?i)\b(?:https?://|www\.)", content) or any(pattern.search(content) for pattern in _LINK_MARKUP_RES):
         return "contains a URL or link markup"
+    if contains_rating(content):
+        return "contains a severity or likelihood rating"
     if confirmed_bugs is not None:
         expected = _confirmation_finding_statuses(confirmed_bugs)
         if expected is None:
@@ -1227,46 +1370,10 @@ def findings_fragment_issue(content: str, confirmed_bugs: str | None = None) -> 
 
 
 def _confirmation_finding_statuses(content: str, *, impact_only: bool = True) -> dict[str, str] | None:
-    # Only the disposition table counts; a table quoted inside Entry evidence does not.
-    first_detail = re.search(r"(?m)^##\s+(?:Bug|Entry)\s+\d+\s*:", content)
-    lines = content[: first_detail.start() if first_detail else len(content)].splitlines()
-    headers = [
-        index
-        for index, line in enumerate(lines)
-        if line.strip() == "| Entry | Finding | Status | Counts as final bug? |"
-    ]
-    if len(headers) != 1 or headers[0] + 1 >= len(lines):
+    entries = confirmation_entries(content)
+    if entries is None:
         return None
-    separator = [cell.strip() for cell in lines[headers[0] + 1].strip().strip("|").split("|")]
-    if len(separator) != 4 or any(re.fullmatch(r":?-{3,}:?", cell) is None for cell in separator):
-        return None
-    statuses: dict[str, str] = {}
-    seen: set[str] = set()
-    for line in lines[headers[0] + 2 :]:
-        if not line.strip():
-            break
-        if not line.lstrip().startswith("|"):
-            return None
-        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) != 4 or not cells[0].isdigit():
-            return None
-        finding_id = cells[1]
-        if _FINDING_ID_RE.fullmatch(finding_id) is None or finding_id in {".", ".."} or finding_id in seen:
-            return None
-        seen.add(finding_id)
-        status = next(
-            (
-                candidate
-                for candidate in _REPORT_STATUSES
-                if cells[2] == candidate or cells[2].startswith(f"{candidate} (")
-            ),
-            None,
-        )
-        if status is None:
-            return None
-        if not impact_only or status in _IMPACT_FINDING_STATUSES:
-            statuses[finding_id] = status
-    return statuses
+    return {fid: entry.status for fid, entry in entries.items() if not impact_only or entry.status in IMPACT_STATUSES}
 
 
 def _fragment_finding_statuses(content: str, start: int, end: int) -> dict[str, str] | None:
@@ -1307,10 +1414,6 @@ def _fragment_finding_statuses(content: str, start: int, end: int) -> dict[str, 
 
 
 def _report_links(work_dir: Path | None, *, complete: bool) -> list[str]:
-    reports = (
-        ("Confirmation report", "confirmed-bugs.md"),
-        ("Severity report", "bug-severity.md"),
-    )
     lines: list[str] = []
     if work_dir is not None and _safe_regular_file(work_dir, work_dir / "ci-verdict.json"):
         from specular import ci_verdict
@@ -1322,11 +1425,10 @@ def _report_links(work_dir: Path | None, *, complete: bool) -> list[str]:
         lines.append(f"- CI verdict: **{verdict}** ([finding dispositions](ci-verdict.json))")
     if work_dir is not None and _safe_regular_file(work_dir, work_dir / "ci-report.md"):
         lines.append("- [Incremental CI report](ci-report.md)")
-    for label, filename in reports:
-        if work_dir is not None and _safe_regular_file(work_dir, work_dir / filename):
-            lines.append(f"- [{label}]({filename})")
-        else:
-            lines.append(f"- {label}: -")
+    if work_dir is not None and _safe_regular_file(work_dir, work_dir / "confirmed-bugs.md"):
+        lines.append("- [Confirmation report](confirmed-bugs.md)")
+    else:
+        lines.append("- Confirmation report: -")
     return lines
 
 
@@ -1358,6 +1460,7 @@ def _snapshot_usage(
             "total_tokens": record.total_tokens,
             "cached_input_tokens": record.cached_input_tokens,
             "cost_usd": record.cost_usd,
+            "pricing_version": record.pricing_version,
             "complete": record.complete,
         }
         for relative, record in parsed
@@ -1511,6 +1614,7 @@ def _usage_snapshot(phase: str, value: object) -> tuple[str, UsageRecord] | None
             cached_input_tokens=cached,
             cost_usd=cost,
             complete=data["complete"] is True,
+            pricing_version=_optional_string(data.get("pricing_version")),
         ),
     )
 
@@ -1546,6 +1650,8 @@ def _normalized_usage(payload: dict[str, object], usage: dict[str, object]) -> U
     return UsageRecord(
         agent=agent,
         session_id=_optional_string(payload.get("session_id")),
+        pricing_version=_optional_string(payload.get("pricing_version")),
+        credits=_nonnegative_float(payload.get("credits")),
         total_tokens=tokens,
         cached_input_tokens=cached,
         cost_usd=cost,

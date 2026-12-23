@@ -16,19 +16,25 @@ Yes means Specular supports the feature for that agent, No means it does not, an
 | [GitHub Copilot CLI](copilot-cli.md) | `copilot-cli` | Yes | [Yes](copilot-cli.md#sandbox) | Yes | [Opt-in](copilot-cli.md#resource-monitoring) |
 | [Cursor CLI](cursor-cli.md) | `cursor-cli` | [Yes](cursor-cli.md#models-and-accounts) | Yes | [No](cursor-cli.md#resource-monitoring) | [Opt-in](cursor-cli.md#resource-monitoring) |
 | [Kiro CLI](kiro-cli.md) | `kiro-cli` | Yes | [No](kiro-cli.md#sandbox) | [No](kiro-cli.md#resource-monitoring) | [No](kiro-cli.md#resource-monitoring) |
-| [OpenCode](opencode.md) | `opencode` | Yes | [No](opencode.md#sandbox) | Yes | [No](opencode.md#resource-monitoring) |
-| [Pi](pi.md) | `pi` | Yes | [No](pi.md#sandbox) | Yes | [No](pi.md#resource-monitoring) |
+| [OpenCode](opencode.md) | `opencode` | Yes | [Yes](opencode.md#sandbox) | Yes | [No](opencode.md#resource-monitoring) |
+| [Pi](pi.md) | `pi` | Yes | [Yes](pi.md#sandbox) | Yes | [No](pi.md#resource-monitoring) |
 | [Antigravity CLI](agy.md) | `agy` | Yes | Yes | [No](agy.md#resource-monitoring) | Yes |
 
 The sections below describe what is the same for every agent. Each agent's page adds only what is specific to it.
 
 ## Setup
 
-`specular setup` looks for each agent's CLI on your `PATH` and offers to set it up. For each one you accept, it installs Specular's skills where the agent looks for them, asking whether to install globally or for the Specular checkout only when the agent supports both, and, for every agent except OpenCode and Pi, registers Specular's three MCP servers in the agent's configuration. If a server with the same name is already registered, setup leaves it alone and reports the conflict, except for Codex and Antigravity CLI, which replace it. Rerun `specular setup` after updating or moving your Specular checkout.
+`specular setup` detects agent CLIs on your `PATH` and asks which ones to configure.
+For local skills, the project is the directory where you start setup. An editable install uses the Specular checkout instead.
+Setup registers three MCP servers for each selected agent except OpenCode and Pi.
+Setup reuses matching server entries. If it recognizes an old tool path for this installation, it asks before updating the entry.
+If a different server uses the same name, setup leaves it in place and reports the conflict.
+After an upgrade, run `specular setup --check` from the project directory. Use `specular setup` to repair agent settings.
+For the Codex plugin, select `plugin` again to refresh the bundled skills.
 
 ## Models and accounts
 
-Choose the model with `--model`, `SPECULAR_MODEL`, or an agent profile's `model`, and the reasoning effort with `--effort`, `SPECULAR_EFFORT`, or an agent profile's `effort`. Most agents also read their own variables, such as `CODEX_MODEL` and `CODEX_EFFORT`; each agent's page lists them. When several are set, `--model` or the profile's `model` wins, then `SPECULAR_MODEL`, then the agent's own variable; the same order holds for the effort. The names and values are those the agent itself accepts. Without a model or effort, the agent uses its own default.
+Choose the model with `--model`, `SPECULAR_MODEL`, or an agent profile's `model`, and the reasoning effort with `--effort`, `SPECULAR_EFFORT`, or an agent profile's `effort`. Specular's agent adapters also read per-agent environment variables, such as `CODEX_MODEL` and `CODEX_EFFORT`; each agent's page lists them. When several are set, `--model` or the profile's `model` wins, then `SPECULAR_MODEL`, then the adapter's variable; the same order holds for the effort. The names and values are those the agent itself accepts. Without a model or effort, the agent uses its own default.
 
 ```bash
 specular run mysys --agent=codex --model=gpt-6.1-sol --effort=high --artifact=/path/to/repo
@@ -38,7 +44,7 @@ Each agent runs under the account its CLI is logged into. Only Claude Code can s
 
 ## Sandbox
 
-With `SPECULAR_SANDBOX=on`, the agent and every process it starts run in Specular's agent sandbox, which allows writes only to the workspace and to the paths you add. Agents that have to record their own sessions to run are also allowed to write those records, and nothing else in their configuration; the [sandbox guide](../../scripts/launch/sandbox/README.md) lists them for each agent. [Optional sandbox dependencies](../Usage.md#optional-sandbox-dependencies) explains how to install and configure the sandbox.
+With `SPECULAR_SANDBOX=on`, the agent and every process it starts run in Specular's agent sandbox, which allows writes only to the workspace and to the paths you add. Agents that have to record their own sessions to run are also allowed to write those records, and nothing else in their configuration, except that [Pi](pi.md#sandbox) can also write its credentials; the [sandbox guide](../../scripts/launch/sandbox/README.md) lists them for each agent. [Optional sandbox dependencies](../Usage.md#optional-sandbox-dependencies) explains how to install and configure the sandbox.
 
 ## Resource monitoring
 

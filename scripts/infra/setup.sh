@@ -4,10 +4,15 @@
 
 set -euo pipefail
 
+# Use the CLI interpreter for setup helpers without changing the agent's PATH.
+if [[ -n "${SPECULAR_PYTHON:-}" ]]; then
+  python3() { "$SPECULAR_PYTHON" "$@"; }
+fi
+
 usage() {
   cat <<'EOF'
 Usage:
-  specular setup
+  specular setup [--check | --tools-only]
 
 Install Specular's TLA+ tools, Python environments, agent skills, and MCP integrations.
 
@@ -15,12 +20,17 @@ This interactive command may download dependencies, build local tools, and
 update agent configuration.
 
 Options:
-  -h, --help  Show this help and exit
+  --check       Inspect tools and agent configuration without changes
+  --tools-only  Install or repair tools without agent configuration
+  -h, --help    Show this help and exit
 EOF
 }
 
+action=setup
 if (( $# == 0 )); then
   :
+elif (( $# == 1 )) && [[ "$1" == "--check" || "$1" == "--tools-only" ]]; then
+  action="$1"
 elif (( $# == 1 )) && [[ "$1" == "-h" || "$1" == "--help" ]]; then
   usage
   exit 0
@@ -39,22 +49,34 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
-SKILL_SETUP_INCOMPLETE=false
+agent_warning=false
+configured=()
+incomplete=()
 
 print_status() {
-  echo -e "${BLUE}[INFO]${NC} $1"
+  printf '%b[INFO]%b %s\n' "$BLUE" "$NC" "$1"
 }
 
 print_success() {
-  echo -e "${GREEN}[SUCCESS]${NC} $1"
+  printf '%b[SUCCESS]%b %s\n' "$GREEN" "$NC" "$1"
 }
 
 print_warning() {
-  echo -e "${YELLOW}[WARNING]${NC} $1"
+  agent_warning=true
+  printf '%b[WARNING]%b %s\n' "$YELLOW" "$NC" "$1"
 }
 
 print_error() {
-  echo -e "${RED}[ERROR]${NC} $1"
+  printf '%b[ERROR]%b %s\n' "$RED" "$NC" "$1"
+}
+
+record_agent() {
+  if [[ "$agent_warning" == true ]]; then
+    incomplete+=("$1")
+  else
+    configured+=("$1")
+  fi
+  agent_warning=false
 }
 
 command_exists() {
@@ -87,7 +109,7 @@ ask_yn() {
 
 # Prompt user to choose global or local install. Prints "global" or "local".
 ask_scope() {
-  local question="Install $1 skills globally (all projects) or locally (this Specular checkout only)?"
+  local question="Install $1 skills globally (all projects) or locally ($LOCAL_ROOT)?"
   local answer
   while true; do
     if ! read -rp "$(echo -e "${BLUE}[?]${NC} ${question} (global/local): ")" answer && [[ -z "$answer" ]]; then
@@ -95,7 +117,11 @@ ask_scope() {
     fi
     case "$answer" in
       [Gg]|[Gg][Ll][Oo][Bb][Aa][Ll]) echo "global"; return 0 ;;
-      [Ll]|[Ll][Oo][Cc][Aa][Ll]) echo "local"; return 0 ;;
+      [Ll]|[Ll][Oo][Cc][Aa][Ll])
+        if [[ "$LOCAL_ROOT" == "$PROJECT_ROOT" ]] || ask_yn "Install local files in $LOCAL_ROOT?" >&2; then
+          echo "local"; return 0
+        fi
+        ;;
       *) echo "  Please answer global or local." >&2 ;;
     esac
   done
@@ -136,13 +162,28 @@ setup_skills() {
   if python3 -I "$PROJECT_ROOT/src/specular/skill_install.py" "${install_args[@]}"; then
     print_success "Skills configured in $target_dir"
   else
-    SKILL_SETUP_INCOMPLETE=true
     print_warning "Specular skill installation is incomplete in $target_dir"
+    # Keep the original scope on record if the migration did not finish.
+    set --
   fi
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" skills "$LOCAL_ROOT" "$target_dir" "$@" ||
+    print_warning "Could not record the skills for setup --check."
 }
 
 warn_local_skills_scope() {
-  print_warning "Local skills are discoverable only when the agent starts in $PROJECT_ROOT or one of its subdirectories."
+  print_status "Local skills are discoverable only when the agent starts in $LOCAL_ROOT or one of its subdirectories."
+}
+
+# 0: add, 10: reused or migrated, anything else: leave the entry untouched.
+needs_registration() {
+  local rc=0
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" registration "$LOCAL_ROOT" "$1" "$2" || rc=$?
+  if [[ "$rc" == 3 ]]; then
+    print_warning "Incomplete registration: $1 $2"
+  elif [[ "$rc" != 0 && "$rc" != 10 ]]; then
+    print_warning "Cannot inspect $1 $2. No changes made."
+  fi
+  return "$rc"
 }
 
 setup_claude_mcp() {
@@ -152,14 +193,18 @@ setup_claude_mcp() {
   local server_path="$4"
   local scope="$5"
 
+  local profile=claude
+  if [[ "$scope" == project ]]; then profile=project; fi
+  needs_registration "$profile" "$mcp_name" || return 0
   print_status "Configuring $mcp_name MCP for Claude Code (scope: $scope)..."
   set +e
-  CLAUDE_CONFIG_DIR="$CLAUDE_USER_CONFIG_DIR" claude mcp add --transport stdio --scope "$scope" \
+  ( if [[ "$scope" == "project" ]]; then cd "$LOCAL_ROOT" || exit 1; fi
+    CLAUDE_CONFIG_DIR="$CLAUDE_USER_CONFIG_DIR" "$CLAUDE_COMMAND" mcp add --transport stdio --scope "$scope" \
     "$mcp_name" \
     --env "SPECULAR_ROOT=$project_root" \
     -- \
     "$python_path" \
-    "$server_path"
+    "$server_path" )
   local rc=$?
   set -e
 
@@ -167,7 +212,8 @@ setup_claude_mcp() {
     print_success "Claude MCP configured: $mcp_name (scope: $scope)"
   else
     print_warning "Claude MCP auto-config failed. Run manually:"
-    echo "  CLAUDE_CONFIG_DIR=$CLAUDE_USER_CONFIG_DIR claude mcp add --transport stdio --scope $scope --env SPECULAR_ROOT=$project_root $mcp_name -- $python_path $server_path"
+    printf '  CLAUDE_CONFIG_DIR=%q %q mcp add --transport stdio --scope %q %q --env %q -- %q %q\n' \
+      "$CLAUDE_USER_CONFIG_DIR" "$CLAUDE_COMMAND" "$scope" "$mcp_name" "SPECULAR_ROOT=$project_root" "$python_path" "$server_path"
   fi
 }
 
@@ -177,6 +223,7 @@ setup_codex_mcp() {
   local python_path="$3"
   local server_path="$4"
 
+  needs_registration codex "$mcp_name" || return 0
   print_status "Configuring $mcp_name MCP for Codex..."
   set +e
   codex mcp add "$mcp_name" \
@@ -200,25 +247,22 @@ setup_agy_mcp() {
   local python_path="$3"
   local server_path="$4"
 
-  print_status "Configuring $mcp_name MCP for Antigravity CLI (agy)..."
-  set +e
-  agy mcp add \
-    --env "SPECULAR_ROOT=$project_root" \
-    "$mcp_name" \
-    "$python_path" \
-    "$server_path"
-  local rc=$?
-  set -e
-
-  if [[ $rc -ne 0 ]]; then
-    print_warning "agy MCP auto-config failed. Run manually:"
-    echo "  agy mcp add --env SPECULAR_ROOT=$project_root $mcp_name $python_path $server_path"
-    echo "  Then set \"timeoutSeconds\": $AGY_MCP_TIMEOUT_SECONDS in the \"$mcp_name\" entry in $AGY_MCP_CONFIG"
+  local registration=0
+  needs_registration agy "$mcp_name" || registration=$?
+  if [[ $registration == 0 ]]; then
+    print_status "Configuring $mcp_name MCP for Antigravity CLI (agy)..."
+    if ! agy mcp add --env "SPECULAR_ROOT=$project_root" "$mcp_name" "$python_path" "$server_path"; then
+      print_warning "agy MCP auto-config failed. Run manually:"
+      echo "  agy mcp add --env SPECULAR_ROOT=$project_root $mcp_name $python_path $server_path"
+      echo "  Then set \"timeoutSeconds\": $AGY_MCP_TIMEOUT_SECONDS in the \"$mcp_name\" entry in $AGY_MCP_CONFIG"
+      return 0
+    fi
+    print_success "agy MCP configured: $mcp_name"
+  elif [[ $registration != 10 ]]; then
     return 0
   fi
-  print_success "agy MCP configured: $mcp_name"
 
-  # `agy mcp add` has no timeout option; set it in the entry the command wrote.
+  # Setup may have stopped after registration, before setting the timeout.
   local timeout_output
   local timeout_rc
   set +e
@@ -240,6 +284,7 @@ setup_kiro_mcp() {
   local python_path="$3"
   local server_path="$4"
 
+  needs_registration kiro "$mcp_name" || return 0
   print_status "Configuring $mcp_name MCP for Kiro CLI..."
   set +e
   # No --force: an existing server of this name may belong to another checkout.
@@ -265,72 +310,76 @@ setup_codex_plugin() {
   local plugin_root="$2"
 
   print_status "Generating Specular Codex plugin..."
-  python3 -I "$SCRIPT_DIR/setup_codex_plugin.py" \
+  if ! python3 -I "$SCRIPT_DIR/setup_codex_plugin.py" \
     --project-root "$project_root" \
-    --plugin-root "$plugin_root"
+    --plugin-root "$plugin_root"; then
+    print_warning "Codex plugin installation failed."
+  fi
+  if ! python3 -I -B "$SCRIPT_DIR/runtime_setup.py" plugin "$LOCAL_ROOT"; then
+    print_warning "Cannot verify the Codex plugin or its MCP servers."
+    return 0
+  fi
+  if [[ "$agent_warning" == true ]]; then return 0; fi
   print_success "Codex plugin configured: specular-codex@specular"
   print_status "Rerun specular setup and choose 'plugin' again to update the Codex plugin."
-}
-
-setup_python_tool_env() {
-  local tool_name="$1"
-  local tool_dir="$2"
-  local venv_dir="$3"
-  local python_path="$4"
-  local requirements_file="${5:-}"
-
-  if [[ ! -d "$tool_dir" ]]; then
-    print_error "$tool_name directory not found: $tool_dir"
-    exit 1
-  fi
-
-  print_status "Setting up $tool_name Python environment..."
-  python3 -I -m venv "$venv_dir"
-  "$python_path" -I -m pip install --upgrade pip
-
-  if [[ -n "$requirements_file" && -f "$requirements_file" ]]; then
-    "$python_path" -I -m pip install -r "$requirements_file"
-  else
-    "$python_path" -I -m pip install "mcp<2"
-  fi
-
-  print_success "$tool_name dependencies installed"
-}
-
-build_cfa_jar() {
-  local project_root="$1"
-  local cfa_dir="$2"
-
-  if [[ ! -d "$cfa_dir" ]]; then
-    print_error "CFA tool directory not found: $cfa_dir"
-    exit 1
-  fi
-
-  if ! command_exists mvn; then
-    print_error "mvn is required to build the CFA jar for spec_analyzer"
-    exit 1
-  fi
-
-  print_status "Building CFA jar for spec_analyzer..."
-  (
-    cd "$cfa_dir"
-    mvn package -DskipTests
-  )
-  print_success "CFA jar built"
 }
 
 # ─── Main ────────────────────────────────────────────────────────────────────
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+LOCAL_ROOT="$PROJECT_ROOT"
+RUNS_DIR="$PROJECT_ROOT/runs"
 source "$SCRIPT_DIR/copilot_mcp.sh"
+
+print_status "Specular setup: prerequisites"
+if ! command_exists python3; then
+  print_error "Install Python 3.10 or later and run specular setup again."
+  exit 1
+fi
+if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+  print_error "Python 3.10 or newer is required (python3 on PATH is $(python3 --version 2>&1) at $(command -v python3)). Install Python 3.10 or newer, put it first on PATH, and run specular setup again."
+  exit 1
+fi
+print_success "Python found: $(python3 --version 2>&1)"
+if [[ "$action" != setup ]]; then
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" "$action" "$(pwd -P)"
+  exit 0
+fi
+
+if [[ "$PROJECT_ROOT" == */specular_cli/_runtime ]]; then
+  LOCAL_ROOT="$(pwd -P)"
+  layout="$PROJECT_ROOT/src/specular/layout.py"
+  RUNS_DIR="$(python3 -I -B "$layout" --data)/runs"
+  PROJECT_ROOT="$(python3 -I -B "$layout" --path)"
+fi
+CLAUDE_COMMAND="${SPECULAR_CLAUDE_COMMAND:-claude}"
+detected=()
+for cli in "$CLAUDE_COMMAND" codex copilot opencode pi agy cursor-agent kiro-cli; do
+  if command_exists "$cli"; then detected+=("$cli"); fi
+done
+printf 'Detected agent commands: %s\n' "${detected[*]:-none}"
+printf 'Tools: %s\nProject for local agent configuration: %s\n' "$PROJECT_ROOT" "$LOCAL_ROOT"
+echo "Setup checks existing tools and repairs missing or incompatible components."
+echo "Repairs can download dependencies and build the analyzer. You choose which agents to configure."
+# Piped input already contains answers to the agent questions.
+if [[ -t 0 ]]; then
+  while true; do
+    read -rp "Continue? [y/N] " answer || input_ended "Continue?"
+    case "$answer" in
+      [Yy]|[Yy][Ee][Ss]) break ;;
+      ""|[Nn]|[Nn][Oo]) print_status "Setup cancelled. No changes made."; exit 0 ;;
+      *) echo "Please answer y or n." ;;
+    esac
+  done
+fi
+python3 -I -B "$SCRIPT_DIR/runtime_setup.py" setup "$LOCAL_ROOT"
 # Run the remaining setup from the trusted checkout rather than the caller's directory.
 cd "$PROJECT_ROOT"
 TRACE_DEBUGGER_DIR="$PROJECT_ROOT/tools/trace_debugger"
 TRACE_DEBUGGER_VENV="$TRACE_DEBUGGER_DIR/.venv"
 TRACE_DEBUGGER_PYTHON="$TRACE_DEBUGGER_VENV/bin/python"
 TRACE_DEBUGGER_SERVER="$TRACE_DEBUGGER_DIR/mcp_server.py"
-TOOLS_CFA_DIR="$PROJECT_ROOT/tools/cfa"
 SPEC_ANALYZER_DIR="$PROJECT_ROOT/tools/spec_analyzer"
 SPEC_ANALYZER_VENV="$SPEC_ANALYZER_DIR/.venv"
 SPEC_ANALYZER_PYTHON="$SPEC_ANALYZER_VENV/bin/python"
@@ -354,115 +403,6 @@ AGY_MCP_CONFIG="$HOME/.gemini/config/mcp_config.json"
 # would also drop the connect limit.
 AGY_MCP_TIMEOUT_SECONDS=1800
 
-print_status "Project root: $PROJECT_ROOT"
-
-# ─── Prerequisites ───────────────────────────────────────────────────────────
-
-if ! command_exists python3; then
-  print_error "Python 3 is required but not found"
-  exit 1
-fi
-print_success "Python found: $(python3 --version 2>&1)"
-
-if ! command_exists java; then
-  print_error "Java is required but not found"
-  exit 1
-fi
-print_success "Java found: $(java -version 2>&1 | head -n1)"
-
-if ! command_exists pip3; then
-  print_error "pip3 is required but not found"
-  exit 1
-fi
-print_success "pip3 found"
-
-# ─── TLA+ JARs ──────────────────────────────────────────────────────────────
-
-mkdir -p "$PROJECT_ROOT/lib"
-
-print_status "Setting up TLA+ jars..."
-
-if [[ ! -f "$PROJECT_ROOT/lib/tla2tools.jar" ]]; then
-  TLA_TOOLS_URL="https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
-  print_status "Downloading tla2tools.jar..."
-  if command_exists wget; then
-    wget -O "$PROJECT_ROOT/lib/tla2tools.jar" "$TLA_TOOLS_URL"
-  elif command_exists curl; then
-    curl -L -o "$PROJECT_ROOT/lib/tla2tools.jar" "$TLA_TOOLS_URL"
-  else
-    print_error "Need wget or curl to download tla2tools.jar"
-    exit 1
-  fi
-  print_success "Downloaded tla2tools.jar"
-else
-  print_success "tla2tools.jar already exists"
-fi
-
-if [[ ! -f "$PROJECT_ROOT/lib/CommunityModules-deps.jar" ]]; then
-  COMMUNITY_MODULES_URL="https://github.com/tlaplus/CommunityModules/releases/download/202505152026/CommunityModules-deps.jar"
-  print_status "Downloading CommunityModules-deps.jar..."
-  if command_exists wget; then
-    wget -O "$PROJECT_ROOT/lib/CommunityModules-deps.jar" "$COMMUNITY_MODULES_URL"
-  elif command_exists curl; then
-    curl -L -o "$PROJECT_ROOT/lib/CommunityModules-deps.jar" "$COMMUNITY_MODULES_URL"
-  else
-    print_error "Need wget or curl to download CommunityModules-deps.jar"
-    exit 1
-  fi
-  print_success "Downloaded CommunityModules-deps.jar"
-else
-  print_success "CommunityModules-deps.jar already exists"
-fi
-
-_tlc_out="$(java -cp "$PROJECT_ROOT/lib/tla2tools.jar" tlc2.TLC -help 2>&1 || true)"
-if echo "$_tlc_out" | grep -q "TLA+"; then
-  print_success "TLA+ tool invocation verified"
-else
-  print_warning "TLA+ verification command failed; check your Java/JAR setup"
-fi
-
-# ─── Python tool environments ────────────────────────────────────────────────
-
-setup_python_tool_env \
-  "trace debugger" \
-  "$TRACE_DEBUGGER_DIR" \
-  "$TRACE_DEBUGGER_VENV" \
-  "$TRACE_DEBUGGER_PYTHON" \
-  "$TRACE_DEBUGGER_DIR/requirements.txt"
-
-build_cfa_jar "$PROJECT_ROOT" "$TOOLS_CFA_DIR"
-
-setup_python_tool_env \
-  "spec analyzer" \
-  "$SPEC_ANALYZER_DIR" \
-  "$SPEC_ANALYZER_VENV" \
-  "$SPEC_ANALYZER_PYTHON" \
-  "$SPEC_ANALYZER_DIR/requirements.txt"
-
-setup_python_tool_env \
-  "invariant checking tool" \
-  "$INV_CHECKING_TOOL_DIR" \
-  "$INV_CHECKING_TOOL_VENV" \
-  "$INV_CHECKING_TOOL_PYTHON"
-
-# Registered per CI invocation, not in the user's global Agent configuration.
-setup_python_tool_env \
-  "CI context control" \
-  "$PROJECT_ROOT/tools/context_control" \
-  "$PROJECT_ROOT/tools/context_control/.venv" \
-  "$PROJECT_ROOT/tools/context_control/.venv/bin/python" \
-  "$PROJECT_ROOT/tools/context_control/requirements.txt"
-
-# ─── Skills directory check ──────────────────────────────────────────────────
-
-# Registered per invocation for both ordinary and incremental runs.
-setup_python_tool_env \
-  "TLC task tools" \
-  "$PROJECT_ROOT/tools/tlc_tools" \
-  "$PROJECT_ROOT/tools/tlc_tools/.venv" \
-  "$PROJECT_ROOT/tools/tlc_tools/.venv/bin/python" \
-  "$PROJECT_ROOT/tools/tlc_tools/requirements.txt"
-
 if [[ ! -d "$SKILLS_SOURCE" ]]; then
   print_error "Skills directory not found: $SKILLS_SOURCE"
   exit 1
@@ -482,8 +422,8 @@ MCP_SERVERS=(
 )
 
 # --- Claude Code ---
-echo -e "${BLUE}[1/3] Claude Code${NC}"
-if ! command_exists claude; then
+print_status "Claude Code"
+if ! command_exists "$CLAUDE_COMMAND"; then
   print_status "Claude Code CLI not found on PATH; skipping."
 elif ask_yn "Install Specular for Claude Code?"; then
   scope="$(ask_scope "Claude Code")"
@@ -495,7 +435,7 @@ elif ask_yn "Install Specular for Claude Code?"; then
     done
   else
     setup_skills \
-      "$PROJECT_ROOT/.claude/skills" \
+      "$LOCAL_ROOT/.claude/skills" \
       "$SKILLS_SOURCE" \
       --shadow-root "$CLAUDE_USER_CONFIG_DIR/skills"
     warn_local_skills_scope
@@ -504,13 +444,18 @@ elif ask_yn "Install Specular for Claude Code?"; then
       setup_claude_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server" "project"
     done
   fi
+  profile=claude
+  if [[ "$scope" == local ]]; then profile=project; fi
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" claude-profile "$LOCAL_ROOT" "$profile" ||
+    print_warning "Cannot inspect the Claude Code profile."
+  record_agent claude-code
 else
   print_status "Skipped Claude Code."
 fi
 echo ""
 
 # --- Codex ---
-echo -e "${BLUE}[2/3] Codex${NC}"
+print_status "Codex"
 if command_exists codex; then
   codex_install="$(ask_codex_install)"
 else
@@ -522,18 +467,22 @@ case "$codex_install" in
     if [[ "$scope" == "global" ]]; then
       setup_skills "$HOME/.agents/skills" "$SKILLS_SOURCE" --legacy-root "$HOME/.codex/skills"
     else
-      setup_skills "$PROJECT_ROOT/.agents/skills" "$SKILLS_SOURCE"
+      setup_skills "$LOCAL_ROOT/.agents/skills" "$SKILLS_SOURCE"
       warn_local_skills_scope
     fi
     for entry in "${MCP_SERVERS[@]}"; do
       IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
       setup_codex_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
     done
+    python3 -I -B "$SCRIPT_DIR/runtime_setup.py" codex-skills "$LOCAL_ROOT" ||
+      print_warning "Check the Codex skill settings above."
+    record_agent codex
     ;;
   plugin)
-    print_warning "Codex does not currently support project-scoped plugin installation."
+    print_status "Codex does not currently support project-scoped plugin installation."
     if ask_yn "Continue with profile-wide Codex plugin installation?"; then
       setup_codex_plugin "$PROJECT_ROOT" "$CODEX_PLUGIN_ROOT"
+      record_agent codex
     else
       print_status "Skipped Codex plugin installation."
       print_status "For project-local skills, rerun specular setup, choose 'y', then choose 'local'."
@@ -549,7 +498,7 @@ esac
 echo ""
 
 # --- Copilot CLI ---
-echo -e "${BLUE}[3/3] GitHub Copilot CLI${NC}"
+print_status "GitHub Copilot CLI"
 if ! command_exists copilot; then
   print_status "GitHub Copilot CLI not found on PATH; skipping."
 elif ask_yn "Install Specular for GitHub Copilot CLI?"; then
@@ -561,19 +510,20 @@ elif ask_yn "Install Specular for GitHub Copilot CLI?"; then
       --legacy-root "$HOME/.github/skills" \
       --shadow-root "$COPILOT_USER_CONFIG_DIR/skills"
   else
-    setup_skills "$PROJECT_ROOT/.github/skills" "$SKILLS_SOURCE"
+    setup_skills "$LOCAL_ROOT/.github/skills" "$SKILLS_SOURCE"
     warn_local_skills_scope
   fi
+  python3 -I -B "$SCRIPT_DIR/runtime_setup.py" select "$LOCAL_ROOT" copilot ||
+    print_warning "Could not record Copilot for setup --check."
   setup_copilot_mcp_servers \
     "$COPILOT_USER_CONFIG_DIR" \
     "$PROJECT_ROOT" \
     "${MCP_SERVERS[@]}"
+  record_agent copilot-cli
 else
   print_status "Skipped Copilot CLI."
 fi
 echo ""
-
-# ─── Done ────────────────────────────────────────────────────────────────────
 
 for agent in opencode pi agy; do
   if command_exists "$agent" && ask_yn "Install Specular skills for $agent?"; then
@@ -590,7 +540,7 @@ for agent in opencode pi agy; do
         else
           # Workspace skills take precedence over global ones, so no global
           # copy needs removing (unlike Claude Code's --shadow-root).
-          setup_skills "$PROJECT_ROOT/.agents/skills" "$SKILLS_SOURCE"
+          setup_skills "$LOCAL_ROOT/.agents/skills" "$SKILLS_SOURCE"
           warn_local_skills_scope
         fi
         for entry in "${MCP_SERVERS[@]}"; do
@@ -599,6 +549,7 @@ for agent in opencode pi agy; do
         done
         ;;
     esac
+    record_agent "$agent"
   fi
 done
 # Pipeline prompts give Cursor the skill paths in this checkout. Installing the
@@ -609,6 +560,7 @@ if command_exists cursor-agent && ask_yn "Install Specular skills and MCP server
   setup_skills "$HOME/.cursor/skills" "$SKILLS_SOURCE"
   for entry in "${MCP_SERVERS[@]}"; do
     IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+    needs_registration cursor "$mcp_name" || continue
     set +e
     cursor_output="$(python3 -I "$SCRIPT_DIR/setup_cursor_mcp.py" \
       "$HOME/.cursor/mcp.json" "$mcp_name" "$PROJECT_ROOT" "$mcp_python" "$mcp_server" 2>&1)"
@@ -620,6 +572,7 @@ if command_exists cursor-agent && ask_yn "Install Specular skills and MCP server
       print_warning "$cursor_output"
     fi
   done
+  record_agent cursor-cli
 fi
 # Pipeline prompts give Kiro CLI the skill paths in this checkout. Installing the
 # skills also serves interactive use. Kiro reads global skills from ~/.kiro/skills.
@@ -629,6 +582,7 @@ if command_exists kiro-cli && ask_yn "Install Specular skills and MCP servers fo
     IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
     setup_kiro_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
   done
+  record_agent kiro-cli
 fi
 print_status "CI context tools are registered automatically for incremental runs."
 print_status "TLC task tools are registered automatically for Specular runs."
@@ -636,17 +590,23 @@ if command_exists copilot && ! "$PROJECT_ROOT/tools/context_control/.venv/bin/py
   print_warning "Copilot context compaction needs Python 3.11+; other CI functionality remains available."
 fi
 
-if [[ "$SKILL_SETUP_INCOMPLETE" == true ]]; then
-  print_warning "Setup completed with an incomplete Specular skill installation."
-  setup_rc=1
+echo
+if (( ${#incomplete[@]} )) || [[ "$agent_warning" == true ]]; then
+  print_warning "Setup completed with warnings."
 else
   print_success "Setup completed."
-  setup_rc=0
 fi
-print_status "Trace debugger Python: $TRACE_DEBUGGER_PYTHON"
-print_status "Trace debugger server: $TRACE_DEBUGGER_SERVER"
-print_status "Spec analyzer Python: $SPEC_ANALYZER_PYTHON"
-print_status "Spec analyzer server: $SPEC_ANALYZER_SERVER"
-print_status "Invariant checking tool Python: $INV_CHECKING_TOOL_PYTHON"
-print_status "Invariant checking tool server: $INV_CHECKING_TOOL_SERVER"
-exit "$setup_rc"
+echo "Installed: TLA+ tools, analyzer, trace debugger, invariant checker, CI and TLC tools."
+printf 'Tools: %s\nRuns: %s\n' "$PROJECT_ROOT" "$RUNS_DIR"
+if (( ${#incomplete[@]} )); then
+  printf 'Incomplete agent configuration: %s\n' "${incomplete[*]}"
+  echo "Correct the problems above and run specular setup again."
+fi
+if (( ${#configured[@]} )); then
+  printf 'Configured agents: %s\n' "${configured[*]}"
+  echo "After you sign in, run this command from a trusted project directory:"
+  printf '  specular run --agent=%s --artifact=.\n' "${configured[0]}"
+elif (( ! ${#incomplete[@]} )); then
+  echo "No agents configured. Install a supported agent CLI or select one when you run specular setup again."
+fi
+if (( ${#incomplete[@]} )); then exit 3; fi

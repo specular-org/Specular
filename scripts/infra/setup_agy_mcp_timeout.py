@@ -12,7 +12,7 @@ field on the entry and changes nothing else in the file:
   * otherwise the field is set and the file replaced atomically.
 
 Usage: setup_agy_mcp_timeout.py CONFIG_FILE NAME PROJECT_ROOT PYTHON SERVER SECONDS
-Exit status: 0 set or already set, 3 left unchanged, 2 usage.
+Exit status: 0 set or already configured, 3 cannot configure, 2 usage.
 """
 
 from __future__ import annotations
@@ -51,8 +51,10 @@ def set_timeout(config: Path, name: str, project_root: str, python: str, server:
     # type() rather than isinstance(): JSON true/false must not pass as 1/0.
     if type(current) is int and current == seconds:
         return 0, f"agy MCP timeout already set: {name} ({seconds} s)"
-    if not (type(current) is int and current == 0):
+    if type(current) is not int:
         return UNCHANGED, f"agy MCP '{name}' keeps its own timeoutSeconds ({json.dumps(current)})"
+    if current != 0:
+        return 0, f"agy MCP '{name}' keeps its own timeoutSeconds ({current})"
     entry["timeoutSeconds"] = seconds
     fd, raw = tempfile.mkstemp(prefix=f".{config.name}.", dir=config.parent)
     try:

@@ -7,7 +7,7 @@ deliverable. The skill guides already say so (tla-checking-workflow guide,
 "Batch Mode Constraints"), but a written rule cannot stop a model that ends
 its turn anyway — this gate can. It enforces one contract in two places:
 
-  execution layer  — agent-side Stop hooks (`claude` / `codex` subcommands):
+  execution layer  — agent-side Stop hooks (`claude` / `codex` / `agy` subcommands):
                      when the agent tries to end its turn, the hook checks the
                      contract and blocks the stop with corrective instructions;
   acceptance layer — launcher-side audit (`accept` subcommand, called by
@@ -48,6 +48,8 @@ Invoked by file path, never `-m` (see adapters/claude-code.sh for why).
 Stdlib-only; runs under any python3 >= 3.10.
 """
 
+from __future__ import annotations
+
 import contextlib
 import json
 import os
@@ -76,6 +78,20 @@ CONTRACTS: dict[str, str] = {
 BLOCKED_LOCATIONS = ("spec/BLOCKED.md", "BLOCKED.md")
 
 DEFAULT_CAP = 5
+
+# agy's terminationReason values for stops the agent did not choose; keeping
+# such a turn going would only repeat a failed model call, a limit or a cancel.
+AGY_FORCED_STOPS = frozenset(
+    {
+        "ERROR",
+        "USER_CANCELED",
+        "MAX_INVOCATIONS",
+        "MAX_FORCED_INVOCATIONS",
+        "MAX_TOKEN_BUDGET_EXCEEDED",
+        "TERMINAL_CUSTOM_HOOK",
+        "INJECTED_RESPONSE",
+    }
+)
 
 # A live process whose start time postdates its pid file by more than this is
 # assumed to be a reused pid, not the recorded job.
@@ -460,35 +476,94 @@ def decide(phase: str, work_dir: Path, *, last_message: str | None = None) -> tu
 # ──────────────────────────────────────────────────────────
 # Entry points
 # ──────────────────────────────────────────────────────────
+def _agy_last_message(payload: dict[str, Any]) -> str | None:
+    """The turn's final assistant message, read from agy's transcript.
+
+    agy's Stop input has no last message, only ``transcriptPath``: a JSONL file
+    with one record per step, the agent's text being a ``PLANNER_RESPONSE``.
+    None when the transcript cannot be read."""
+    path = payload.get("transcriptPath")
+    if not isinstance(path, str) or not path:
+        return None
+    last = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"PLANNER_RESPONSE"' not in line:
+                    continue
+                step = json.loads(line)
+                if isinstance(step, dict) and step.get("type") == "PLANNER_RESPONSE":
+                    content = step.get("content")
+                    last = content if isinstance(content, str) else None
+    except Exception:  # noqa: BLE001 - runs inside a Stop hook; an unreadable transcript is no message
+        return None
+    return last
+
+
+def _agy_passthrough(payload: dict[str, Any]) -> str | None:
+    """Why an agy Stop is not the phase agent finishing its work, or None when it is.
+
+    agy runs Stop hooks for its subagents too, and when the agent ends a turn
+    while agy's own background work (a shell command past its wait time, a
+    subagent) still runs (fullyIdle false); agy then keeps the agent alive and
+    resumes it when that work finishes, so the gate checks the later stop."""
+    termination = payload.get("terminationReason")
+    if termination in AGY_FORCED_STOPS:
+        return f"agy ended the turn itself ({termination})"
+    conversation, root = payload.get("conversationId"), payload.get("rootConversationId")
+    if isinstance(conversation, str) and isinstance(root, str) and conversation != root:
+        return "a subagent stopped; the gate checks the phase agent"
+    if payload.get("fullyIdle") is False:
+        return "agy's own background work is still running; agy resumes the agent when it finishes"
+    return None
+
+
 def _hook_main(flavor: str) -> int:
     """Shared Stop-hook driver. `claude` and `codex` use the same wire contract
     ({"decision": "block", "reason": ...} on stdout, exit 0); they stay separate
-    subcommands so a future protocol divergence has a seam to land in."""
+    subcommands so a future protocol divergence has a seam to land in. `agy`
+    sends camelCase input and keeps the agent going on
+    {"decision": "continue", "reason": ...}; it gets {} to let the agent stop."""
     try:
         payload: Any = json.load(sys.stdin)
     except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
         payload = {}
     phase = os.environ.get("SPECULAR_PHASE", "")
     target_work_dir = os.environ.get("SPECULAR_WORK_DIR") or "/nonexistent"
     work_dir = Path(os.environ.get("SPECULAR_STOP_GATE_WORK_DIR") or target_work_dir)
 
-    last_message = payload.get("last_assistant_message") if isinstance(payload, dict) else None
-    try:
-        allow, reason = decide(phase, work_dir, last_message=last_message if isinstance(last_message, str) else None)
-    except Exception as e:  # fail-open: a broken gate must never wedge a run
-        allow, reason = True, f"gate error ({e.__class__.__name__}: {e})"
+    passthrough = None
+    if flavor == "agy":
+        active_key, passthrough = "continuationActive", _agy_passthrough(payload)
+        last_message = None if passthrough else _agy_last_message(payload)
+    else:
+        active_key = "stop_hook_active"
+        message = payload.get("last_assistant_message")
+        last_message = message if isinstance(message, str) else None
+    if passthrough:
+        allow, reason = True, passthrough
+    else:
+        try:
+            allow, reason = decide(phase, work_dir, last_message=last_message)
+        except Exception as e:  # fail-open: a broken gate must never wedge a run
+            allow, reason = True, f"gate error ({e.__class__.__name__}: {e})"
 
     if work_dir.is_dir():
-        active = bool(payload.get("stop_hook_active")) if isinstance(payload, dict) else False
+        active = bool(payload.get(active_key))
         verdict = "allow" if allow else "block"
-        _log(work_dir, f"{flavor} phase={phase} {verdict} (stop_hook_active={active}) {reason}")
+        _log(work_dir, f"{flavor} phase={phase} {verdict} ({active_key}={active}) {reason}")
         if not allow:
             if not _write_blocks(work_dir, _read_blocks(work_dir) + 1):
                 allow, reason = True, "gate state unwritable; failing open"
 
     if not allow:
-        json.dump({"decision": "block", "reason": reason}, sys.stdout)
+        json.dump({"decision": "continue" if flavor == "agy" else "block", "reason": reason}, sys.stdout)
         print()
+    elif flavor == "agy":
+        # agy parses hook output strictly and logs empty output as an error.
+        print("{}")
     return 0
 
 
@@ -547,7 +622,7 @@ def _accept_main(phase: str, work_dir_arg: str) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) >= 1 and argv[0] in ("claude", "codex"):
+    if len(argv) >= 1 and argv[0] in ("claude", "codex", "agy"):
         return _hook_main(argv[0])
     if len(argv) == 3 and argv[0] == "accept":
         return _accept_main(argv[1], argv[2])
@@ -556,7 +631,7 @@ def main(argv: list[str]) -> int:
         reset_state(Path(argv[1]))
         return 0
     print(
-        "usage: stop_gate.py claude|codex   (Stop-hook entry; reads hook JSON on stdin)\n"
+        "usage: stop_gate.py claude|codex|agy   (Stop-hook entry; reads hook JSON on stdin)\n"
         "       stop_gate.py accept <phase> <work_dir>\n"
         "       stop_gate.py reset  <work_dir>",
         file=sys.stderr,

@@ -8,14 +8,13 @@ verbatim to the underlying launch script via exec, so per-phase flags
 (--agent, --artifact, --max-parallel, --dry-run, ...) behave exactly as
 before and `specular <command> --help` shows that script's own help.
 
-Dispatch targets are the bash launch scripts under scripts/ — they need a
-repo checkout, so the console script works from an editable install (or the
-shim from any checkout), not from a plain wheel install.
+The wheel preserves the checkout layout inside the private CLI package.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -25,7 +24,7 @@ from specular import rename_check
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 
 PROG = "specular"
-VERSION = "1.6.0"
+VERSION = "1.7.1"
 
 SPECULAR_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS_DIR = SPECULAR_ROOT / "scripts"
@@ -44,10 +43,14 @@ COMMANDS: list[tuple[str, str, str]] = [
     ("harness", "launch/launch_harness_generation.sh", "Phase 2.5 - instrument the system + collect traces"),
     ("validate", "launch/launch_spec_validation.sh", "Phase 3 - trace validation + model checking (bug hunting)"),
     ("confirm", "launch/launch_bug_confirmation.sh", "Phase 4a - confirm & reproduce model-checking bugs"),
-    ("classify", "launch/launch_bug_classification.sh", "Phase 4b - assign severity tiers to confirmed bugs"),
+    ("classify", "launch/launch_bug_classification.sh", "Phase 4b - rate severity and likelihood of confirmed bugs"),
     ("review", "launch/launch_review.sh", "Run an inter-phase review agent"),
     ("setup", "infra/setup.sh", "Install Specular agent skills + MCP tools"),
 ]
+
+AGENT_COMMANDS = frozenset(
+    {"run", "ci", "batch", "analyze", "specgen", "harness", "validate", "confirm", "classify", "review"}
+)
 
 
 def help_text() -> str:
@@ -74,6 +77,16 @@ def _exec(argv: list[str]) -> int:
     os.execvp(argv[0], argv)  # noqa: S606  # never returns
 
 
+def warn_without_timeout(command: str, args: list[str]) -> None:
+    if sys.platform != "darwin" or command not in AGENT_COMMANDS or "-h" in args or "--help" in args:
+        return
+    if shutil.which("timeout") is None:
+        sys.stderr.write(
+            "WARNING: GNU timeout is not on PATH; agents need it to bound long commands. "
+            "Install it with: brew install coreutils\n"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     rename_check.exit_on_legacy_settings()
     exit_on_invalid_switches()
@@ -87,6 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     sub, rest = args[0], args[1:]
     for cmd, script, _ in COMMANDS:
         if sub == cmd:
+            warn_without_timeout(sub, rest)
             return _exec(["bash", str(SCRIPTS_DIR / script), *rest])
     sys.stderr.write(f"{PROG}: unknown command '{sub}'\n\n")
     sys.stderr.write(help_text())

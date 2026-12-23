@@ -12,6 +12,8 @@ NOT judge whether anything is a real bug — that is the confirmation step's job
   `source: "model-checking"`.
 - **Earlier Scenario candidates**: `{{scenario_candidates}}`, with their final
   verdicts in `{{scenario_report}}`.
+  Paths inside that report are relative to `{{work_dir}}`, not to the
+  report's own folder.
 
 ## The one job: match, do not filter
 For EACH model-checking finding, decide whether it is the same defect as one or
@@ -29,7 +31,7 @@ do not drop, merge, or re-judge any of them.
 Use the installed Specular skill {{validation_workflow_skill}}. Within it, read and follow the
 findings JSON format. The top-level object uses
 `generated_by: "consolidate"` and the list key `findings`. Each entry: `id`
-(unique, filesystem-safe), `title`, `source`, `scenario`, `severity`,
+(unique, filesystem-safe), `title`, `source`, `scenario`,
 `invariant`, `config`, `counterexample`, `affected_code` (file:line list),
 `summary` (3-5 self-contained sentences), and `confirm_first_match`.
 

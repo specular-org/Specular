@@ -19,8 +19,9 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from specular import stop_gate
+from specular import layout, stop_gate
 from specular.adapters.utils.claude_usage import invocation_usage
+from specular.adapters.utils.final_answer import read_answer
 from specular.adapters.utils.sandbox import runs_sandboxed
 from specular.adapters.utils.usage import UsageTotals, accumulate_usage
 from specular.context_control import (
@@ -92,6 +93,9 @@ def compaction_usage(agent: str, receipt: dict[str, Any]) -> UsageRecord | None:
         accumulate_usage(
             "pi", {"type": "message_end", "message": {"role": "assistant", "usage": receipt["pi_usage"]}}, totals
         )
+    elif agent == "agy" and isinstance(receipt.get("agy_usage"), list):
+        for event in receipt["agy_usage"]:
+            accumulate_usage("agy", event, totals)
     elif agent == "opencode" and isinstance(receipt.get("opencode_usage"), list):
         for info in receipt["opencode_usage"]:
             accumulate_usage("opencode", {"type": "step_finish", "part": info}, totals)
@@ -126,11 +130,13 @@ def publish_usage(path: Path, agent: str, session_id: str | None, records: list[
     complete = all(record is not None and record.complete for record in records)
     cost_known = all(record is not None and record.cost_usd is not None for record in records)
     tokens_known = all(record is not None and record.total_tokens is not None for record in records)
+    credits = [r.credits for r in observed if r.credits is not None]
     write_json(
         path,
         {
             "agent": agent,
             "session_id": session_id,
+            **({"credits": sum(credits)} if credits else {}),
             "total_cost_usd": sum(r.cost_usd or 0 for r in observed) if cost_known else None,
             "usage": {
                 "total_tokens": sum(r.total_tokens or 0 for r in observed) if tokens_known else None,
@@ -192,7 +198,7 @@ def run(adapter: Path, arguments: list[str]) -> int:
     phase = os.environ.get("SPECULAR_PHASE", "")
     if phase not in CONTEXT_CONTROL_PHASES:
         return subprocess.call([str(adapter), *arguments], pass_fds=inherited_run_lock_fds())
-    python = ROOT / "tools/context_control/.venv/bin/python"
+    python = layout.runtime_root(ROOT) / "tools/context_control/.venv/bin/python"
     mcp_available = python.is_file()
     if not mcp_available:
         python = Path(sys.executable)
@@ -238,9 +244,8 @@ def run(adapter: Path, arguments: list[str]) -> int:
                 return rc
             yielded = request.is_file()
             if yielded:
-                response = log.with_suffix(".last-message.txt") if adapter.stem == "codex" else log
                 expected = f"{YIELD_PREFIX} {env[TOKEN_ENV]}"
-                yielded = response.read_text(errors="replace").strip().splitlines()[-1:] == [expected]
+                yielded = read_answer(log).strip().splitlines()[-1:] == [expected]
             if not yielded:
                 if phase != "main":
                     return rc  # Never reinterpret an ordinary final response as a yield.

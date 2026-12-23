@@ -178,7 +178,7 @@ class TestCodexPluginSkillContract(unittest.TestCase):
             (REPO_ROOT / "pyproject.toml").read_text(),
         )
         lock_version = extract_version(
-            r'^\[\[package\]\]\nname = "specular"\nversion = "([^"]+)"$',
+            r'^\[\[package\]\]\nname = "specular-cli"\nversion = "([^"]+)"$',
             (REPO_ROOT / "uv.lock").read_text(),
         )
 
@@ -189,7 +189,7 @@ class TestCodexPluginSkillContract(unittest.TestCase):
                 lock_version,
                 cast(str, manifest["version"]),
             },
-            {"1.6.0"},
+            {"1.7.1"},
         )
 
 
@@ -198,7 +198,7 @@ if __name__ == "__main__":
 
 
 class TestCodexPluginInstall(unittest.TestCase):
-    def test_install_replaces_the_pre_rename_plugin(self) -> None:
+    def test_install_preserves_standalone_servers_and_other_marketplaces(self) -> None:
         import importlib.util
 
         spec = importlib.util.spec_from_file_location("setup_codex_plugin", SETUP_SCRIPT)
@@ -216,6 +216,6 @@ class TestCodexPluginInstall(unittest.TestCase):
         ):
             module.install_plugin(Path("/plugin"))
 
-        self.assertEqual(commands[0], ["codex", "plugin", "remove", "specula-codex@specula"])
-        self.assertEqual(commands[1], ["codex", "plugin", "marketplace", "remove", "specula"])
+        self.assertFalse(any("remove" in args for args in commands))
+        self.assertEqual(commands[0], ["codex", "plugin", "marketplace", "add", "/plugin"])
         self.assertEqual(commands[-1], ["codex", "plugin", "add", "specular-codex@specular"])

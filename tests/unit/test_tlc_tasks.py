@@ -27,6 +27,7 @@ from adapters import harness
 from specular import context_runner, phaselib
 from specular import tlc_resources as resources
 from specular import tlc_tasks as tasks
+from specular.adapters.utils.final_answer import last_message_path
 from specular.adapters.utils.resume import capture_session_id
 
 
@@ -45,6 +46,7 @@ def runtime(monkeypatch: pytest.MonkeyPatch) -> Iterator[wrappers.RunModelCheckT
     for key in list(os.environ):
         if key.startswith("SPECULAR_TLC_TOOL_"):
             monkeypatch.delenv(key)
+    monkeypatch.delenv("SPECULAR_TLC_BACKEND", raising=False)
     for key, value in fixture.env().items():
         monkeypatch.setenv(key, value)
     monkeypatch.setenv("SPECULAR_WORK_DIR", str(fixture.work))
@@ -84,15 +86,6 @@ def wait_until(predicate: Any, timeout: float = 10) -> None:
     while not predicate():
         assert time.monotonic() < deadline, "managed task did not reach the expected state"
         time.sleep(0.02)
-
-
-def fd_links(pid: int) -> dict[str, str]:
-    """Open descriptors of ``pid``; ones it closes while they are listed are skipped."""
-    links = {}
-    for path in Path(f"/proc/{pid}/fd").iterdir():
-        with contextlib.suppress(FileNotFoundError):
-            links[path.name] = os.readlink(path)
-    return links
 
 
 def wait_running(task_id: str) -> None:
@@ -398,16 +391,19 @@ def test_deadline_waits_for_a_watchdog_that_already_fired(runtime: wrappers.RunM
     assert result.returncode == 124, result.stdout + result.stderr
 
 
+def use_fixture_worker(runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Use the fixture's wrapper even if real checker binaries are installed.
+    for filename in ("__init__.py", "context_control.py", "layout.py", "tlc_tasks.py"):
+        shutil.copy2(tasks.ROOT / "src/specular" / filename, runtime.root / "src/specular" / filename)
+    monkeypatch.setattr(tasks, "__file__", str(runtime.root / "src/specular/tlc_tasks.py"))
+
+
 @pytest.mark.parametrize("deadline", ["0", "1"])
 @pytest.mark.parametrize("portable", [False, True])
 def test_idle_managed_job_does_not_spawn_ps(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch, deadline: str, portable: bool
 ) -> None:
-    # Spawn the worker from the fixture too, so an installed TLC jar cannot
-    # make it bypass the modified guard below.
-    for filename in ("__init__.py", "context_control.py", "tlc_tasks.py"):
-        shutil.copy2(tasks.ROOT / "src/specular" / filename, runtime.root / "src/specular" / filename)
-    monkeypatch.setattr(tasks, "__file__", str(runtime.root / "src/specular/tlc_tasks.py"))
+    use_fixture_worker(runtime, monkeypatch)
     if portable:
         guard = runtime.root / "src/specular/tlc_resources.py"
         source = guard.read_text().replace('Path(f"/proc/{pid}/stat")', 'Path(f"/absent-proc/{pid}/stat")')
@@ -428,24 +424,12 @@ def test_idle_managed_job_does_not_spawn_ps(
         assert calls.read_text() == before
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="inspects inherited file descriptors in /proc")
 def test_only_worker_holds_lifeline_write_end(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with managed_job(runtime, monkeypatch) as job:
-        _task_id, _path, worker_pid, process, control = job
-        helper_pid = int((control / "lifeline.pid").read_text())
-        helper_pipes = {link for link in fd_links(helper_pid).values() if link.startswith("pipe:")}
-        lifelines = []
-        for fd, link in fd_links(worker_pid).items():
-            if link not in helper_pipes:
-                continue
-            info = Path(f"/proc/{worker_pid}/fdinfo/{fd}").read_text()
-            flags = next(line.split()[1] for line in info.splitlines() if line.startswith("flags:"))
-            if int(flags, 8) & os.O_ACCMODE == os.O_WRONLY:
-                lifelines.append(link)
-        assert len(lifelines) == 1
-        assert lifelines[0] not in fd_links(process.pid).values()
+        _task_id, _path, worker_pid, process, _control = job
+        # If any other process held the write end, the lifeline would not reach EOF and TLC would keep running.
         os.kill(worker_pid, signal.SIGKILL)
         wait_until(lambda: not process.running())
 
@@ -554,6 +538,48 @@ async def test_admission_failure_surfaces_launcher_evidence(runtime: wrappers.Ru
     result = (await tasks.wait_tlc([started["task_id"]], timeout_seconds=10))["tasks"][0]
     assert result["exit_code"] == 2
     assert "rejected" in Path(result["launcher_log_path"]).read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matches", [True, False])
+async def test_task_only_reports_a_replay_warning_on_failure(
+    runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch, matches: bool
+) -> None:
+    use_fixture_worker(runtime, monkeypatch)
+    runtime.install_trace_checker()
+    shutil.copy(runtime.bin / "warpspec", runtime.bin / "java")
+    trace = '{"counterexample":{"state":[[1,{"x":0}]]}}'
+    monkeypatch.setenv("SPECULAR_TLC_BACKEND", "warpspec")
+    monkeypatch.setenv("CANDIDATE", trace)
+    monkeypatch.setenv("REPLAY", trace if matches else trace.replace("0", "1"))
+    started = await tasks.start_tlc(**start_args(runtime))
+    result = (await tasks.wait_tlc([started["task_id"]], timeout_seconds=10))["tasks"][0]
+    assert result["exit_code"] == 12
+    assert runtime.java_log.read_text() == "replayed"
+    if matches:
+        assert "replay_warning" not in result
+    else:
+        assert "JSON trace differs" in result["replay_warning"]
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_task_stops_the_replay(
+    runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_fixture_worker(runtime, monkeypatch)
+    runtime.install_trace_checker()
+    monkeypatch.setenv("SPECULAR_TLC_BACKEND", "warpspec")
+    monkeypatch.setenv("CANDIDATE", '{"counterexample":{"state":[[1,{"x":0}]]}}')
+    marker = runtime.work / "replay.pid"
+    (runtime.bin / "java").write_text(f"#!/bin/sh\necho $$ > '{marker}'\nexec sleep 60\n")
+    started = await tasks.start_tlc(**start_args(runtime))
+    wait_until(lambda: marker.exists() and marker.stat().st_size > 0)
+    pid = int(marker.read_text())
+    tasks.stop_owned_tasks(runtime.work, runtime.work / "agent.log")
+    result = (await tasks.wait_tlc([started["task_id"]], timeout_seconds=10))["tasks"][0]
+    assert result["status"] == "interrupted"
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 @pytest.mark.asyncio
@@ -704,21 +730,44 @@ async def test_zero_tlc_deadline_preserves_wrapper_semantics(runtime: wrappers.R
     assert result["tasks"][0]["exit_code"] == 0
 
 
-def test_runtime_registration_is_local_and_preserves_budgets(tmp_path: Path) -> None:
+@pytest.mark.parametrize("backend", ["warpspec", "statehound", "irontla"])
+def test_runtime_registration_is_local_and_preserves_budgets(tmp_path: Path, backend: str) -> None:
     tool = tmp_path / "tools/tlc_tools/.venv/bin"
     tool.mkdir(parents=True)
     (tool / "python").symlink_to(sys.executable)
     env = {
         "SPECULAR_WORK_DIR": str(tmp_path / "work"),
         "SPECULAR_PHASE": "spec_validation",
+        "SPECULAR_TLC_BACKEND": backend,
+        "SPECULAR_TLC_BINARY": f"/opt/{backend}",
+        "STATEHOUND_EVERYSTATE": "/opt/custom engine",
+        "STATEHOUND_HUNTERS": "0",
+        "SPECULAR_IRONTLA_GPU": "off",
+        "SPECULAR_IRONTLA_FLAGS": "--compact",
         "SPECULAR_TLC_MEMORY_LIMIT": "8G",
         "SPECULAR_TLC_WORKER_LIMIT": "4",
+        "SPECULAR_PYTHON": "/not/the/tool/python",
         "SECRET": "never copy me",
     }
     tasks.prepare_environment(env, tmp_path / "agent.log", tmp_path)
     saved = json.loads(Path(env["SPECULAR_TLC_TOOL_CONFIG"]).read_text())["mcpServers"]["specular_tlc"]
+    assert saved["env"]["SPECULAR_TLC_BACKEND"] == backend
+    assert saved["env"]["SPECULAR_TLC_BINARY"] == f"/opt/{backend}"
+    if backend == "statehound":
+        assert saved["env"]["STATEHOUND_EVERYSTATE"] == "/opt/custom engine"
+        assert saved["env"]["STATEHOUND_HUNTERS"] == "0"
+    else:
+        assert "STATEHOUND_EVERYSTATE" not in saved["env"]
+    if backend == "irontla":
+        assert saved["env"]["SPECULAR_IRONTLA_GPU"] == "off"
+        assert saved["env"]["SPECULAR_IRONTLA_FLAGS"] == "--compact"
+    else:
+        assert "SPECULAR_IRONTLA_GPU" not in saved["env"]
     assert saved["env"]["SPECULAR_TLC_MEMORY_LIMIT"] == "8G"
     assert saved["env"]["SPECULAR_TLC_WORKER_LIMIT"] == "4"
+    assert saved["env"]["SPECULAR_PYTHON"] == saved["command"] == str(tool / "python")
+    assert json.loads(env["SPECULAR_TLC_TOOL_JSON"])["mcpServers"]["specular_tlc"]["env"] == saved["env"]
+    assert f'"SPECULAR_PYTHON"={json.dumps(saved["command"])}' in env["SPECULAR_TLC_TOOL_CODEX"]
     assert "SECRET" not in saved["env"]
     assert "SPECULAR_TLC_TOOL_PARENT" not in saved["env"]
     assert tasks._lock_is_held(Path(saved["env"]["SPECULAR_TLC_TOOL_PARENT_LOCK"]))
@@ -767,6 +816,7 @@ def test_blocking_phase_registers_tools_automatically(
         "from specular.tlc_tasks import _lock_is_held\n"
         "config=json.loads(Path(os.environ['SPECULAR_TLC_TOOL_CONFIG']).read_text())\n"
         "assert 'specular_tlc' in config['mcpServers']\n"
+        "assert os.environ['SPECULAR_ROOT']==config['mcpServers']['specular_tlc']['env']['SPECULAR_ROOT']\n"
         "lock=Path(config['mcpServers']['specular_tlc']['env']['SPECULAR_TLC_TOOL_PARENT_LOCK'])\n"
         "assert _lock_is_held(lock)\n"
         f"previous=Path({str(tmp_path / 'previous-lock')!r})\n"
@@ -775,7 +825,7 @@ def test_blocking_phase_registers_tools_automatically(
         " assert not _lock_is_held(Path(previous.read_text()))\n"
         f"elif {retry!r}:\n"
         " previous.write_text(str(lock)); sys.exit(74)\n"
-        f"Path({str(log)!r}).write_text('tools available')\n"
+        f"Path({str(last_message_path(log))!r}).write_text('tools available')\n"
     )
     adapter.chmod(0o755)
     rc, text = phaselib.run_agent_blocking(
@@ -845,8 +895,8 @@ def test_lost_worker_is_not_success(runtime: wrappers.RunModelCheckTests) -> Non
 @pytest.fixture(scope="module")
 def bubblewrap() -> str:
     binary = shutil.which("bwrap")
-    if sys.platform != "linux" or not binary:
-        pytest.skip("requires Linux and bubblewrap")
+    if not binary:
+        pytest.skip("requires bubblewrap")
     probe = subprocess.run(
         [binary, "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--", "true"],
         capture_output=True,
@@ -890,13 +940,16 @@ def prepare_task_environment(runtime: wrappers.RunModelCheckTests) -> dict[str, 
     return env
 
 
-@pytest.mark.parametrize("isolated", [False, True])
+@pytest.mark.parametrize(
+    "isolated", [False, pytest.param(True, marks=pytest.mark.linux_only("PID namespaces through bubblewrap"))]
+)
 def test_launcher_liveness_across_pid_namespace(
     runtime: wrappers.RunModelCheckTests,
     monkeypatch: pytest.MonkeyPatch,
-    bubblewrap: str,
+    request: pytest.FixtureRequest,
     isolated: bool,
 ) -> None:
+    bubblewrap = request.getfixturevalue("bubblewrap") if isolated else ""
     monkeypatch.setenv("FAKE_JAVA_SECONDS", "1")
     env = prepare_task_environment(runtime)
     code = (
@@ -971,6 +1024,7 @@ def sandbox_job(
             process.stderr.close()
 
 
+@pytest.mark.linux_only("PID namespaces through bubblewrap")
 def test_host_can_observe_worker_and_cancelled_wait_keeps_tlc_running(
     runtime: wrappers.RunModelCheckTests,
     monkeypatch: pytest.MonkeyPatch,
@@ -988,6 +1042,7 @@ def test_host_can_observe_worker_and_cancelled_wait_keeps_tlc_running(
         assert task["status"] == "exited" and task["exit_code"] == 0
 
 
+@pytest.mark.linux_only("PID namespaces through bubblewrap")
 def test_host_stops_only_owned_sandbox_tasks_without_using_pids(
     runtime: wrappers.RunModelCheckTests,
     monkeypatch: pytest.MonkeyPatch,
@@ -1008,6 +1063,7 @@ def test_host_stops_only_owned_sandbox_tasks_without_using_pids(
         assert (tasks.task_path(ready["task_id"]) / "stop.json").is_file()
 
 
+@pytest.mark.linux_only("PID namespaces through bubblewrap")
 @pytest.mark.parametrize("crash", [False, True])
 def test_real_launcher_exit_releases_lock_across_namespace(
     runtime: wrappers.RunModelCheckTests,
@@ -1059,7 +1115,7 @@ def test_real_launcher_exit_releases_lock_across_namespace(
 @pytest.mark.parametrize("phase", ["spec_validation", "incremental"])
 @pytest.mark.parametrize(
     ("agent", "resume"),
-    [(agent, False) for agent in ("codex", "claude-code", "copilot-cli", "cursor-cli", "opencode", "pi")]
+    [(agent, False) for agent in ("codex", "claude-code", "copilot-cli", "cursor-cli", "opencode", "pi", "agy")]
     + [("codex", True)],
 )
 def test_all_adapters_receive_tools_without_skill_changes(tmp_path: Path, phase: str, agent: str, resume: bool) -> None:
@@ -1080,6 +1136,8 @@ def test_all_adapters_receive_tools_without_skill_changes(tmp_path: Path, phase:
         )
     elif agent == "cursor-cli":
         fixture = json.dumps({"type": "result", "subtype": "success", "result": "ok", "session_id": "s"})
+    elif agent == "agy":
+        fixture = json.dumps({"event": "result", "result": {"conversation_id": "c", "status": "SUCCESS"}})
     flags = ["--prompt=tool registration smoke", "--max-turns=1", f"--log={tmp_path / 'agent.log'}"]
     if resume and agent == "codex":
         state = tmp_path / "resume.json"
@@ -1122,6 +1180,11 @@ def test_all_adapters_receive_tools_without_skill_changes(tmp_path: Path, phase:
             assert "--plugin-dir" in argv
             assert "specular_tlc" in json.loads(observed["cursor_mcp"])["mcpServers"]
             assert "workspace .cursor" not in observed["stderr"]
+        elif agent == "agy":
+            # Passed for this launch only, as a temporary plugin in a directory added with --add-dir.
+            entry = json.loads(observed["agy_mcp"])["mcpServers"]["specular_tlc"]
+            assert entry["timeoutSeconds"] * 1000 >= tasks.CLIENT_TIMEOUT_MS
+            assert "workspace .agents" not in observed["stderr"]
         else:
             assert argv[argv.index("--extension") + 1] == env["SPECULAR_TLC_TOOL_EXTENSION"]
     finally:

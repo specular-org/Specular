@@ -24,7 +24,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from unittest import mock
 
 import test_cli_pipeline as fixtures
@@ -44,20 +44,29 @@ def single_session_args(args: tuple[str, ...] | list[str]) -> list[str]:
     return ["--orchestration=single-session", *args]
 
 
-def _ppid(pid: str) -> int | None:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return None
-    return int(stat.rsplit(")", 1)[1].split()[1])
+class _Process(NamedTuple):
+    ppid: int
+    state: str
+    command: str
+
+
+def _processes() -> dict[int, _Process]:
+    """Every process by pid, from one ``ps`` call: Linux and macOS both have ``ps``, only Linux has ``/proc``."""
+    listing = subprocess.run(
+        ["ps", "-A", "-ww", "-o", "pid=,ppid=,stat=,command="], capture_output=True, text=True, check=True
+    ).stdout
+    processes = {}
+    for line in listing.splitlines():
+        pid, ppid, state, command = line.split(maxsplit=3)
+        processes[int(pid)] = _Process(int(ppid), state, command)
+    return processes
 
 
 def descendants(root: int) -> list[int]:
     """``root`` and every live process below it (sessions do not hide children)."""
     children: dict[int, list[int]] = {}
-    for entry in Path("/proc").iterdir():
-        if entry.name.isdigit() and (parent := _ppid(entry.name)) is not None:
-            children.setdefault(parent, []).append(int(entry.name))
+    for pid, process in _processes().items():
+        children.setdefault(process.ppid, []).append(pid)
     found: list[int] = []
     stack = [root]
     while stack:
@@ -69,11 +78,8 @@ def descendants(root: int) -> list[int]:
 
 def alive(pid: int) -> bool:
     """A live, non-zombie process."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return False
-    return stat.rsplit(")", 1)[1].split()[0] != "Z"
+    process = _processes().get(pid)
+    return process is not None and not process.state.startswith("Z")
 
 
 class SingleSessionFaults(unittest.TestCase):
@@ -171,12 +177,10 @@ class SingleSessionFaults(unittest.TestCase):
     def reap(self) -> None:
         """Kill everything a test left behind: its controllers and orphans."""
         marker = str(self.root)
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit() or int(entry.name) == os.getpid():
-                continue
-            with contextlib.suppress(OSError):
-                if marker in (entry / "cmdline").read_bytes().decode(errors="replace"):
-                    os.kill(int(entry.name), signal.SIGKILL)
+        for pid, listed in _processes().items():
+            if pid != os.getpid() and marker in listed.command:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
         for process in self.processes:
             with contextlib.suppress(OSError):
                 os.kill(process.pid, signal.SIGKILL)
@@ -291,7 +295,7 @@ class SingleSessionFaults(unittest.TestCase):
         return self.target() / "confirmation" / finding / "verdict.json"
 
     def report_rows(self, finding: str) -> int:
-        return (self.target() / "confirmed-bugs.md").read_text().count(f"| {finding} |")
+        return (self.target() / ".confirmed-bugs.md").read_text().count(f"| {finding} |")
 
     def assert_complete(self, result: subprocess.CompletedProcess[str], findings: tuple[str, ...] = ("CR-1",)) -> None:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -299,7 +303,8 @@ class SingleSessionFaults(unittest.TestCase):
         self.assertEqual(self.request()["status"], "completed")
         for finding in findings:
             self.assertEqual(self.report_rows(finding), 1, finding)
-        self.assertTrue((self.target() / "bug-severity.md").is_file())
+        self.assertTrue((self.target() / ".bug-severity.md").is_file())
+        self.assertFalse((self.target() / "bug-severity.md").exists())
         self.assertTrue((self.run_dir() / "pipeline-summary.md").is_file())
         self.assertEqual(self.active(), [])
         self.assertTrue(self.lock_is_free())

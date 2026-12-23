@@ -51,7 +51,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 
 from specular.context_control import TOKEN_ENV, YIELD_PREFIX, request_compaction, request_confirmation
-from specular.resource_summary import _confirmation_finding_statuses
+from specular.finding_reports import IMPACT_STATUSES, confirmation_entries
 
 here = Path(__file__).resolve().parent
 options = dict(arg[2:].split("=", 1) for arg in sys.argv[1:] if arg.startswith("--") and "=" in arg)
@@ -116,10 +116,11 @@ def start_background_job() -> None:
 
 
 def job_alive(pid: int) -> bool:
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
+    """A live, non-zombie process (``ps`` prints nothing, not even an error, for a missing pid)."""
+    ps = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    if ps.stderr:
+        raise RuntimeError(ps.stderr)
+    return ps.stdout.strip()[:1] not in ("", "Z")
 
 
 def harvest_job() -> None:
@@ -256,7 +257,7 @@ def validation() -> None:
                 "counterexample": "spec/output/x.out",
             }
         )
-    (spec / "findings.json").write_text(json.dumps({"findings": findings}))
+    (spec / "findings.json").write_text(json.dumps({"workflow_complete": True, "findings": findings}))
 
 
 def fix_rejected_outputs(reason: str) -> None:
@@ -288,7 +289,7 @@ def repair_pass(session: str, call: int) -> None:
                 text = rr.read_text().replace("status: OPEN", "status: CONSUMED").replace("round: 0", "round: 1")
                 rr.write_text(text + "\n- r1: Fixed model; full trace regression and scoped checks passed.\n")
         (work / "spec/base.tla").write_text("fixture repaired model\n")
-        (work / "spec/findings.json").write_text(json.dumps({"findings": []}))
+        (work / "spec/findings.json").write_text(json.dumps({"workflow_complete": True, "findings": []}))
         if consume:
             remember(session, stage)
     block(f"main-{call}", session=session)
@@ -361,8 +362,24 @@ elif phase == "bug_classification":
         resume.write_text(json.dumps({"adapter": adapter, "session_id": f"classify-{target}"}))
     event("start", "classify", target=target)
     block("classify")
-    statuses = _confirmation_finding_statuses((work / "confirmed-bugs.md").read_text()) or {}
-    (work / "bug-severity.md").write_text("# Severity Classification\n\n## Summary\n\n## Per-entry classification\n")
+    entries = confirmation_entries((work / ".confirmed-bugs.md").read_text())
+    assert entries is not None
+    statuses = {fid: row.status for fid, row in entries.items() if row.status in IMPACT_STATUSES}
+    reproduced = sum(status == "REPRODUCED" for status in statuses.values())
+    rows = "".join(
+        f"| {row.number} | {fid} | {row.rendered_status} | {'High' if fid in statuses else '—'} | Fixture only. "
+        f"| {'Medium | Fixture only.' if row.status == 'REPRODUCED' else '— | —'} |\n"
+        for fid, row in entries.items()
+    )
+    (work / ".bug-severity.md").write_text(
+        "# Severity Classification\n\n## Summary\n\n"
+        f"- Total entries: {len(entries)}\n- Reproduced bugs: {reproduced}\n"
+        f"- Severity-bearing findings: {len(statuses) - reproduced}\n"
+        f"- Critical: 0\n- High: {len(statuses)}\n- Medium: 0\n- Low: 0\n"
+        f"- No-severity dispositions: {len(entries) - len(statuses)}\n\n## Per-entry classification\n\n"
+        "| Entry | Finding | Status | Severity | Reasoning | Likelihood | Conditions |\n|---|---|---|---|---|---|---|\n"
+        + rows
+    )
     bullets = "".join(f"- **{fid} — fixture** — Status: {status}. Fixture only.\n" for fid, status in statuses.items())
     (work / ".summary-findings.md").write_text(
         f"Fixture classification of {len(statuses)} finding(s).\n\n## Findings\n\n"
@@ -382,7 +399,7 @@ else:
     if repo:
         repo_file.write_text(repo[1])
     repo_path = Path(repo_file.read_text())
-    (repo_path / "worker.txt").write_text(name)
+    assert (repo_path / "logic.txt").is_file()
     block(f"worker-{name}")
     if (here / f"quota-after-{name}").exists():
         (here / "quota-over").touch()

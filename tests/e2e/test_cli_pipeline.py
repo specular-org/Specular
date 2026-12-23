@@ -23,6 +23,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -34,6 +35,7 @@ from pathlib import Path
 
 from specular import phaselib
 
+EMPTY_SEVERITY = (Path(__file__).parents[1] / "fixtures/empty-severity.md").read_text()
 REAL_ROOT = Path(__file__).resolve().parents[2]
 REAL_PKG = REAL_ROOT / "src" / "specular"
 REAL_LAUNCH = REAL_ROOT / "scripts" / "launch"
@@ -91,7 +93,15 @@ class CliE2E(unittest.TestCase):
         root = Path(d.name).resolve() / "specroot"
         (root / "src").mkdir(parents=True)
         shutil.copytree(REAL_PKG, root / "src" / "specular", ignore=shutil.ignore_patterns("__pycache__"))
+        # The hermetic specroot contains no JVM, Maven build or Python tool
+        # environments. Stub only the component probe, not the run/CI guards.
+        with (root / "src/specular/runtime.py").open("a") as fixture:
+            fixture.write("\nRuntime.inspect = lambda self, *args, **kwargs: {}\n")
+            fixture.write("prerequisites = lambda required: None\n")
+            # These tests replace adapter scripts, not native CLI binaries.
+            fixture.write("check_agents = lambda agents: None\n")
         shutil.copytree(REAL_LAUNCH, root / "scripts" / "launch", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(REAL_ROOT / "scripts/tlc/backends", root / "scripts/tlc/backends")
         (root / "scripts" / "exp").mkdir(parents=True, exist_ok=True)
         shutil.copy2(REAL_SCHEDULER, root / "scripts" / "exp" / "scheduler.sh")
         for c in case_dirs:
@@ -182,6 +192,17 @@ class CliE2E(unittest.TestCase):
         self.assertFalse((work / ".specular-output").exists(), "launch cwd polluted")
         self.assertFalse((root / "case-studies" / "footest" / ".specular-output").exists(), "case dir polluted")
 
+    def test_checker_choice_comes_from_backend_files(self) -> None:
+        root = self.specroot()
+        work = self.workdir()
+        (root / "scripts/tlc/backends/example.sh").write_text("prepare_backend() { prepare_native; }\n")
+        for args in (["run", "--help"], ["run", "--incremental", "--help"]):
+            help_text = self.run_cli(root, args, cwd=work).stdout
+            self.assertIn("example", next(line for line in help_text.splitlines() if "--checker=" in line))
+        proc = self.run_cli(root, ["run", "--checker=example", "--dry-run", "footest"], cwd=work)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads((self.sole_run_dir(root) / "run.json").read_text())["checker"], "example")
+
     def test_run_dry_run_sequences_phases(self) -> None:
         root = self.specroot()
         work = self.workdir()
@@ -224,7 +245,26 @@ class CliE2E(unittest.TestCase):
         ):
             self.assertIn(launcher, proc.stdout)
 
-    def _ci_init_adapter(self, root: Path, *, interrupt_validation: bool = False) -> Path:
+    def _ci_init_adapter(
+        self, root: Path, *, interrupt_validation: bool = False, findings: tuple[tuple[str, str], ...] = ()
+    ) -> Path:
+        reproduced = sum(status == "REPRODUCED" for _, status in findings)
+        severity = (
+            EMPTY_SEVERITY.replace("Total entries: 0", f"Total entries: {len(findings)}")
+            .replace("Reproduced bugs: 0", f"Reproduced bugs: {reproduced}")
+            .replace("Severity-bearing findings: 0", f"Severity-bearing findings: {len(findings) - reproduced}")
+            .replace("High: 0", f"High: {len(findings)}")
+        )
+        summary = f"{len(findings)} fixture findings.\n\n## Findings\n\n"
+        for number, (fid, status) in enumerate(findings, 1):
+            likelihood = "Medium | Needs a delayed reply." if status == "REPRODUCED" else "— | —"
+            severity += (
+                f"| {number} | {fid} | {status} | High | A delayed reply caused a wrong result. | {likelihood} |\n"
+            )
+            summary += f"- **{fid}: Fixture** — Status: {status}. Fixture evidence only.\n"
+        summary += (
+            "- Other dispositions: 0.\n\n## Validation limits\n\nFixture only; no semantic validation was performed.\n"
+        )
         adapter = root / "scripts/launch/adapters/fake.sh"
         adapter.write_text(
             "#!/bin/sh\nset -eu\n"
@@ -268,7 +308,7 @@ class CliE2E(unittest.TestCase):
             "      exit 9\n"
             "    fi\n"
             '    printf "# Fixture report\\nValidation remains unverified.\\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md"\n'
-            '    printf \'{"schema_version":"2","system":"footest","generated_by":"validation-workflow","findings":[]}\\n\' '
+            '    printf \'{"schema_version":"2","system":"footest","generated_by":"validation-workflow","workflow_complete":true,"findings":[]}\\n\' '
             '> "$SPECULAR_WORK_DIR/spec/findings.json"\n'
             '    printf "# Fixture validation limits\\nMC was not run by this fixture.\\n" > "$SPECULAR_WORK_DIR/spec/changelog.md"\n'
             "    ;;\n"
@@ -276,8 +316,8 @@ class CliE2E(unittest.TestCase):
             '    printf \'{"generated_by":"consolidate","findings":[]}\\n\' > "$SPECULAR_WORK_DIR/spec/candidates.json"\n'
             "    ;;\n"
             "  bug_classification)\n"
-            '    printf "# Severity Classification\\n\\n## Summary\\n\\n## Per-entry classification\\n" > "$SPECULAR_WORK_DIR/bug-severity.md"\n'
-            '    printf "No impact-bearing findings were recorded.\\n\\n## Findings\\n\\n- Other dispositions: 0.\\n\\n## Validation limits\\n\\nFixture only; no semantic validation was performed.\\n" > "$SPECULAR_WORK_DIR/.summary-findings.md"\n'
+            f'    printf %s {shlex.quote(severity)} > "$SPECULAR_WORK_DIR/bug-severity.md"\n'
+            f'    printf %s {shlex.quote(summary)} > "$SPECULAR_WORK_DIR/.summary-findings.md"\n'
             '    if [ -n "${SPECULAR_BYOM_PATH-}" ] && [ ! -f "$0.omit-byom-report" ]; then\n'
             '      printf "# BYOM Modification Report\\nSupplied assets copied; missing fixture assets added. No semantic verification performed.\\n" > "$SPECULAR_WORK_DIR/byom-modification-report.md"\n'
             "    fi\n"
@@ -460,7 +500,7 @@ class CliE2E(unittest.TestCase):
             "    ;;\n"
             "  spec_validation)\n"
             '    printf "# Bug report\\n\\nNo violations found.\\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md"\n'
-            '    printf \'{"schema_version":"2","system":"footest","generated_by":"validation-workflow","findings":[]}\\n\' '
+            '    printf \'{"schema_version":"2","system":"footest","generated_by":"validation-workflow","workflow_complete":true,"findings":[]}\\n\' '
             '> "$SPECULAR_WORK_DIR/spec/findings.json"\n'
             '    printf "# Validation changelog\\n" > "$SPECULAR_WORK_DIR/spec/changelog.md"\n'
             "    ;;\n"
@@ -469,8 +509,7 @@ class CliE2E(unittest.TestCase):
             '> "$SPECULAR_WORK_DIR/spec/candidates.json"\n'
             "    ;;\n"
             "  bug_classification)\n"
-            '    printf "# Severity Classification\\n\\n## Summary\\n\\n## Per-entry classification\\n" '
-            '> "$SPECULAR_WORK_DIR/bug-severity.md"\n'
+            f'    printf %s {shlex.quote(EMPTY_SEVERITY)} > "$SPECULAR_WORK_DIR/bug-severity.md"\n'
             '    printf "No impact-bearing findings were recorded.\\n\\n## Findings\\n\\n- Other dispositions: 0.\\n\\n## Validation limits\\n\\nNo finding-specific validation limits were recorded.\\n" '
             '> "$SPECULAR_WORK_DIR/.summary-findings.md"\n'
             '    printf "# BYOM Modification Report\\n\\nThe supplied model was reused.\\n" '
@@ -513,6 +552,45 @@ class CliE2E(unittest.TestCase):
         self.assertIn("bug_classification", phases)
         self.assertEqual(supplied.read_text(), "---- MODULE Model ----\n====\n")
 
+    def test_run_id_retries_blocked_instructions_without_a_phantom_session(self) -> None:
+        root, work = self.specroot(), self.workdir()
+        skill = root / "skills/code_analysis"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("---\nname: code-analysis\n---\n")
+        codex = work / "codex"
+        codex.write_text("""#!/bin/sh
+echo '{"installed": []}'
+""")
+        codex.chmod(0o755)
+        adapter = root / "scripts/launch/adapters/codex.sh"
+        adapter.write_text('#!/bin/sh\npwd > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
+        adapter.chmod(0o755)
+        env = {"CODEX_HOME": str(work), "PATH": f"{work}:{os.environ['PATH']}"}
+        args = ["run", "--run-id=blocked", "--agent=codex", *ALL_PHASE_SKIPS[1:], "--artifact=.", "footest"]
+        config = work / ".codex/config.toml"
+        config.parent.mkdir()
+        other = self.workdir()
+        for settings, error in (
+            ('[[skills.config]]\nname="code-analysis"\nenabled=false', "is disabled"),
+            ("[skills", "Cannot check Codex skill settings"),
+        ):
+            config.write_text(settings)
+            failed = self.run_cli(root, args, work, extra_env=env)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(error, failed.stdout + failed.stderr)
+            run = self.sole_run_dir(root)
+            self.assertFalse(list((run / ".specular-resume/active").iterdir()))
+        retry_args = ["run", "--run-id=blocked", *ALL_PHASE_SKIPS[1:]]
+        still_blocked = self.run_cli(root, retry_args, other, extra_env=env)
+        self.assertIn("Cannot check Codex skill settings", still_blocked.stdout + still_blocked.stderr)
+        config.unlink()
+        retried = self.run_cli(root, retry_args, other, extra_env=env)
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertEqual((run / "footest/.specular-output/modeling-brief.md").read_text().strip(), str(work.resolve()))
+        finished = self.run_cli(root, args, work, extra_env=env)
+        self.assertNotEqual(finished.returncode, 0)
+        self.assertIn("no unfinished agent conversation", finished.stderr)
+
     def test_run_id_resumes_interrupted_validation_without_phase_skip_flags(self) -> None:
         self._resume_interrupted_validation(enable_reviews=False)
 
@@ -522,7 +600,12 @@ class CliE2E(unittest.TestCase):
     def test_ambient_model_rejection_preserves_interrupted_validation_resume(self) -> None:
         self._resume_interrupted_validation(enable_reviews=False, reject_ambient_model=True)
 
-    def _resume_interrupted_validation(self, *, enable_reviews: bool, reject_ambient_model: bool = False) -> None:
+    def test_incomplete_validation_preserves_session_despite_zero_exit(self) -> None:
+        self._resume_interrupted_validation(enable_reviews=False, incomplete=True)
+
+    def _resume_interrupted_validation(
+        self, *, enable_reviews: bool, reject_ambient_model: bool = False, incomplete: bool = False
+    ) -> None:
         root = self.specroot()
         work = self.workdir()
         artifact = work / "artifact"
@@ -540,14 +623,20 @@ class CliE2E(unittest.TestCase):
             'case "$SPECULAR_PHASE" in\n'
             "  spec_validation)\n"
             '    printf x >> "$0.validation-count"\n'
-            '    attempt=$(wc -c < "$0.validation-count")\n'
+            '    attempt=$(wc -c < "$0.validation-count" | tr -d " ")\n'
             '    if [ "$attempt" -eq 1 ]; then\n'
             '      printf "validation-session\n" > "$resume"\n'
             '      printf "interrupted\n" > "$log"\n'
+            f"      if [ {int(incomplete)} -eq 1 ]; then\n"
+            '        printf "partial report" > "$SPECULAR_WORK_DIR/spec/bug-report.md"\n'
+            '        printf \'{"workflow_complete":false,"findings":[]}\' > "$SPECULAR_WORK_DIR/spec/findings.json"\n'
+            "        exit 0\n"
+            "      fi\n"
             "      exit 9\n"
             "    fi\n"
             '    test "$(cat "$resume")" = "validation-session"\n'
             '    cp "$prompt" "$0.validation-prompt"\n'
+            '    printf \'{"workflow_complete":true,"findings":[]}\\n\' > "$SPECULAR_WORK_DIR/spec/findings.json"\n'
             '    printf "bug report\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md"\n'
             "    ;;\n"
             "  bug_confirmation_turn)\n"
@@ -555,8 +644,7 @@ class CliE2E(unittest.TestCase):
             '> "$SPECULAR_WORK_DIR/spec/candidates.json"\n'
             "    ;;\n"
             "  bug_classification)\n"
-            '    printf "# Severity Classification\\n\\n## Summary\\n\\n## Per-entry classification\\n" '
-            '> "$SPECULAR_WORK_DIR/bug-severity.md"\n'
+            f'    printf %s {shlex.quote(EMPTY_SEVERITY)} > "$SPECULAR_WORK_DIR/bug-severity.md"\n'
             '    printf "No impact-bearing findings were recorded.\\n\\n## Findings\\n\\n- Other dispositions: 0.\\n\\n## Validation limits\\n\\nNo finding-specific validation limits were recorded.\\n" '
             '> "$SPECULAR_WORK_DIR/.summary-findings.md"\n'
             "    ;;\n"
@@ -633,16 +721,20 @@ class CliE2E(unittest.TestCase):
                 "--skip-analysis",
                 "--skip-specgen",
                 "--skip-harness",
-                "--skip-confirmation",
-                "--skip-classification",
-                "--skip-repair-loop",
+                *([] if incomplete else ["--skip-confirmation", "--skip-classification", "--skip-repair-loop"]),
             ],
             cwd=work,
         )
-        self.assertEqual(first.returncode, 9, first.stdout + first.stderr)
+        expected = 1 if incomplete else 9
+        self.assertEqual(first.returncode, expected, first.stdout + first.stderr)
         interrupted_log = pipeline_log.read_bytes()
         self.assertTrue(interrupted_log.startswith(setup_log))
-        self.assertIn(b"finished (exit 9)", interrupted_log)
+        self.assertIn(f"finished (exit {expected})".encode(), interrupted_log)
+        if incomplete:
+            self.assertIn(b"workflow_complete=false", interrupted_log)
+            self.assertNotIn(b"PHASE 4: BUG CONFIRMATION", interrupted_log)
+            self.assertEqual((wd / "spec/bug-report.md").read_text(), "partial report")
+            self.assertFalse((wd / "confirmed-bugs.md").exists())
         if enable_reviews:
             self.assertFalse(Path(f"{reviewer}.args").exists())
             config.unlink()
@@ -681,21 +773,24 @@ class CliE2E(unittest.TestCase):
         starts = re.findall(r"=== Pipeline invocation ([0-9a-f]{32}): started at", log_text)
         finishes = re.findall(r"=== Pipeline invocation ([0-9a-f]{32}): finished \(exit (\d+)\)", log_text)
         self.assertEqual(len(set(starts)), 3, log_text)
-        self.assertEqual(finishes, list(zip(starts, ("0", "9", "0"), strict=True)))
+        self.assertEqual(finishes, list(zip(starts, ("0", str(expected), "0"), strict=True)))
         self.assertEqual(Path(f"{adapter}.validation-count").read_text(), "xx")
         self.assertEqual(
             Path(f"{adapter}.validation-prompt").read_text(),
             phaselib._MANUAL_SESSION_RESUME_PROMPT,
         )
         self.assertTrue((wd / "confirmed-bugs.md").is_file())
-        self.assertTrue((wd / "bug-severity.md").is_file())
+        self.assertTrue((wd / ".bug-severity.md").is_file())
+        self.assertFalse((wd / "bug-severity.md").exists())
         self.assertTrue((wd / ".summary-findings.md").is_file())
         summary = (wd / "summary.md").read_text()
         self.assertIn("- Run status: **Complete**", summary)
         self.assertIn("No impact-bearing findings were recorded.", summary)
-        self.assertIn("## Findings", summary)
-        self.assertIn("## Validation limits", summary)
-        self.assertIn("## Detailed reports", summary)
+        self.assertIn("# footest — no confirmed bugs", summary)
+        self.assertNotIn("## Newly identified bugs", summary)
+        # The fixture records no run-wide limits, so the section is left out.
+        self.assertNotIn("## Validation limits", summary)
+        self.assertIn("## Reports", summary)
         self.assertIn("## Resource usage", summary)
         self.assertEqual(list((run / ".specular-resume" / "active").glob("*.json")), [])
         self.assertEqual(list((run / ".specular-resume" / "completed").glob("*.json")), [])
@@ -803,10 +898,10 @@ class CliE2E(unittest.TestCase):
         self.assertNotIn("run.json", run_index)
         self.assertNotIn("tlc-resources.json", run_index)
 
-        self.assertIn("# footest Results", target_index)
-        self.assertIn("## Final Reports", target_index)
+        self.assertIn("# footest — Output Index", target_index)
+        self.assertIn("## Reports", target_index)
         self.assertIn("[Summary](summary.md)", target_index)
-        self.assertIn("## Supporting Analysis", target_index)
+        self.assertIn("## Analysis and modeling", target_index)
         self.assertIn("Modeling brief: Not available", target_index)
         self.assertIn("[pipeline.log](../../pipeline.log)", target_index)
         self.assertNotIn("## Reviews", target_index)
@@ -834,9 +929,9 @@ class CliE2E(unittest.TestCase):
         self.assertIn("| beta | [Open results](beta/.specular-output/index.md) |", run_index)
         alpha = (run / "alpha" / ".specular-output" / "index.md").read_text()
         beta = (run / "beta" / ".specular-output" / "index.md").read_text()
-        self.assertIn("# alpha Results", alpha)
+        self.assertIn("# alpha — Output Index", alpha)
         self.assertNotIn("beta", alpha)
-        self.assertIn("# beta Results", beta)
+        self.assertIn("# beta — Output Index", beta)
         self.assertNotIn("alpha", beta)
         self.assertTrue((run / "alpha" / ".specular-output" / "summary.md").is_file())
         self.assertTrue((run / "beta" / ".specular-output" / "summary.md").is_file())
@@ -1009,6 +1104,29 @@ class CliE2E(unittest.TestCase):
         self.assertTrue((work / ".specular-output" / "pipeline.log").is_file(), "legacy layout not written")
         self.assertFalse((root / "runs").exists(), "--no-isolate must not mint a run dir")
 
+    def test_no_isolate_skipping_confirmation_and_classification_preserves_reports(self) -> None:
+        root = self.specroot(case_dirs=())
+        work = self.workdir()
+        output = work / ".specular-output"
+        output.mkdir()
+        reports = {
+            "confirmed-bugs.md": "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n\n",
+            "bug-severity.md": EMPTY_SEVERITY,
+            ".summary-findings.md": "Earlier result.\n\n## Findings\n\n- Other dispositions: 0.\n\n## Validation limits\n\nNone.\n",
+        }
+        for name, content in reports.items():
+            (output / name).write_text(content)
+
+        proc = self.run_cli(root, ["run", "--no-isolate", *ALL_PHASE_SKIPS, "nocase"], cwd=work)
+
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for name, content in reports.items():
+            self.assertEqual((output / name).read_bytes(), content.encode())
+        self.assertIn("**Phase 4b (Bug Classification)**: SKIPPED", (output / "pipeline-summary.md").read_text())
+        summary = (output / "summary.md").read_text()
+        self.assertNotIn("Earlier result.", summary)
+        self.assertNotIn("bug-severity.md", summary)
+
     def test_no_isolate_single_target_uses_one_detailed_index(self) -> None:
         root = self.specroot(case_dirs=())
         work = self.workdir()
@@ -1016,9 +1134,9 @@ class CliE2E(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
         index = (work / ".specular-output" / "index.md").read_text()
-        self.assertIn("# nocase Results", index)
-        self.assertIn("## Final Reports", index)
-        self.assertIn("## Supporting Analysis", index)
+        self.assertIn("# nocase — Output Index", index)
+        self.assertIn("## Reports", index)
+        self.assertIn("## Analysis and modeling", index)
         self.assertNotIn("# Specular Run", index)
         self.assertIn("[pipeline.log](pipeline.log)", index)
         self.assertTrue((work / ".specular-output" / "summary.md").is_file())
@@ -1034,7 +1152,7 @@ class CliE2E(unittest.TestCase):
         target_index = (target_dir / "index.md").read_text()
         pipeline_log = work / ".specular-output" / "pipeline.log"
         relative_log = os.path.relpath(pipeline_log, start=target_dir).replace(os.sep, "/")
-        self.assertIn("# footest Results", target_index)
+        self.assertIn("# footest — Output Index", target_index)
         self.assertIn(f"[pipeline.log]({relative_log})", target_index)
         self.assertTrue((target_dir / "pipeline-summary.md").is_file())
         self.assertTrue((target_dir / "summary.md").is_file())
@@ -1060,10 +1178,35 @@ class CliE2E(unittest.TestCase):
         self.assertIn("# Specular Run", run_index)
         self.assertIn("[Open results](../alpha/.specular-output/index.md)", run_index)
         self.assertIn("[Open results](../beta/.specular-output/index.md)", run_index)
-        self.assertIn("# alpha Results", (work / "alpha" / ".specular-output" / "index.md").read_text())
-        self.assertIn("# beta Results", (work / "beta" / ".specular-output" / "index.md").read_text())
+        self.assertIn("# alpha — Output Index", (work / "alpha" / ".specular-output" / "index.md").read_text())
+        self.assertIn("# beta — Output Index", (work / "beta" / ".specular-output" / "index.md").read_text())
 
     # ── batch (scheduler) dry-run ────────────────────────────────────────────
+    def test_batch_preflight_keeps_single_session_defaults_out_of_phased_jobs(self) -> None:
+        for first, second in (("phased", "single-session"), ("single-session", "phased")):
+            with self.subTest(first=first):
+                root, work = self.specroot(case_dirs=()), self.workdir()
+                queue = work / "mixed.queue"
+                # Only the workers dry-run. The scheduler must check the queue and launch both.
+                with queue.open("w") as stream:
+                    for mode in (first, second):
+                        (root / "case-studies" / mode / "artifact/repo/.git").mkdir(parents=True)
+                        stream.write(f"{mode}|org/repo|Go|ref\t--agent=codex --dry-run --orchestration={mode}\n")
+                result = self.run_cli(
+                    root,
+                    ["batch", "--queue", str(queue), "--workers", "2"],
+                    cwd=work,
+                    stub_sleep=True,
+                    extra_env={"SPECULAR_RULES": "", "SPECULAR_NOTES": ""},
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for mode in (first, second):
+                    (config,) = (root / "runs").glob(f"*-{mode}/.specular-resume/config.json")
+                    saved = json.loads(config.read_text())["configuration"]
+                    expected = mode == "single-session"
+                    self.assertEqual(saved.get("rules", False), expected)
+                    self.assertEqual(saved.get("notes", False), expected)
+
     def test_batch_dry_run_over_queue(self) -> None:
         # `specular batch` -> scheduler.sh -> schedulerlib.py. Dry-run logs the
         # per-task clone + pipeline command and never executes them (no network,

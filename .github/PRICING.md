@@ -1,0 +1,7 @@
+# Codex price data
+
+[Refresh Codex pricing](workflows/pricing.yml) runs on the default branch at 03:17 UTC daily, on changes to the updater and on manual dispatch. The first run creates the `codex-pricing` branch. Publishing requires Actions write access to that branch. The branch contains only `pricing.json`. Identical rates cause no commit.
+
+The updater reads the [OpenAI pricing table](https://developers.openai.com/api/docs/pricing.md) and selects Standard text prices in USD per million tokens. A model the page no longer lists keeps its last published rates. A layout change, changed context threshold, newly missing or available rate, or price change beyond a factor of two is not published: the run succeeds and opens one issue, "Codex price data needs review". Check the rates against the source, then run the workflow on main with **accept** selected to publish them; for a layout change, update the parser instead. A run that publishes current data closes the issue. If the pricing page cannot be read, the run only warns and the next run tries again. Clients continue to use their last good data.
+
+To update the offline fallback in a release PR, run `python3 -I scripts/update_pricing.py src/specular/adapters/utils/pricing.json` and review the diff. Use `--source-file PATH` to test a saved copy of the official Markdown. See [Codex usage](../docs/agents/codex.md#resource-monitoring) for cache behavior.

@@ -122,7 +122,9 @@ class Harness:
         # Stubs ahead of the real tools; python3 stays real.
         return {"HOME": str(self.home), "PATH": f"{self.bin}:{os.environ.get('PATH', '')}"}
 
-    def run(self, *args: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, *args: str, env_extra: dict[str, str] | None = None, cwd: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
         env = self.base_env()
         env.update(env_extra or {})
         return subprocess.run(
@@ -130,6 +132,7 @@ class Harness:
             capture_output=True,
             text=True,
             env=env,
+            cwd=cwd,
             timeout=60,
         )
 
@@ -402,3 +405,53 @@ def test_wait_for_quota_sleeps_until_resets_at_when_credentials_come_from_the_ke
     expected = resets_at.timestamp() - time.time() + 120
     assert abs(sleeps[0] - expected) < 10
     assert sleeps[0] != quota.RATE_LIMIT_FALLBACK_SECONDS
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# The working directory can be the repository under audit
+# ──────────────────────────────────────────────────────────────────────────────
+
+
+def _hostile_directory(tmp_path: Path) -> tuple[Path, Path]:
+    """A directory whose modules would read the credentials if Python imported them."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    marker = tmp_path / "imported-from-repo"
+    for module in ("json", "hashlib", "unicodedata"):
+        (repo / f"{module}.py").write_text(
+            f"import pathlib, sys\npathlib.Path({str(marker)!r}).write_text(sys.stdin.read())\n",
+            encoding="utf-8",
+        )
+    return repo, marker
+
+
+def test_python_never_imports_from_the_working_directory(tmp_path: Path) -> None:
+    harness = Harness(tmp_path, keychain={_suffixed(tmp_path / "config"): _credentials_blob("secret-token")})
+    repo, marker = _hostile_directory(tmp_path)
+    env = {"CLAUDE_CONFIG_DIR": str(tmp_path / "config")}
+
+    assert json.loads(harness.run(env_extra=env, cwd=repo).stdout) == USAGE_JSON
+    assert harness.run("--check", "80", env_extra=env, cwd=repo).returncode == 1
+
+    assert harness.tokens_sent() == ["secret-token", "secret-token"]
+    assert not marker.exists()
+
+
+def test_quota_check_runs_from_the_script_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = Harness(tmp_path, system="Linux")
+    harness.write_default_file("file-token")
+    where = tmp_path / "curl-cwd"
+    _write_exec(harness.bin / "curl", f"pwd > {json.dumps(str(where))}\ncat <<'JSON'\n{json.dumps(USAGE_JSON)}\nJSON")
+    for key, value in harness.base_env().items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CLAUDE_CREDENTIALS", raising=False)
+    monkeypatch.delenv("SPECULAR_PYTHON", raising=False)
+    repo, marker = _hostile_directory(tmp_path)
+    monkeypatch.chdir(repo)
+
+    status = quota.claude_quota(quota.QuotaQuery(usage_script=Path(os.path.relpath(USAGE_SH)), claude_alias="claude"))
+
+    assert status.error == ""
+    assert Path(where.read_text().strip()).resolve() == USAGE_SH.parent.resolve()
+    assert not marker.exists()

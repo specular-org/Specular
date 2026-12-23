@@ -5,13 +5,17 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from specular.agent_config import PHASES
+from specular.ci_identity import check_key, method_digest
 from specular.ci_phase import IncrementalPhase
 from specular.ci_workflow import CIPipeline, failure_result
+from specular.context_control import CONFIRMATION_REQUEST
 from specular.phaselib import Workspace
 from specular.pipelinelib import Pipeline
 from specular.resumelib import ResumeError
@@ -39,6 +43,44 @@ class CIOptions(unittest.TestCase):
         }
         self.config.write_text(json.dumps(self.document))
 
+    def test_java_replay_changes_invalidate_ci_results(self) -> None:
+        helper = self.root / "scripts/tlc/Replay.java"
+        helper.parent.mkdir(parents=True)
+        with mock.patch("specular.ci_identity.SPECULAR_ROOT", self.root):
+            self.addCleanup(method_digest.cache_clear)
+            helper.write_text("class Replay {}")
+            method_digest.cache_clear()
+            before = method_digest()
+            helper.write_text("class Replay { int version = 2; }")
+            method_digest.cache_clear()
+            self.assertNotEqual(before, method_digest())
+
+    def test_ci_reuse_key_accounts_for_the_effective_agy_project(self) -> None:
+        def key(*args: str, project_env: str = "") -> str:
+            with mock.patch.dict(os.environ, {"AGY_PROJECT": project_env}):
+                pipeline = CIPipeline()
+                self.assertIsNone(pipeline.parse_args(["--incremental", self.ci_flag, *args]))
+                result = check_key(pipeline, "fixture guidance")
+            assert result is not None
+            return result
+
+        agy = ("--agent=agy", "--model=fixture")
+        self.assertEqual(key(*agy, "--agy-project=team-a", project_env="ignored"), key(*agy, project_env="team-a"))
+        self.assertEqual(key(*agy, "--agy-project=", project_env="ignored"), key(*agy))
+        self.assertNotEqual(key(*agy, project_env="team-a"), key(*agy, project_env="team-b"))
+        self.assertNotEqual(key(*agy), key(*agy, project_env="team-a"))
+
+        profiles = self.document["profiles"]
+        assert isinstance(profiles, dict)
+        profiles["confirmation"] = {"agent": "agy", "model": "fixture", "effort": "low"}
+        self.document["phases"] = {"confirm": "confirmation"}
+        self.config.write_text(json.dumps(self.document))
+        config = f"--agent-config={self.config}"
+        self.assertNotEqual(key(config, project_env="team-a"), key(config, project_env="team-b"))
+
+        codex = ("--agent=codex", "--model=fixture")
+        self.assertEqual(key(*codex, project_env="team-a"), key(*codex, "--agy-project=ignored", project_env="team-b"))
+
     def test_oneshot_and_initialization_keep_the_classification_summary_setting(self) -> None:
         for pipeline in (Pipeline(), CIPipeline()):
             for skipped in (False, True):
@@ -55,17 +97,48 @@ class CIOptions(unittest.TestCase):
                 self.assertEqual(pipeline._summary_findings_enabled(), enabled)
                 self.assertTrue(pipeline.skip_classification)
 
+    def test_final_marker_is_read_from_the_saved_answer(self) -> None:
+        ws = Workspace(["project"], run_dir=self.root)
+        work = ws.work_dir("project")
+        work.mkdir(parents=True)
+        marker = f"SPECULAR_INCREMENTAL_COMPLETE {self.root.name}\n"
+        cases = (
+            # The log can end with a CLI warning after the agent finished.
+            (f"{marker}npm warn deprecated\n", marker, "ci-input.json"),  # accepted, then the next check
+            (marker, "Still waiting for TLC.\n", "did not report completion"),
+        )
+        for log, answer, expected in cases:
+            with self.subTest(answer=answer):
+                (work / "incremental.log").write_text(log)
+                (work / "incremental.last-message.txt").write_text(answer)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    IncrementalPhase().finalize_outputs(ws, ["project"], adapter=Path("claude-code.sh"), dry_run=False)
+                self.assertIn(expected, output.getvalue())
+
     def test_final_marker_cannot_skip_confirmation_repair_reconciliation(self) -> None:
         ws = Workspace(["project"], run_dir=self.root)
         work = ws.work_dir("project")
         (work / "spec").mkdir(parents=True)
-        (work / "incremental.log").write_text(f"SPECULAR_INCREMENTAL_COMPLETE {self.root.name}\n")
+        (work / "incremental.last-message.txt").write_text(f"SPECULAR_INCREMENTAL_COMPLETE {self.root.name}\n")
         (work / "spec/.repair-phase3-snapshot.json").write_text("{}")
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             failures = IncrementalPhase().finalize_outputs(ws, ["project"], adapter=Path("fake.sh"), dry_run=False)
         self.assertEqual(failures, [("project", 1)])
         self.assertIn("confirmation repair is unfinished", output.getvalue())
+
+    def test_completed_confirmation_names_the_folder_its_report_paths_start_from(self) -> None:
+        ws = Workspace(["project"], run_dir=self.root)
+        work = ws.work_dir("project")
+        request = work / CONFIRMATION_REQUEST
+        request.parent.mkdir(parents=True)
+        request.write_text(json.dumps({"status": "requested"}))
+        self.assertEqual(IncrementalPhase._confirmation_context(ws, "project"), "")
+        request.write_text(json.dumps({"status": "completed"}))
+        context = IncrementalPhase._confirmation_context(ws, "project")
+        self.assertIn("Read spec/confirmation-report.md", context)
+        self.assertIn(f"Paths inside that report are relative to {work}, not to spec/.", context)
 
     def test_phase_options_are_rejected_only_for_incremental_runs(self) -> None:
         for flag in PHASE_FLAGS:
@@ -234,6 +307,17 @@ class FailureResult(unittest.TestCase):
                     {"run_id": "r1", "complete": False, "candidate": True, "exit_code": code, "resume": saved},
                 )
                 self.assertIsNone(record["usage"])
+
+    def test_session_change_names_the_command_that_attaches_with_the_ci_directory(self) -> None:
+        p = CIPipeline()
+        p.ci_dir = Path("/ci")
+        p.run_id = "r1"
+        p._resource_phase_key = "incremental"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.dict(os.environ, {"SPECULAR_RESUME_SESSION_CHECK": ""}):
+            p._explain_session_change()
+        self.assertIn("  specular run --ci-dir=/ci --run-id=r1\n", out.getvalue())
+        self.assertNotIn("--fresh-context", out.getvalue())  # persistent CI does not support it
 
     def test_failure_records_the_usage_spent_before_stopping(self) -> None:
         usage = {"complete": True, "runtime_seconds": 3.0, "cost_usd": 0.02}

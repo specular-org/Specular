@@ -9,6 +9,7 @@ from collections.abc import Mapping
 RUN_LOCK_FD_ENV = "SPECULAR_RUN_LOCK_FD"
 CI_LOCK_FD_ENV = "SPECULAR_CI_LOCK_FD"
 CI_EVENT_LOCK_FD_ENV = "SPECULAR_CI_EVENT_LOCK_FD"
+RUNTIME_LOCK_FD_ENV = "SPECULAR_RUNTIME_LOCK_FD"
 
 
 class RunLockError(OSError):
@@ -19,7 +20,7 @@ def inherited_run_lock_fds(env: Mapping[str, str] | None = None) -> tuple[int, .
     """Return the validated run-lock lease inherited from the dispatcher."""
     source = os.environ if env is None else env
     descriptors: list[int] = []
-    for key in (RUN_LOCK_FD_ENV, CI_LOCK_FD_ENV, CI_EVENT_LOCK_FD_ENV):
+    for key in (RUN_LOCK_FD_ENV, CI_LOCK_FD_ENV, CI_EVENT_LOCK_FD_ENV, RUNTIME_LOCK_FD_ENV):
         raw = source.get(key)
         if raw is None:
             continue
@@ -28,7 +29,8 @@ def inherited_run_lock_fds(env: Mapping[str, str] | None = None) -> tuple[int, .
             info = os.fstat(fd)
         except (OSError, ValueError) as exc:
             raise RunLockError("inherited Specular run lock is unavailable") from exc
-        if fd < 3 or not stat.S_ISREG(info.st_mode):
+        expected = stat.S_ISDIR if key == RUNTIME_LOCK_FD_ENV else stat.S_ISREG
+        if fd < 3 or not expected(info.st_mode):
             raise RunLockError("inherited Specular run lock is invalid")
         descriptors.append(fd)
     return tuple(dict.fromkeys(descriptors))

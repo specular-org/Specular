@@ -21,6 +21,7 @@ import locale
 import os
 import re
 import secrets
+import shutil
 import signal
 import stat
 import subprocess
@@ -28,7 +29,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, MutableMapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -40,16 +41,42 @@ if __package__ in (None, ""):
     sys.modules["specular.phaselib"] = sys.modules[__name__]
 import specular.progress as progress
 from specular import brief as modeling_brief
-from specular import output_contract, policy_recovery, quota, rename_check, resumelib, tlc_tasks
+from specular import (
+    layout,
+    output_contract,
+    policy_recovery,
+    quota,
+    rename_check,
+    resumelib,
+    runtime,
+    stop_gate,
+    tlc_tasks,
+)
+from specular.adapters.utils.event_stream import last_output_path
+from specular.adapters.utils.final_answer import last_message_path, read_answer
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.sandbox import warn_unsupported as warn_unsandboxed_agents
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.adapters.utils.switches import on as switch_on
-from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, TRANSIENT_FAILURE_RC
+from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC, TRANSIENT_FAILURE_RC
 from specular.agent_config import codex_profile_name_error
-from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES
+from specular.context_control import CONFIRMATION_YIELD_RC, CONTEXT_CONTROL_PHASES, TOOL_NAME
+from specular.finding_reports import (
+    CLASSIFICATION,
+    CONFIRMATION,
+    clear_classification,
+    record_path,
+    severity_report_issue,
+    without_severity_fields,
+)
 from specular.notes import notes_section
-from specular.output_index import BYOM_REPORT_FILENAME, PIPELINE_LOG_ENV, is_safe_target_name, write_target_index
+from specular.output_index import (
+    BYOM_REPORT_FILENAME,
+    PIPELINE_LOG_ENV,
+    duplicate_target_name,
+    is_safe_target_name,
+    write_target_index,
+)
 from specular.policy_recovery import Ladder, Step
 from specular.prompts import render
 from specular.resource_summary import (
@@ -57,9 +84,14 @@ from specular.resource_summary import (
     RESOURCE_PHASE_ENV,
     RESOURCE_ROOT_ENV,
     ResourceInvocationRecorder,
+    _atomic_write,
+    _read_safe_file,
     findings_fragment_issue,
     invalidate_summary,
+    publish_classified_report,
+    publish_confirmation,
     publish_findings_summary,
+    write_unrated_report,
 )
 from specular.rules import rules_block, with_rules
 from specular.skill_refs import materialize_skill_refs, prompt_skill_ids
@@ -92,6 +124,15 @@ DEFAULT_TRANSIENT_RESUMES = 20
 # A credential-refresh race clears on the next attempt; a dead login does not,
 # so it must fail in bounded time instead of using the full transient budget.
 AUTH_REFRESH_RESUMES = 2
+# A hung CLI invocation is restarted in the same native session so stuck
+# background tasks are dropped while preserving workspace files. Keep the cap
+# small so a genuinely broken job fails fast instead of looping 20 times.
+STALL_TIMEOUT_RESUMES = 3
+# Minutes an agent turn may print nothing before it is stopped and resumed like
+# a stall. Longer than the longest single wait the skills prescribe (1 hour).
+DEFAULT_SILENCE_TIMEOUT = 70
+# Length of one minute of --silence-timeout; tests shorten it.
+SILENCE_MINUTE_SECONDS = 60.0
 TRANSIENT_RESUME_BACKOFF_MAX_SECONDS = 60.0
 BYOM_PATH_ENV = "SPECULAR_BYOM_PATH"
 
@@ -221,6 +262,8 @@ The previous invocation was interrupted because the provider blocked a response 
 
 _SESSION_RESUME_PROMPT = """Continue the current Specular task from this exact session. The previous invocation was interrupted by a temporary provider, capacity, or transport failure. Preserve completed work, inspect the current workspace, and finish every remaining deliverable. Do not restart completed analysis."""
 
+_STALL_SESSION_RESUME_PROMPT = """Continue the current Specular task from this exact session. The previous invocation stalled with no progress and was restarted, which stopped any hung background tasks. Preserve valid files already written in the workspace, check any command output already captured, and finish every remaining deliverable without restarting completed work. If a build or test command hung waiting on terminal stdin or a background daemon (such as Gradle), rerun it non-interactively with `< /dev/null`, `--no-daemon`/`--console=plain` where applicable, and `timeout -k 10s <duration> ...`. Stop or cancel any lingering background tasks before emitting your final response."""
+
 _MANUAL_SESSION_RESUME_PROMPT = """Continue the current Specular task from this exact session. The previous run ended before this work was accepted. Inspect the latest failure for this task in the pipeline log (`$SPECULAR_PIPELINE_LOG` when set) and any relevant `error.txt`. If artifact validation failed, fix the reported issues and recheck the required deliverables before submitting again; do not merely repeat the previous response. Preserve completed work, inspect the current workspace, and finish every remaining deliverable. Do not restart completed analysis."""
 
 _POLICY_SESSION_RESUME_PROMPT = """Continue the same legitimate formal-verification task from this exact session. The previous response was interrupted by the provider's content policy. Preserve completed work, rephrase the interrupted portion in neutral formal-verification terms, and finish every remaining deliverable without restarting the phase."""
@@ -237,7 +280,7 @@ def _policy_runtime_files(log_file: Path, *extra: Path) -> list[Path]:
     """Launcher-owned files of one agent turn that never show agent progress."""
     return [
         log_file,
-        _last_message_path(log_file),
+        last_message_path(log_file),
         log_file.with_suffix(".activity.jsonl"),
         log_file.with_suffix(".raw.json"),
         log_file.with_suffix(".usage.json"),
@@ -344,6 +387,87 @@ def _parse_transient_resumes(raw: str) -> int:
     return int(raw)
 
 
+def _parse_silence_timeout(raw: str) -> int:
+    """Parse the silence timeout in whole minutes; 0 turns it off."""
+    if not re.fullmatch(r"[0-9]+", raw):
+        raise ValueError("expected a non-negative integer")
+    return int(raw)
+
+
+def _start_silence_clock(log_file: Path, silence_timeout: int) -> float:
+    """Arm the last-output file of the invocation about to start; return the clock's start."""
+    if silence_timeout > 0:
+        with contextlib.suppress(OSError):
+            last_output_path(log_file).touch()
+    return time.time()
+
+
+def _silence_expired(log_file: Path, work_dir: Path, since: float, silence_timeout: int) -> tuple[bool, float]:
+    """Whether the agent printed nothing for ``silence_timeout`` minutes, and the clock's new start.
+
+    The clock runs from the later of ``since`` and the CLI's last output. An
+    agent is never stopped while the turn owns a live TLC task, since a
+    model-checking run can keep it quiet for a long time without anything being
+    stuck; the clock then starts again from the moment the check found the task.
+    """
+    if silence_timeout <= 0:
+        return False, since
+    with contextlib.suppress(OSError):
+        since = max(since, last_output_path(log_file).stat().st_mtime)
+    now = time.time()
+    if now - since < silence_timeout * SILENCE_MINUTE_SECONDS:
+        return False, since
+    if tlc_tasks.live_owned_tasks(work_dir, log_file):
+        return False, now
+    return True, since
+
+
+def _silence_note(silence_timeout: int) -> str:
+    return f"no agent output for {silence_timeout} min; stopping the agent"
+
+
+def _wait_blocking_turn(
+    proc: subprocess.Popen[bytes], name: str, log_file: Path, work_dir: Path, since: float, silence_timeout: int
+) -> int:
+    """Wait for a blocking turn's exit status; 81 when the silence timeout stopped it."""
+    try:
+        while True:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                return proc.wait(timeout=1.0)
+            silenced, since = _silence_expired(log_file, work_dir, since, silence_timeout)
+            if silenced:
+                # Exit 81 resumes the session like an adapter watchdog's stall.
+                print(f"[{_ts()}] {name}: {_silence_note(silence_timeout)}", flush=True)
+                _terminate_process_tree(proc)
+                return STALL_TIMEOUT_RC
+    except BaseException:
+        proc.kill()  # as subprocess.run did: an interrupted wait never leaves the adapter behind
+        raise
+
+
+def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Stop a child of this process together with all its descendants.
+
+    A blocking turn shares the phase's process group, so signals sent to the
+    phase also reach it; it cannot be stopped alone with killpg the way a
+    background agent is (see Phase._terminate_processes).
+    """
+    parents = stop_gate._ps_ppid_map()
+    pids = [proc.pid]
+    for pid in pids:
+        pids.extend(child for child, parent in parents.items() if parent == pid and child not in pids)
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + AGENT_TERMINATION_GRACE_SECONDS
+    while time.monotonic() < deadline and proc.poll() is None:
+        time.sleep(0.05)
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+    proc.wait()
+
+
 def _resume_state_path(log_file: Path) -> Path:
     return log_file.with_suffix(".resume.json")
 
@@ -416,19 +540,30 @@ def _transient_resume_delay(attempt: int) -> float:
 def _transient_resume_limit(rc: int, transient_resumes: int) -> int | None:
     """Session-resume budget for a retryable adapter status, else None.
 
-    Both statuses resume the exact session and share one transient cursor. A
-    credential-refresh failure is retried only while that cursor is below its
-    small cap, so a turn never spends more than the cap on a dead login.
+    Retryable statuses resume the exact session and share one transient cursor.
+    Credential-refresh failures and stalled invocations are capped tightly so a
+    dead login or persistently wedged job fails in bounded time instead of
+    consuming the full transient budget.
     """
     if rc == TRANSIENT_FAILURE_RC:
         return transient_resumes
     if rc == AUTH_REFRESH_FAILURE_RC:
         return min(transient_resumes, AUTH_REFRESH_RESUMES)
+    if rc == STALL_TIMEOUT_RC:
+        return min(transient_resumes, STALL_TIMEOUT_RESUMES)
     return None
 
 
 def _transient_failure_label(rc: int) -> str:
-    return "credential refresh failure" if rc == AUTH_REFRESH_FAILURE_RC else "temporary provider failure"
+    if rc == AUTH_REFRESH_FAILURE_RC:
+        return "credential refresh failure"
+    if rc == STALL_TIMEOUT_RC:
+        return "stalled agent invocation"
+    return "temporary provider failure"
+
+
+def _transient_retry_reason(rc: int) -> str:
+    return "stall" if rc == STALL_TIMEOUT_RC else "transient"
 
 
 def _retry_prompt(original: str, reason: str, *, resumable: bool, manual_extra: str = "") -> str:
@@ -472,6 +607,8 @@ def _select_retry_prompt(original: str, reason: str, *, resumable: bool, manual_
         return _POLICY_SESSION_RESUME_PROMPT
     if reason == "manual":
         return _MANUAL_SESSION_RESUME_PROMPT + manual_extra
+    if reason == "stall":
+        return _STALL_SESSION_RESUME_PROMPT
     if reason in {"rate_limit", "transient"}:
         return _SESSION_RESUME_PROMPT
     return original
@@ -606,6 +743,17 @@ class AgentFiles(TypedDict):
     mkdirs: list[Path]
 
 
+@dataclass(frozen=True)
+class _PreparedLaunch:
+    request: _LaunchRequest
+    files: AgentFiles
+    repo_dir: str
+    cwd: Path
+    claim: resumelib.ResumeClaim
+    ladder: Ladder
+    prompt: str
+
+
 class Workspace:
     """Path resolution for a run.
 
@@ -651,7 +799,7 @@ class Workspace:
         """Canonical `case-studies/<name>` — the fallback root for canonical
         inputs when the run is isolated (the legacy flow reached these via the
         single-target cd)."""
-        return SPECULAR_ROOT / "case-studies" / name
+        return layout.data_root(SPECULAR_ROOT) / "case-studies" / name
 
     @staticmethod
     def _repo_under(artifact_dir: Path) -> str:
@@ -785,6 +933,7 @@ def _activate_private_sources(ws: Workspace, names: list[str]) -> None:
 class Phase:
     """Base launcher. Subclasses set the per-phase specifics; `run` is shared."""
 
+    _runtime_stack: contextlib.ExitStack | None = None
     key = ""  # cli name (e.g. "code_analysis")
     title = ""  # banner title
     usage = ""  # --help text: the bash launcher's header comment, extracted verbatim
@@ -795,6 +944,7 @@ class Phase:
     artifact_rejection_message: str | None = None
     dry_prompt_flag = "--prompt"  # bug_classification's dry-run line shows --prompt-file
     next_phase_key: str | None = None  # consumer whose existing check() validates this handoff
+    handoff_inputs: tuple[str, ...] = ()
     yield_message = "Incremental conversation yielded to bug confirmation."  # context-control phases only
     # Whether a relaunch of an unfinished conversation (a CI confirmation
     # handoff or a manual attach) keeps the retry budgets it already spent.
@@ -806,9 +956,11 @@ class Phase:
     _model: str | None = None
     _effort: str | None = None
     _codex_profile: str | None = None  # Codex --profile name; codex adapter only
+    _agy_project: str | None = None  # Antigravity --project name/ID; agy adapter only
     _policy_retries = DEFAULT_POLICY_RETRIES
     _transient_resumes = DEFAULT_TRANSIENT_RESUMES
-    _rate_limit_agent = "claude-code"
+    _silence_timeout = DEFAULT_SILENCE_TIMEOUT
+    _agent = "claude-code"
 
     # ── per-phase hooks ──
     def parse_flag(self, arg: str, extra: dict[str, str | bool]) -> bool:
@@ -842,13 +994,24 @@ class Phase:
     def build_prompt(self, ws: Workspace, target: str) -> str:
         raise NotImplementedError
 
+    def _compaction_section(self, template: str, **subs: str) -> str:
+        if not policy_recovery.can_compact(self._agent) or self._codex_profile:
+            return ""
+        # Only the Kiro adapter knows whether this CLI version can supply the command.
+        method = "the compaction command" if self._agent == "kiro-cli" else f"the `{TOOL_NAME}` tool"
+        return render(template, method=method, **subs).rstrip()
+
     def prepare_fresh_outputs(self, ws: Workspace, name: str) -> None:
         """Remove phase-owned outputs that a fresh agent must replace."""
 
     def invalidate_target_output(self, ws: Workspace, name: str) -> None:
         """Remove user-facing output that is stale while a target is unfinished."""
 
-    def publish_target_output(self, ws: Workspace, name: str) -> None:
+    def discard_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
+        """Remove unpublished results after failure or interruption."""
+        self.invalidate_target_output(ws, name)
+
+    def publish_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
         """Publish user-facing output after target results pass validation."""
 
     def summarize(self, ws: Workspace, names: list[str]) -> None:
@@ -880,6 +1043,17 @@ class Phase:
         for agent in running:
             rc = agent.proc.poll()
             if rc is None:
+                silenced, agent.silence_since = _silence_expired(
+                    agent.log, agent.work_dir, agent.silence_since, self._silence_timeout
+                )
+                if silenced:
+                    # Exit 81 resumes the session like an adapter watchdog's stall.
+                    if show_progress:
+                        progress.report([agent], self.progress_config)
+                    print(f"[{_ts()}] {agent.name}: {_silence_note(self._silence_timeout)}", flush=True)
+                    self._terminate_agents([agent], announce=False)
+                    completed.append((agent, STALL_TIMEOUT_RC))
+                    continue
                 live.append(agent)
             else:
                 if show_progress:
@@ -1089,7 +1263,7 @@ class Phase:
         return os.environ.get("SPECULAR_RATE_LIMIT_REACTIVE", "").lower() in {"1", "true", "yes", "on"}
 
     def _wait_for_rate_limit(self) -> None:
-        agent = self._rate_limit_agent
+        agent = self._agent
         if quota.check_for_agent(agent) is None:
             seconds = quota.RATE_LIMIT_FALLBACK_SECONDS
             print(
@@ -1156,6 +1330,7 @@ class Phase:
         max_turns = "0"
         policy_retries = DEFAULT_POLICY_RETRIES
         transient_resumes = DEFAULT_TRANSIENT_RESUMES
+        silence_timeout = DEFAULT_SILENCE_TIMEOUT
         dry_run = False
         check_only = False
         agent = "claude-code"
@@ -1164,6 +1339,7 @@ class Phase:
         model: str | None = None
         effort: str | None = None
         codex_profile: str | None = None
+        agy_project: str | None = None
         artifact = ""
         artifact_provided = False
         targets: list[str] = []
@@ -1205,6 +1381,13 @@ class Phase:
                 except ValueError:
                     print(f"Invalid --transient-resumes: '{raw}' (expected a non-negative integer)")
                     return 1
+            elif arg.startswith("--silence-timeout="):
+                raw = arg[len("--silence-timeout=") :]
+                try:
+                    silence_timeout = _parse_silence_timeout(raw)
+                except ValueError:
+                    print(f"Invalid --silence-timeout: '{raw}' (expected a non-negative integer)")
+                    return 1
             elif arg.startswith("--agent="):
                 agent = arg[len("--agent=") :]
             elif arg.startswith("--claude-alias="):
@@ -1215,6 +1398,8 @@ class Phase:
                 effort = arg[len("--effort=") :]
             elif arg.startswith("--codex-profile="):
                 codex_profile = arg[len("--codex-profile=") :]
+            elif arg.startswith("--agy-project="):
+                agy_project = arg[len("--agy-project=") :]
             elif arg.startswith("--artifact="):
                 if not self.accepts_artifact:
                     print(self.artifact_rejection_message or f"Unknown option: {arg}")
@@ -1258,8 +1443,10 @@ class Phase:
         self._model = model if model is not None else (os.environ.get("SPECULAR_MODEL") or None)
         self._effort = effort if effort is not None else (os.environ.get("SPECULAR_EFFORT") or None)
         self._codex_profile = codex_profile
+        self._agy_project = agy_project
         self._policy_retries = policy_retries
         self._transient_resumes = transient_resumes
+        self._silence_timeout = silence_timeout
         self._policy_ladders: dict[str, Ladder] = {}
 
         # A direct multi-target phase command has no Pipeline.run_dir, but its
@@ -1305,14 +1492,24 @@ class Phase:
             print(f"ERROR: Unknown agent '{agent}' — adapter not found at {adapter}")
             return 1
         warn_unsandboxed_agents([agent])
-        self._rate_limit_agent = agent
+        if self._runtime_stack is not None and not dry_run and not check_only:
+            runtime.preflight(self._runtime_stack, {self.key}, {agent}, interactive=self.key != "incremental")
+        self._agent = agent
 
         ws = Workspace(targets, artifact=artifact, opts=extra)
         names = [self.target_name(t) for t in targets]
+        for name in names:
+            if not is_safe_target_name(name):
+                print(f"ERROR: unsafe target name: {name!r}")
+                return 1
         try:
             _activate_private_sources(ws, names)
         except SnapshotError as exc:
             print(f"ERROR: cannot restore private source: {exc}")
+            return 1
+        duplicate = duplicate_target_name(names)
+        if duplicate is not None:
+            print(f"ERROR: duplicate target name: {duplicate!r}")
             return 1
 
         phase_prefix = ("phase", self.key)
@@ -1360,6 +1557,7 @@ class Phase:
         print(f"Max turns:    {max_turns}")
         print(f"Policy retries: {policy_retries}")
         print(f"Transient resumes: {transient_resumes}")
+        print(f"Silence timeout: {silence_timeout} min")
         print()
 
         if not dry_run and not check_only:
@@ -1439,6 +1637,13 @@ class Phase:
                             break
                         request = pending.pop(ready_index)
                         name = self.target_name(request.target)
+                        try:
+                            prepared = self._prepare_launch(ws, name, request, adapter, dry_run)
+                        except BaseException:
+                            kept = kept_tlc_tasks.pop(name, None)
+                            if kept is not None:
+                                tlc_tasks.stop_owned_tasks(kept.work_dir, kept.log)
+                            raise
                         kept = kept_tlc_tasks.pop(name, None)
                         if not dry_run:
                             try:
@@ -1451,23 +1656,15 @@ class Phase:
                                 continue
                             started_names.add(name)
                         _resource_start_target(name, ws.work_dir(name))
-                        prompt = self.build_prompt(ws, request.target)
                         self._launch(
                             ws,
                             name,
-                            prompt,
+                            prepared,
                             dry_run,
                             max_turns,
                             claude_alias,
                             adapter,
                             owner=running,
-                            target=request.target,
-                            attempt=request.rate_limit_attempt,
-                            policy_attempt=request.policy_attempt,
-                            transient_attempt=request.transient_attempt,
-                            invocation_attempt=request.invocation_attempt,
-                            retry_reason=request.retry_reason,
-                            policy_step=request.policy_step,
                         )
                         print()
 
@@ -1561,7 +1758,7 @@ class Phase:
                                         policy_attempt=completed_agent.policy_attempt,
                                         transient_attempt=next_transient_attempt,
                                         invocation_attempt=completed_agent.invocation_attempt + 1,
-                                        retry_reason="transient",
+                                        retry_reason=_transient_retry_reason(rc),
                                         ready_at=time.monotonic() + delay,
                                     ),
                                 )
@@ -1646,7 +1843,7 @@ class Phase:
                 if not dry_run:
                     for name in sorted(started_names):
                         try:
-                            self.invalidate_target_output(ws, name)
+                            self.discard_target_output(ws, name, integrity_snapshot)
                         except (OSError, UnicodeError, ValueError) as exc:
                             print(f"ERROR: cannot invalidate output for {name}: {exc}")
                     _refresh_target_indexes(ws, names)
@@ -1690,7 +1887,7 @@ class Phase:
                         publish_required = not stat.S_ISREG(summary_info.st_mode)
                 if publish_required:
                     try:
-                        self.publish_target_output(ws, name)
+                        self.publish_target_output(ws, name, integrity_snapshot)
                     except (OSError, UnicodeError, ValueError) as exc:
                         finalized.append((name, 1))
                         invalid_names.add(name)
@@ -1707,7 +1904,7 @@ class Phase:
 
             for name in sorted(started_names - published_names):
                 try:
-                    self.invalidate_target_output(ws, name)
+                    self.discard_target_output(ws, name, integrity_snapshot)
                 except (OSError, UnicodeError, ValueError) as exc:
                     finalized.append((name, 1))
                     print(f"ERROR: cannot invalidate output for {name}: {exc}")
@@ -1721,6 +1918,11 @@ class Phase:
             print("Agent failures:")
             for name, rc in failures:
                 print(f"  FAILED  {name}: adapter exited {rc}")
+            if any(rc == 127 for _, rc in failures):
+                binary = runtime.agent_command(agent)
+                if binary and shutil.which(binary) is None:
+                    print(f"Cannot find '{binary}' on PATH for --agent={agent}.")
+                    print("Install the agent CLI and sign in, or use --agent to select an installed agent.")
         if finalized:
             print()
             print("Output validation failures:")
@@ -1791,13 +1993,27 @@ class Phase:
         The consumer runs this same ``check()`` again when it starts. Checking
         both sides of a potentially long wait catches incomplete producer runs
         immediately without creating a second output-contract implementation.
+        ``check()`` only looks at paths, so the consumer's ``handoff_inputs``
+        must also not be empty here.
         """
         if dry_run or not names or self.next_phase_key is None:
             return []
         next_phase = PHASES[self.next_phase_key]
         print()
         print(f"Checking handoff to {self.next_phase_key}...")
-        return [(name, 1) for name in names if not next_phase.check(ws, [name])]
+        failures: list[tuple[str, int]] = []
+        for name in names:
+            if not next_phase.check(ws, [name]):
+                failures.append((name, 1))
+                continue
+            wd = ws.work_dir(name)
+            empty = [
+                r for r in next_phase.handoff_inputs if (wd / r).is_file() and not output_contract.has_content(wd / r)
+            ]
+            if empty:
+                print(f"  {name:<20} EMPTY {', '.join(empty)}")
+                failures.append((name, 1))
+        return failures
 
     def capture_output_integrity(
         self,
@@ -1848,28 +2064,12 @@ class Phase:
             for name, msg in failures:
                 print(f"  FAILED  {name}: {msg}")
 
-    def _launch(
-        self,
-        ws: Workspace,
-        name: str,
-        prompt: str,
-        dry_run: bool,
-        max_turns: str,
-        claude_alias: str,
-        adapter: Path,
-        *,
-        owner: list[progress.RunningAgent] | None = None,
-        target: str = "",
-        attempt: int = 1,
-        policy_attempt: int = 0,
-        transient_attempt: int = 0,
-        invocation_attempt: int = 1,
-        retry_reason: str = "fresh",
-        policy_step: Step | None = None,
-    ) -> progress.RunningAgent | None:
+    def _prepare_launch(
+        self, ws: Workspace, name: str, request: _LaunchRequest, adapter: Path, dry_run: bool
+    ) -> _PreparedLaunch:
+        """Resolve only the instructions this turn will send, before changing its checkpoint or outputs."""
+        prompt = self.build_prompt(ws, request.target)
         files = self.agent_files(ws, name)
-        for d in files["mkdirs"]:
-            d.mkdir(parents=True, exist_ok=True)
         resume_state = _resume_state_path(files["log"])
         repo_dir = ws.find_repo_dir(name)
         launch_cwd = Path.cwd().resolve()
@@ -1877,24 +2077,88 @@ class Phase:
             if not repo_dir:
                 raise RuntimeError(f"private source is missing for {name!r}")
             launch_cwd = Path(repo_dir)
+        if not dry_run and resumelib.enabled():
+            claim = resumelib.preview_turn(("phase", self.key, name), resume_state)
+        else:
+            claim = resumelib.ResumeClaim(
+                attempt=request.invocation_attempt,
+                manual=False,
+                resumable=(dry_run or request.invocation_attempt > 1) and resume_state.is_file(),
+            )
+        ladder = Ladder()
+        if claim.attempt > 1:
+            known = self._ladder_map().get(name)
+            if known is not None:
+                ladder = replace(known)
+            elif self.carry_retry_budgets:
+                ladder = Ladder.from_cursor(claim)
+            if self.carry_retry_budgets:
+                # A CI confirmation handoff continues the same conversation and its spent budgets.
+                request = replace(
+                    request,
+                    rate_limit_attempt=max(request.rate_limit_attempt, claim.rate_limit_attempt),
+                    policy_attempt=max(request.policy_attempt, claim.policy_attempt),
+                    transient_attempt=max(request.transient_attempt, claim.transient_attempt),
+                )
+        if claim.resumable:
+            ladder.fresh_pending = False
+        if request.policy_step is not None:
+            ladder.begin(request.policy_step)
+        resumable = claim.resumable and request.policy_step is not Step.FRESH
+        reason = "policy" if request.policy_attempt > 0 and not resumable else request.retry_reason
+        prompt = _policy_turn_prompt(
+            prompt,
+            "manual" if claim.manual else reason,
+            resumable=resumable,
+            manual_extra=self._manual_prompt_extra(ws, name) if claim.manual else "",
+            step=request.policy_step,
+            ladder=ladder,
+        )
+        try:
+            prompt = materialize_skill_refs(
+                prompt, adapter, cwd=launch_cwd, codex_profile=self._codex_profile, isolated=ws.uses_private_source()
+            )
+        except (OSError, ValueError) as exc:
+            if claim.attempt == 1 and not dry_run and resumelib.enabled() and self.key not in CONTEXT_CONTROL_PHASES:
+                resumelib.record_blocked_launch(self.key, name, files["prompt"], launch_cwd)
+            raise SystemExit(f"ERROR: Cannot prepare the agent instructions for {name}: {exc}") from exc
+        return _PreparedLaunch(request, files, repo_dir, launch_cwd, claim, ladder, prompt)
+
+    def _launch(
+        self,
+        ws: Workspace,
+        name: str,
+        prepared: _PreparedLaunch,
+        dry_run: bool,
+        max_turns: str,
+        claude_alias: str,
+        adapter: Path,
+        *,
+        owner: list[progress.RunningAgent] | None = None,
+    ) -> progress.RunningAgent | None:
+        request, files = prepared.request, prepared.files
+        claim, ladder = prepared.claim, prepared.ladder
+        repo_dir, launch_cwd = prepared.repo_dir, prepared.cwd
+        policy_step, invocation_attempt = request.policy_step, claim.attempt
+        for d in files["mkdirs"]:
+            d.mkdir(parents=True, exist_ok=True)
+        resume_state = _resume_state_path(files["log"])
         activity_sidecar = files["log"].with_suffix(".activity.jsonl")
         attempt_files = (
             files["prompt"],
             files["log"],
-            _last_message_path(files["log"]),
+            last_message_path(files["log"]),
             activity_sidecar,
             files["log"].with_suffix(".raw.json"),
             files["log"].with_suffix(".usage.json"),
         )
         compaction_receipt: Path | None = None
-        known_ladder = self._ladder_map().get(name)
-        ladder = known_ladder or Ladder()
         resume_logical = ("phase", self.key, name)
-        claim = resumelib.ResumeClaim(attempt=invocation_attempt, manual=False, resumable=False)
         if not dry_run and resumelib.enabled():
             checkpoint_model, checkpoint_effort = _checkpoint_tuning(adapter, self._model, self._effort)
-            claim = resumelib.prepare_turn(
+            resumelib.prepare_turn(
                 resume_logical,
+                preview=claim,
                 phase=self.key,
                 target=name,
                 kind="phase",
@@ -1910,31 +2174,15 @@ class Phase:
             )
         archived_attempts: dict[Path, Path] = {}
         if not dry_run:
-            if (claim.manual or claim.attempt > 1) and self.carry_retry_budgets:
-                # A CI confirmation handoff re-enters this launcher while the
-                # same logical conversation and its spent budgets stay active.
-                attempt = max(attempt, claim.rate_limit_attempt)
-                policy_attempt = max(policy_attempt, claim.policy_attempt)
-                transient_attempt = max(transient_attempt, claim.transient_attempt)
-            invocation_attempt = claim.attempt
-            if invocation_attempt == 1 and not claim.manual:
-                ladder = Ladder()
-            elif known_ladder is None and (claim.manual or claim.attempt > 1) and self.carry_retry_budgets:
-                # A relaunch in a new process restores the ladder position.
-                ladder = Ladder.from_cursor(claim)
             self._ladder_map()[name] = ladder
-            if ladder.fresh_pending and resume_state.is_file():
-                ladder.fresh_pending = False
-            if policy_step is not None:
-                ladder.begin(policy_step)
             if resumelib.enabled():
                 resumelib.update_turn(
                     resume_logical,
-                    rate_limit_attempt=attempt,
-                    policy_attempt=policy_attempt,
-                    transient_attempt=transient_attempt,
+                    rate_limit_attempt=request.rate_limit_attempt,
+                    policy_attempt=request.policy_attempt,
+                    transient_attempt=request.transient_attempt,
                     invocation_attempt=invocation_attempt,
-                    retry_reason="manual" if claim.manual else retry_reason,
+                    retry_reason="manual" if claim.manual else request.retry_reason,
                     **ladder.cursor(),
                 )
             if invocation_attempt == 1:
@@ -1950,23 +2198,10 @@ class Phase:
                 _resource_note_policy(ws.work_dir(name), "fresh_conversation")
             elif policy_step is Step.COMPACT:
                 compaction_receipt = _attempt_path(policy_recovery.compaction_receipt(files["log"]), invocation_attempt)
-        resumable = resume_state.is_file()
-        prompt_reason = (
-            "manual" if claim.manual else ("policy" if policy_attempt > 0 and not resumable else retry_reason)
-        )
-        prompt = _policy_turn_prompt(
-            prompt,
-            prompt_reason,
-            resumable=resumable,
-            manual_extra=self._manual_prompt_extra(ws, name) if claim.manual else "",
-            step=policy_step,
-            ladder=ladder,
-        )
-        prompt = materialize_skill_refs(prompt, adapter)
-        files["prompt"].write_text(prompt)
+        files["prompt"].write_text(prepared.prompt)
         print(f"[{_ts()}] Launching agent: {name}")
         if dry_run:
-            tuning = _model_effort_argv(adapter, self._model, self._effort, self._codex_profile)
+            tuning = _model_effort_argv(adapter, self._model, self._effort, self._codex_profile, self._agy_project)
             tuning_text = (" " + " ".join(tuning)) if tuning else ""
             print(
                 f"  [DRY RUN] {adapter} {self.dry_prompt_flag}=<prompt> "
@@ -1986,7 +2221,6 @@ class Phase:
             env.pop(key, None)
         env["SPECULAR_PHASE"] = self.key
         env["SPECULAR_WORK_DIR"] = str(ws.work_dir(name))
-        env["SPECULAR_ROOT"] = str(SPECULAR_ROOT)
         if repo_dir:
             env["SPECULAR_TARGET_REPO_DIR"] = repo_dir
         if ws.uses_private_source():
@@ -2012,7 +2246,7 @@ class Phase:
             _system_prompt_path(files["prompt"]),
             files["pid"],
             files["log"],
-            _last_message_path(files["log"]),
+            last_message_path(files["log"]),
             activity_sidecar,
             files["log"].with_suffix(".raw.json"),
             files["log"].with_suffix(".usage.json"),
@@ -2045,7 +2279,7 @@ class Phase:
                 f"--prompt-file={files['prompt']}",
                 f"--max-turns={max_turns}",
                 f"--claude-alias={claude_alias}",
-                *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile),
+                *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile, self._agy_project),
                 f"--log={files['log']}",
                 f"--resume-state={resume_state}",
                 *system_prompt_args,
@@ -2064,6 +2298,7 @@ class Phase:
                     root=SPECULAR_ROOT,
                 )
             tlc_tasks.prepare_environment(env, files["log"], SPECULAR_ROOT)
+            silence_since = _start_silence_clock(files["log"], self._silence_timeout)
             proc = subprocess.Popen(
                 command,
                 env=env,
@@ -2082,14 +2317,15 @@ class Phase:
                 log_stamp=prelaunch_log_stamp,
                 activity_stamp=prelaunch_activity_stamp,
                 adapter_name=adapter.stem,
-                target=target,
-                attempt=attempt,
-                policy_attempt=policy_attempt,
-                transient_attempt=transient_attempt,
+                target=request.target,
+                attempt=request.rate_limit_attempt,
+                policy_attempt=request.policy_attempt,
+                transient_attempt=request.transient_attempt,
                 invocation_attempt=invocation_attempt,
                 resume_state=resume_state,
                 policy_step=policy_step.value if policy_step is not None else "",
                 policy_receipt=compaction_receipt,
+                silence_since=silence_since,
             )
             if owner is not None:
                 owner.append(launched)
@@ -2111,6 +2347,7 @@ def _model_effort_argv(
     model: str | None,
     effort: str | None,
     codex_profile: str | None = None,
+    agy_project: str | None = None,
 ) -> list[str]:
     """Build adapter tuning flags without collapsing "unset" and "empty".
 
@@ -2120,7 +2357,8 @@ def _model_effort_argv(
     their own environment/config defaults.  An explicit empty value is always
     forwarded so the adapter can clear its environment fallback and return to
     the underlying CLI's configured default.  A Codex profile is forwarded only
-    when one was selected.
+    when one was selected; an Antigravity project is forwarded only to the
+    Antigravity CLI adapter.
     """
     argv: list[str] = []
     if model is not None:
@@ -2131,6 +2369,8 @@ def _model_effort_argv(
         argv.append("--effort=max")
     if codex_profile is not None:
         argv.append(f"--codex-profile={codex_profile}")
+    if agy_project is not None and adapter.stem == "agy":
+        argv.append(f"--agy-project={agy_project}")
     return argv
 
 
@@ -2158,13 +2398,6 @@ def _checkpoint_tuning(adapter: Path, model: str | None, effort: str | None) -> 
     return forwarded_model, forwarded_effort
 
 
-def _last_message_path(log_file: Path) -> Path:
-    """Mirror the Codex adapter's bash `${log_file%.log}` derivation."""
-    raw = str(log_file)
-    stem = raw[:-4] if raw.endswith(".log") else raw
-    return Path(stem + ".last-message.txt")
-
-
 def run_agent_blocking(
     adapter: Path,
     prompt: str,
@@ -2181,8 +2414,10 @@ def run_agent_blocking(
     model: str | None = None,
     effort: str | None = None,
     codex_profile: str | None = None,
+    agy_project: str | None = None,
     policy_retries: int = DEFAULT_POLICY_RETRIES,
     transient_resumes: int = DEFAULT_TRANSIENT_RESUMES,
+    silence_timeout: int = DEFAULT_SILENCE_TIMEOUT,
     policy_state: PolicyRetryState | None = None,
     resume_logical: tuple[str, ...] | None = None,
     resume_phase: str | None = None,
@@ -2191,6 +2426,7 @@ def run_agent_blocking(
     resume_finding_id: str | None = None,
     manual_prompt_extra: str = "",
     resume_from: Path | None = None,
+    before_launch: Callable[[], None] | None = None,
 ) -> tuple[int, str]:
     """Run an agent turn, blocking, and return (returncode, log text).
 
@@ -2240,15 +2476,27 @@ def run_agent_blocking(
     if run_cwd is not None and not run_cwd.is_absolute():
         run_cwd = (caller_cwd / run_cwd).resolve()
 
-    prompt = materialize_skill_refs(prompt, adapter)
+    try:
+        prompt = materialize_skill_refs(
+            prompt, adapter, cwd=run_cwd, codex_profile=codex_profile, isolated=phase_key == "bug_confirmation"
+        )
+    except (OSError, ValueError) as exc:
+        if resume_logical and resume_target and resumelib.enabled():
+            resumelib.record_blocked_launch(
+                resume_phase or phase_key, resume_target, prompt_file, caller_cwd, logical=resume_logical
+            )
+        message = f"ERROR: Cannot prepare the agent instructions: {exc}"
+        print(message, file=sys.stderr)
+        return 1, message
+    if before_launch is not None:
+        before_launch()
     prompt_file.parent.mkdir(parents=True, exist_ok=True)
-    last_message_file = _last_message_path(log_file)
     resume_state = _resume_state_path(log_file)
     activity_file = log_file.with_suffix(".activity.jsonl")
     attempt_files = (
         prompt_file,
         log_file,
-        last_message_file,
+        last_message_path(log_file),
         activity_file,
         log_file.with_suffix(".raw.json"),
         log_file.with_suffix(".usage.json"),
@@ -2280,7 +2528,7 @@ def run_agent_blocking(
         f"--prompt-file={prompt_file}",
         f"--max-turns={max_turns}",
         f"--claude-alias={claude_alias}",
-        *_model_effort_argv(adapter, model, effort, codex_profile),
+        *_model_effort_argv(adapter, model, effort, codex_profile, agy_project),
         f"--log={log_file}",
         f"--resume-state={resume_state}",
         *_system_prompt_argv(prompt_file),
@@ -2399,9 +2647,8 @@ def run_agent_blocking(
                 prompt_file.write_text(current_prompt)
                 with contextlib.suppress(OSError):
                     log_file.unlink()
-                if adapter.stem == "codex":
-                    with contextlib.suppress(OSError):
-                        last_message_file.unlink()
+                with contextlib.suppress(OSError):
+                    last_message_path(log_file).unlink()
 
                 usage_path = log_file.with_suffix(".usage.json")
                 _resource_note_agent(
@@ -2427,12 +2674,16 @@ def run_agent_blocking(
                 retry = False
                 try:
                     tlc_tasks.prepare_environment(env, log_file, SPECULAR_ROOT)
-                    rc = subprocess.run(
+                    silence_since = _start_silence_clock(log_file, silence_timeout)
+                    with subprocess.Popen(
                         run_cmd,
                         env=env,
                         cwd=run_cwd,
                         pass_fds=resumelib.inherited_run_lock_fds(),
-                    ).returncode
+                    ) as proc:
+                        rc = _wait_blocking_turn(
+                            proc, tlc_wait_name, log_file, work_dir, silence_since, silence_timeout
+                        )
                     if receipt is not None:
                         if policy_recovery.compaction_completed(receipt):
                             _resource_note_policy(work_dir, "compaction")
@@ -2463,20 +2714,15 @@ def run_agent_blocking(
                     if not keep_tlc_tasks:
                         tlc_tasks.stop_owned_tasks(work_dir, log_file)
                 persist_cursor()
-                # Codex stdout is a complete CLI transcript, not the assistant's final
-                # response. The adapter keeps that transcript in `log_file` for
-                # diagnosis and asks `codex exec --output-last-message` for the response
-                # separately. A missing Codex sidecar is an incomplete turn; never
-                # reinterpret the CLI transcript as an assistant answer. Other
-                # adapters' log contract remains result-only.
-                result_file = last_message_file if adapter.stem == "codex" else log_file
-                text = result_file.read_text(errors="replace") if result_file.is_file() else ""
+                # A missing answer is an incomplete turn. Never read the log as one:
+                # it also lists the agent's tool calls and its notes between them.
+                text = read_answer(log_file)
                 # Resource runtime is target-level wall time. A Phase 4a target can
                 # have sibling turns running, so only outer target schedulers pause it.
                 transient_limit = _transient_resume_limit(rc, transient_resumes)
                 if transient_limit is not None and state.transient_attempt < transient_limit:
                     state.transient_attempt += 1
-                    state.retry_reason = "transient"
+                    state.retry_reason = _transient_retry_reason(rc)
                     persist_cursor()
                     delay = _transient_resume_delay(state.transient_attempt)
                     mode = "resuming the exact session" if resume_state.is_file() else "retrying the original request"
@@ -2541,11 +2787,13 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Source code path (default: $PWD for single target,
                       $PWD/<name>/artifact/<repo>/ for batch)
 
@@ -2645,6 +2893,7 @@ Write your outputs to:
 class SpecGenerationPhase(Phase):
     key = "spec_generation"
     next_phase_key = "harness_generation"
+    handoff_inputs = ("modeling-brief.md",)
     title = "Specular — Spec Generation Batch Runner"
     usage = r"""
 Batch launcher: spawn one agent per target system for TLA+ spec generation.
@@ -2664,11 +2913,13 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Explicit path to the artifact repo (bypasses auto-detection)
 
 Prerequisites:
@@ -2801,6 +3052,7 @@ Expected files:
 class HarnessGenerationPhase(Phase):
     key = "harness_generation"
     next_phase_key = "spec_validation"
+    handoff_inputs = ("spec/base.tla", "spec/Trace.tla", "spec/instrumentation-spec.md")
     title = "Specular — Harness Generation (Phase 2.5)"
     usage = r"""
 Batch launcher: spawn one agent per target system for harness generation (Phase 2.5).
@@ -2821,11 +3073,13 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Explicit path to artifact repo (overrides auto-detection)
 
 Prerequisites:
@@ -2966,10 +3220,8 @@ class BugClassificationPhase(Phase):
     title = "Specular — Bug Classification Batch Runner"
     usage = r"""
 Batch launcher: spawn one agent per target system for Phase 4b final reporting.
-Each agent reads the confirmed-bugs.md produced by Phase 4a (bug-confirmation),
-writes bug-severity.md, then writes .summary-findings.md for the user-facing
-summary. No new analysis, no repro work, and no modification to
-confirmed-bugs.md.
+Classify the full confirmation record without changing its findings.
+Specular adds ratings and impact explanations to confirmed-bugs.md and updates summary.md.
 
 Usage:
   specular classify [options] "name" [...]
@@ -2984,14 +3236,16 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
 
 Prerequisites:
-  - Confirmed bug report at <name>/confirmed-bugs.md (from Phase 4a)
+  - A completed confirmation phase for each target
 
 """
     check_header = "Checking prerequisites..."
@@ -3006,9 +3260,13 @@ Prerequisites:
     def check(self, ws: Workspace, names: list[str]) -> bool:
         ok = True
         for name in names:
-            cb = ws.work_dir(name) / "confirmed-bugs.md"
+            cb = record_path(ws.work_dir(name), CONFIRMATION)
             line = f"  {name:<20}"
-            if cb.is_file() and cb.stat().st_size > 0:
+            try:
+                present = bool(_read_safe_file(cb.parent, cb))
+            except (OSError, UnicodeError):
+                present = False
+            if present:
                 line += "confirmed-bugs OK"
             else:
                 line += "confirmed-bugs MISSING"
@@ -3035,16 +3293,17 @@ You are completing the Phase 4 final reports for **{name}**.
 
 ## Input
 
-- **Confirmed bug report (from Phase 4a)**: {wd}/confirmed-bugs.md
+- **Full confirmation record (from Phase 4a)**: {record_path(wd, CONFIRMATION)}
+- Use this exact input path for every reference to the confirmation record in the guide. The reader-facing report omits unconfirmed entries.
 
 ## Output
 
-- **Severity classification**: {wd}/bug-severity.md (you create this file)
+- **Severity classification**: {wd}/{CLASSIFICATION} (write the full internal table here)
 - **Findings summary fragment**: {wd}/.summary-findings.md (you create this file)
 
 ## Methodology
 
-Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, URLs, or Markdown links. Do not modify confirmed-bugs.md or any Status field.
+Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For .bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Assign a three-tier Likelihood only to `REPRODUCED`; use `—` for every other status. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate .bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, likelihood ratings, URLs, or Markdown links. Do not modify either confirmation file or any Status field. Specular adds your validated ratings to the public confirmed-bugs.md.
 
 Do everything the skill specifies. Do not add, relax, or override any step here.
 """
@@ -3066,22 +3325,68 @@ Compare the supplied artifacts with the final workspace, explain what was reused
         return prompt + self._read_prompt_extra(ws, name)
 
     def prepare_fresh_outputs(self, ws: Workspace, name: str) -> None:
-        filenames = ["bug-severity.md", ".summary-findings.md"]
-        if _byom_path() is not None:
-            filenames.append(BYOM_REPORT_FILENAME)
-        for filename in filenames:
-            path = ws.work_dir(name) / filename
+        work = ws.work_dir(name)
+        try:
+            clear_classification(work)
+            if _byom_path() is not None:
+                (work / BYOM_REPORT_FILENAME).unlink(missing_ok=True)
+        except OSError as exc:
+            raise RuntimeError(f"cannot clear stale Phase 4b output: {exc}") from exc
+
+    def capture_output_integrity(
+        self, ws: Workspace, names: list[str], *, adapter: Path, dry_run: bool
+    ) -> dict[str, dict[str, str]]:
+        if dry_run:
+            return {}
+        snapshot = {}
+        for name in names:
+            work = ws.work_dir(name)
+            record = record_path(work, CONFIRMATION)
+            public = work / "confirmed-bugs.md"
+            content = _read_safe_file(work, record)
+            if record.name == CONFIRMATION and not public.exists() and not public.is_symlink():
+                # Confirmation may have been interrupted between the two atomic writes.
+                write_unrated_report(work, name, content)
+            snapshot[name] = {record.name: content, public.name: _read_safe_file(work, public)}
+        return snapshot
+
+    def audit_output_integrity(
+        self, ws: Workspace, names: list[str], snapshot: Any, *, adapter: Path, dry_run: bool
+    ) -> list[tuple[str, int]]:
+        failures: list[tuple[str, int]] = []
+        if dry_run:
+            return failures
+        for name in names:
+            work = ws.work_dir(name)
+            before = snapshot[name]
+            with contextlib.suppress(OSError, UnicodeError):
+                if record_path(work, CONFIRMATION).name in before and all(
+                    _read_safe_file(work, work / key) == value for key, value in before.items()
+                ):
+                    continue
+            print(f"  {name}: classification changed read-only confirmed-bugs.md")
+            failures.append((name, 1))
             try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+                clear_classification(work)
+                if CONFIRMATION not in before:
+                    (work / CONFIRMATION).unlink(missing_ok=True)
+                for key, value in before.items():
+                    _atomic_write(work, work / key, value)
             except OSError as exc:
-                raise RuntimeError(f"cannot clear stale Phase 4b output {path}: {exc}") from exc
+                print(f"  {name}: could not restore confirmation outputs: {exc}")
+        return failures
 
     def invalidate_target_output(self, ws: Workspace, name: str) -> None:
         invalidate_summary(ws.work_dir(name), ws.run_dir if ws.run_dir is not None else ws.cwd)
 
-    def publish_target_output(self, ws: Workspace, name: str) -> None:
+    def discard_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
+        self.invalidate_target_output(ws, name)
+        work = ws.work_dir(name)
+        record = work / CONFIRMATION
+        if record.is_file():
+            write_unrated_report(work, name, _read_safe_file(work, record))
+
+    def publish_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
         publish_findings_summary(
             name,
             ws.work_dir(name),
@@ -3101,27 +3406,41 @@ Compare the supplied artifacts with the final workspace, explain what was reused
         failures: list[tuple[str, int]] = []
         for name in names:
             issues: list[str] = []
-            report = ws.work_dir(name) / "bug-severity.md"
+            work = ws.work_dir(name)
+            report = record_path(work, CLASSIFICATION)
+            report_text = ""
+            try:
+                confirmed_text = _read_safe_file(work, record_path(work, CONFIRMATION))
+            except (OSError, UnicodeError):
+                issues.append("confirmed-bugs.md is unreadable")
+                confirmed_text = ""
             try:
                 report_info = report.lstat()
             except OSError:
-                issues.append("bug-severity.md missing")
+                issues.append(f"{CLASSIFICATION} missing")
             else:
                 if not stat.S_ISREG(report_info.st_mode):
-                    issues.append("bug-severity.md is not a regular file")
+                    issues.append(f"{report.name} is not a regular file")
                 else:
                     try:
-                        report_text = report.read_text()
+                        report_text = _read_safe_file(work, report)
                     except (OSError, UnicodeError):
-                        issues.append("bug-severity.md unreadable")
+                        issues.append(f"{report.name} unreadable")
                     else:
-                        if not report_text.strip():
-                            issues.append("bug-severity.md empty")
-                        elif any(
-                            heading not in report_text for heading in ("## Summary", "## Per-entry classification")
-                        ):
-                            issues.append("bug-severity.md has an invalid structure")
+                        issue = (
+                            severity_report_issue(report_text, confirmed_text, require_likelihood=True)
+                            if report_text.strip()
+                            else "empty"
+                        )
+                        if issue:
+                            issues.append(f"{report.name} {issue}")
+                            # Keep diagnostics out of the index of final reports.
+                            try:
+                                report.replace(work / "bug-severity.invalid.md")
+                            except OSError as exc:
+                                issues.append(f"cannot set aside invalid report: {exc}")
 
+            fragment_text = ""
             fragment_issue: str | None = None
             fragment = ws.work_dir(name) / ".summary-findings.md"
             try:
@@ -3134,7 +3453,6 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                 else:
                     try:
                         fragment_text = fragment.read_text()
-                        confirmed_text = (ws.work_dir(name) / "confirmed-bugs.md").read_text()
                     except (OSError, UnicodeError):
                         fragment_issue = "or confirmed-bugs.md is unreadable"
                     else:
@@ -3164,6 +3482,13 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                         else:
                             if not byom_report_text.strip():
                                 issues.append(f"{BYOM_REPORT_FILENAME} empty")
+            if not issues:
+                try:
+                    publish_classified_report(
+                        work, name, confirmed_text, report_text, fragment_text if not fragment_issue else None
+                    )
+                except (OSError, ValueError) as exc:
+                    issues.append(f"cannot publish classified bug report: {exc}")
             if issues:
                 print(f"  {name}: Phase 4b output invalid ({'; '.join(issues)})")
                 failures.append((name, 1))
@@ -3176,7 +3501,7 @@ Compare the supplied artifacts with the final workspace, explain what was reused
         print("========================================")
         for name in names:
             wd = ws.work_dir(name)
-            report = wd / "bug-severity.md"
+            report = record_path(wd, CLASSIFICATION)
             summary = wd / ".summary-findings.md"
             try:
                 report_info = report.lstat()
@@ -3193,21 +3518,10 @@ Compare the supplied artifacts with the final workspace, explain what was reused
             )
             if report_info is not None and stat.S_ISREG(report_info.st_mode) and report_info.st_size > 0:
                 text = report.read_text(errors="replace")  # bash grep is byte-safe
-                total = _grep_num(text, "- Total entries:")
                 bugs = _grep_num(text, "- Reproduced bugs:")
-                findings = _grep_num(text, "- Severity-bearing findings:")
-                critical = _grep_num(text, "- Critical:")
-                high = _grep_num(text, "- High:")
-                medium = _grep_num(text, "- Medium:")
-                low = _grep_num(text, "- Low:")
-                dispositions = _grep_num(text, "- No-severity dispositions:")
-                print(
-                    f"  {name}: entries={total}  bugs={bugs} findings={findings}  "
-                    f"C={critical} H={high} M={medium} L={low}  dispositions={dispositions}  "
-                    f"summary={summary_state}"
-                )
+                print(f"  {name}: confirmed bugs={bugs}  summary={summary_state}")
             elif report_info is not None and stat.S_ISREG(report_info.st_mode):
-                print(f"  {name}: bug-severity.md empty (check log)")
+                print(f"  {name}: classification empty (check log)")
             else:
                 print(f"  {name}: (no report — check log)")
 
@@ -3219,6 +3533,7 @@ Compare the supplied artifacts with the final workspace, explain what was reused
 class SpecValidationPhase(Phase):
     key = "spec_validation"
     next_phase_key = "bug_confirmation"
+    handoff_inputs = ("spec/base.tla", "spec/MC.tla", "spec/Trace.tla", "spec/instrumentation-spec.md")
     title = "Specular — Spec Validation Batch Runner"
     usage = r"""
 Batch launcher: spawn one agent per target system for spec validation.
@@ -3241,11 +3556,13 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Explicit path to the artifact repo (overrides auto-detection)
 
 Prerequisites:
@@ -3262,6 +3579,20 @@ Prerequisites:
             extra["repair"] = True
             return True
         return False
+
+    def finalize_outputs(
+        self, ws: Workspace, names: list[str], *, adapter: Path, dry_run: bool
+    ) -> list[tuple[str, int]]:
+        from specular.confirmlib import _expected_mc_ids
+
+        failures = []
+        if not dry_run:
+            for name in names:
+                _, errors = _expected_mc_ids(ws.work_dir(name) / "spec", require_complete=True)
+                if errors:
+                    print(f"  {name}: {errors[0]}")
+                    failures.append((name, 1))
+        return failures
 
     def check(self, ws: Workspace, names: list[str]) -> bool:
         ok = True
@@ -3351,6 +3682,9 @@ Use the installed Specular skill {prompt_skill_ids("validation-workflow")}. Read
 
 Do everything the skill specifies. Do not add, relax, or override any step here. Harness and traces already exist from Phase 2.5 under `{wd}/traces/` and `{wd}/harness/`; the skill's Phase 0 covers verifying and (if needed) regenerating them.
 """
+        prompt += """
+In `spec/findings.json`, set the top-level boolean `workflow_complete` to true only after completing the required checks on the current model. If work remains, set it to false, preserve the findings so far and list unfinished checks in `spec/bug-report.md`. Keep working through recoverable interruptions and end the phase with `workflow_complete=false` only when genuinely blocked from making further progress.
+"""
         prompt += notes_section(wd, first=False)
         return self._with_extra(ws, name, prompt)
 
@@ -3379,6 +3713,7 @@ Do everything the skill specifies. Do not add, relax, or override any step here.
 class BugConfirmationPhase(Phase):
     key = "bug_confirmation"
     next_phase_key = "bug_classification"
+    handoff_inputs = ("spec/bug-report.md", "modeling-brief.md")
     title = "Specular — Bug Confirmation Batch Runner"
     usage = r"""
 Bug confirmation for each target system. By DEFAULT this runs parallel
@@ -3408,11 +3743,13 @@ Options:
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
   --agent=NAME        Agent adapter to use (default: claude-code)
   --claude-alias=NAME Claude CLI profile (default: claude)
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --artifact=PATH     Explicit path to the artifact repo (overrides auto-detection)
 
 Prerequisites:
@@ -3506,6 +3843,14 @@ Prerequisites:
         if ws.opts.get("legacy"):
             if dry_run:
                 return None
+            # Legacy confirmation bypasses the normal dispatcher's input checks.
+            from specular.confirmlib import _expected_mc_ids
+
+            for name in names:
+                _, errors = _expected_mc_ids(ws.work_dir(name) / "spec")
+                if errors:
+                    print(f"  {name}: {errors[0]}")
+                    return 1
             preflight_failures = self._legacy_rr_identity_failures(
                 ws,
                 names,
@@ -3549,8 +3894,10 @@ Prerequisites:
                 model=self._model,
                 effort=self._effort,
                 codex_profile=self._codex_profile,
+                agy_project=self._agy_project,
                 policy_retries=self._policy_retries,
                 transient_resumes=self._transient_resumes,
+                silence_timeout=self._silence_timeout,
                 repair_round=repair_round,
                 repair_token=repair_token,
                 reconfirm_all=bool(ws.opts.get("reconfirm_all")),
@@ -3610,6 +3957,32 @@ Prerequisites:
                 print(f"  FAILED  {name}: next-phase prerequisites not met (exit {rc})")
         return self._failure_code(failures + handoff_failures)
 
+    def publish_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
+        if not ws.opts.get("legacy"):
+            return
+        # The legacy writer replaces the public page with its raw confirmation.
+        # Compare against the page as it was before the worker started.
+        work = ws.work_dir(name)
+        raw = _read_safe_file(work, work / "confirmed-bugs.md")
+        previous = snapshot[name]["reports"].get("confirmed-bugs.md")
+        publish_confirmation(work, name, without_severity_fields(raw), previous_public=previous)
+        from specular.confirmlib import drop_parallel_results
+
+        drop_parallel_results(work)
+
+    def discard_target_output(self, ws: Workspace, name: str, snapshot: Any) -> None:
+        # Legacy confirmation writes directly to the public fallback path.
+        # A failed replacement must never become the input to classification or CI.
+        if not ws.opts.get("legacy"):
+            return
+        work = ws.work_dir(name)
+        for filename, previous in snapshot[name]["reports"].items():
+            path = work / filename
+            if previous is None:
+                path.unlink(missing_ok=True)
+            else:
+                _atomic_write(work, path, previous)
+
     def finalize_outputs(
         self,
         ws: Workspace,
@@ -3645,7 +4018,23 @@ Prerequisites:
         snapshots: dict[str, Any] = {}
         for name in names:
             cfg = ConfirmConfig(name=name, ws=ws, adapter=adapter)
-            snapshots[name] = snapshot_terminal_rr_audit(cfg)
+            work = ws.work_dir(name)
+            reports: dict[str, str | None] = {}
+            for filename in (
+                CONFIRMATION,
+                "confirmed-bugs.md",
+                CLASSIFICATION,
+                "bug-severity.md",
+                ".summary-findings.md",
+                "summary.md",
+            ):
+                path = work / filename
+                if not path.exists() and not path.is_symlink():
+                    reports[filename] = None
+                else:
+                    with contextlib.suppress(OSError, UnicodeError):
+                        reports[filename] = _read_safe_file(work, path)
+            snapshots[name] = {"repairs": snapshot_terminal_rr_audit(cfg), "reports": reports}
         return snapshots
 
     def audit_output_integrity(
@@ -3665,7 +4054,7 @@ Prerequisites:
         for name in names:
             cfg = ConfirmConfig(name=name, ws=ws, adapter=adapter)
             try:
-                violations = restore_terminal_rr_audit(cfg, snapshot.get(name, {}))
+                violations = restore_terminal_rr_audit(cfg, snapshot[name]["repairs"])
             except (OSError, UnicodeError, ValueError) as exc:
                 print(f"  {name}: terminal repair audit restore FAILED ({exc})")
                 failures.append((name, 1))
@@ -3704,6 +4093,7 @@ Prerequisites:
                 effort=self._effort,
                 codex_profile=self._codex_profile,
                 prompt_extra=self._read_prompt_extra(ws, name),
+                legacy_output=ws.work_dir(name) / "confirmed-bugs.md" if require_active_report_link else None,
             )
             try:
                 ensure_rr_stable_identities(
@@ -3848,8 +4238,10 @@ Options (after <phase>):
   --model=NAME        Model forwarded to the selected adapter
   --effort=LEVEL      Reasoning effort forwarded to the selected adapter
   --codex-profile=NAME  Codex config profile ($CODEX_HOME/NAME.config.toml; codex only)
+  --agy-project=NAME  Antigravity CLI project name or ID (default: AGY_PROJECT; agy only)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
   --transient-resumes=N  Transient provider/transport session resumes (default: 20; 0 disables)
+  --silence-timeout=MIN  Stop and resume an agent that prints nothing for MIN minutes (default: 70; 0 disables)
 
 Phases:
   analysis    — Review code analysis output (modeling-brief.md, analysis-report.md)
@@ -3873,8 +4265,10 @@ Output:
         model: str | None = None
         effort: str | None = None
         codex_profile: str | None = None
+        agy_project: str | None = None
         policy_retries = DEFAULT_POLICY_RETRIES
         transient_resumes = DEFAULT_TRANSIENT_RESUMES
+        silence_timeout = DEFAULT_SILENCE_TIMEOUT
         targets: list[str] = []
         for arg in argv[1:]:
             if arg.startswith("--agent="):
@@ -3887,6 +4281,8 @@ Output:
                 effort = arg[len("--effort=") :]
             elif arg.startswith("--codex-profile="):
                 codex_profile = arg[len("--codex-profile=") :]
+            elif arg.startswith("--agy-project="):
+                agy_project = arg[len("--agy-project=") :]
             elif arg.startswith("--policy-retries="):
                 raw = arg[len("--policy-retries=") :]
                 try:
@@ -3901,6 +4297,13 @@ Output:
                 except ValueError:
                     print(f"Invalid --transient-resumes: '{raw}' (expected a non-negative integer)")
                     return 1
+            elif arg.startswith("--silence-timeout="):
+                raw = arg[len("--silence-timeout=") :]
+                try:
+                    silence_timeout = _parse_silence_timeout(raw)
+                except ValueError:
+                    print(f"Invalid --silence-timeout: '{raw}' (expected a non-negative integer)")
+                    return 1
             elif arg in ("--help", "-h"):
                 sys.stdout.write(self.usage)
                 return 0
@@ -3914,27 +4317,39 @@ Output:
         self._model = model if model is not None else (os.environ.get("SPECULAR_MODEL") or None)
         self._effort = effort if effort is not None else (os.environ.get("SPECULAR_EFFORT") or None)
         self._codex_profile = codex_profile
+        self._agy_project = agy_project
         self._policy_retries = policy_retries
         self._transient_resumes = transient_resumes
+        self._silence_timeout = silence_timeout
         self._policy_ladders: dict[str, Ladder] = {}
 
         if not phase or not targets:
             print("Usage: specular review <analysis|specgen|validation> name [name ...]")
             return 1
+        if self._runtime_stack is not None:
+            runtime.preflight(self._runtime_stack, {"review"}, {agent})
 
         adapter = LAUNCH_DIR / "adapters" / f"{agent}.sh"
         if not adapter.is_file():
             print(f"ERROR: Unknown agent '{agent}' — adapter not found at {adapter}")
             return 1
         warn_unsandboxed_agents([agent])
-        self._rate_limit_agent = agent
+        self._agent = agent
 
         ws = Workspace(targets)
         names = [_trim(t) for t in targets]
+        for name in names:
+            if not is_safe_target_name(name):
+                print(f"ERROR: unsafe target name: {name!r}")
+                return 1
         try:
             _activate_private_sources(ws, names)
         except SnapshotError as exc:
             print(f"ERROR: cannot restore private source: {exc}")
+            return 1
+        duplicate = duplicate_target_name(names)
+        if duplicate is not None:
+            print(f"ERROR: duplicate target name: {duplicate!r}")
             return 1
 
         completed_prefix = ("review", phase)
@@ -3972,6 +4387,7 @@ Output:
         print("========================================")
         print(f"Policy retries: {policy_retries}")
         print(f"Transient resumes: {transient_resumes}")
+        print(f"Silence timeout: {silence_timeout} min")
         print()
 
         with _cleanup_on_signal():
@@ -4069,7 +4485,7 @@ Output:
                             policy_attempt=request.policy_attempt,
                             transient_attempt=next_transient_attempt,
                             invocation_attempt=request.invocation_attempt + 1,
-                            retry_reason="transient",
+                            retry_reason=_transient_retry_reason(rc),
                         )
                         continue
                     if rc != 0:
@@ -4146,7 +4562,7 @@ Output:
         attempt_files = (
             prompt_file,
             log_file,
-            _last_message_path(log_file),
+            last_message_path(log_file),
             activity_log,
             log_file.with_suffix(".raw.json"),
             log_file.with_suffix(".usage.json"),
@@ -4252,7 +4668,7 @@ Output:
             log_file,
             pid_file,
             _system_prompt_path(prompt_file),
-            _last_message_path(log_file),
+            last_message_path(log_file),
             activity_log,
             log_file.with_suffix(".raw.json"),
             log_file.with_suffix(".usage.json"),
@@ -4284,7 +4700,7 @@ Output:
                 f"--prompt={prompt.rstrip(chr(10))}",
                 "--max-turns=30",
                 f"--claude-alias={claude_alias}",
-                *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile),
+                *_model_effort_argv(adapter, self._model, self._effort, self._codex_profile, self._agy_project),
                 f"--log={log_file}",
                 f"--resume-state={resume_state}",
                 *system_prompt_args,
@@ -4300,6 +4716,7 @@ Output:
                     usage=usage_path,
                     root=SPECULAR_ROOT,
                 )
+            silence_since = _start_silence_clock(log_file, self._silence_timeout)
             proc = subprocess.Popen(
                 command,
                 env=env,
@@ -4323,6 +4740,7 @@ Output:
                 transient_attempt=transient_attempt,
                 invocation_attempt=invocation_attempt,
                 resume_state=resume_state,
+                silence_since=silence_since,
             )
             pid_file.write_text(f"{proc.pid}\n")
             print(f"  PID={proc.pid}  Log: {log_file}")
@@ -4561,7 +4979,11 @@ def main(argv: list[str]) -> int:
     previous_recorder = _RESOURCE_RECORDER
     _RESOURCE_RECORDER = recorder
     try:
-        return PHASES[argv[0]].run(argv[1:])
+        phase = PHASES[argv[0]]
+        with contextlib.ExitStack() as stack:
+            phase._runtime_stack = stack
+            stack.callback(setattr, phase, "_runtime_stack", None)
+            return phase.run(argv[1:])
     finally:
         _RESOURCE_RECORDER = previous_recorder
 

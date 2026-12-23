@@ -2,27 +2,32 @@
 
 # Use fixed tool directory to avoid re-downloading
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TOOLDIR="${TOOLDIR:-$(cd "$SCRIPT_DIR/../.." && pwd)/lib}"
+CUSTOM_TOOLDIR="${TOOLDIR:-}"
+TOOLDIR="${TOOLDIR:-${SPECULAR_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}/lib}"
 STATEDIR="$(mktemp -d)"
 trap 'rm -rf "$STATEDIR"' EXIT
 
 LOG_TO_FILE=false
-PARALLEL=$(nproc)
+PARALLEL=$(getconf _NPROCESSORS_ONLN || echo 1)
 
 function show_usage {
     echo "usage: validate.sh [-p <parallel>] [-l] -s <spec> -c <config> <trace files>">&2
 }
 
 function install_tlaplus {
-    if [ -f "${TOOLDIR}/tla2tools.jar" ] && [ -f "${TOOLDIR}/CommunityModules-deps.jar" ]; then
-        echo "Using existing TLA+ tools from ${TOOLDIR}"
-    else
-        echo -n "Downloading TLA+ tools ... "
-        mkdir -p ${TOOLDIR}
-        wget -qN https://nightly.tlapl.us/dist/tla2tools.jar -P ${TOOLDIR}
-        wget -qN https://github.com/tlaplus/CommunityModules/releases/latest/download/CommunityModules-deps.jar -P ${TOOLDIR}
-        echo "done."
+    # Do not change custom tools or install dependencies during an active run.
+    if [[ -n "$CUSTOM_TOOLDIR" || -n "${SPECULAR_RUNTIME_LOCK_FD:-}" ]]; then
+        if [[ ! -r "$TOOLDIR/tla2tools.jar" || ! -r "$TOOLDIR/CommunityModules-deps.jar" ]]; then
+            echo "Missing TLA+ tools in $TOOLDIR. Check TOOLDIR or run specular setup --tools-only." >&2
+            exit 1
+        fi
+        return
     fi
+    if [[ "$TOOLDIR" == */specular_cli/_runtime/lib ]]; then
+        echo "Run specular setup and set SPECULAR_ROOT to the displayed runtime directory." >&2
+        exit 1
+    fi
+    "${SPECULAR_PYTHON:-python3}" -I "$SCRIPT_DIR/../infra/setup_jars.py" "$TOOLDIR" || exit 1
 }
 
 function colored_text {
@@ -62,10 +67,10 @@ function validate {
 
     set -o pipefail
     if [ "${log_to_file}" = "true" ]; then
-        env JSON="${trace}" java -XX:+UseParallelGC -cp ${tooldir}/tla2tools.jar:${tooldir}/CommunityModules-deps.jar tlc2.TLC -config "${config}" "${spec}" -lncheck final -metadir "${statedir}" -fpmem 0.9 2>&1 | tee "${log}" | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
+        env JSON="${trace}" java -XX:+UseParallelGC -cp "${tooldir}/tla2tools.jar:${tooldir}/CommunityModules-deps.jar" tlc2.TLC -config "${config}" "${spec}" -lncheck final -metadir "${statedir}" -fpmem 0.9 2>&1 | tee "${log}" | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
         local tlc_status=${PIPESTATUS[0]}
     else
-        env JSON="${trace}" java -XX:+UseParallelGC -cp ${tooldir}/tla2tools.jar:${tooldir}/CommunityModules-deps.jar tlc2.TLC -config "${config}" "${spec}" -lncheck final -metadir "${statedir}" -fpmem 0.9 2>&1 | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
+        env JSON="${trace}" java -XX:+UseParallelGC -cp "${tooldir}/tla2tools.jar:${tooldir}/CommunityModules-deps.jar" tlc2.TLC -config "${config}" "${spec}" -lncheck final -metadir "${statedir}" -fpmem 0.9 2>&1 | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
         local tlc_status=${PIPESTATUS[0]}
     fi
 
@@ -166,9 +171,9 @@ while read line; do
 done < \
 <(for i in ${!trace_files[@]}; do 
     progress[$i]=0
-    echo $i ${trace_files[$i]}
+    printf '%s\0%s\0' "$i" "${trace_files[$i]}"
 done | \
-xargs -I{} -P ${PARALLEL} bash -c 'validate $@' _ {} $SPEC $CONFIG $TOOLDIR $STATEDIR $LOG_TO_FILE)
+xargs -0 -n 2 -P "$PARALLEL" bash -c 'validate "$6" "$7" "$1" "$2" "$3" "$4" "$5"' _ "$SPEC" "$CONFIG" "$TOOLDIR" "$STATEDIR" "$LOG_TO_FILE")
 
 
 passed=0

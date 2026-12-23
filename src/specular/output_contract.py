@@ -47,6 +47,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from specular import layout
 from specular.adapters.utils.switches import on as switch_on
 
 STRICT_ENV = "SPECULAR_STRICT_OUTPUTS"
@@ -142,7 +143,7 @@ def trace_coverage_headline(work: Path) -> str | None:
     return None
 
 
-def _has_content(path: Path) -> bool:
+def has_content(path: Path) -> bool:
     try:
         return path.is_file() and bool(path.read_text(errors="replace").strip())
     except OSError:
@@ -151,7 +152,7 @@ def _has_content(path: Path) -> bool:
 
 def sany_tools() -> tuple[str, list[Path]]:
     """``java`` and the TLA+ tool jars, resolved like ``scripts/tlc/run_model_check.sh``."""
-    roots = [_ROOT]
+    roots = [layout.runtime_root(_ROOT)]
     env_root = os.environ.get("SPECULAR_ROOT")
     if env_root and Path(env_root) != _ROOT:
         roots.append(Path(env_root))
@@ -163,10 +164,10 @@ def sany_tools() -> tuple[str, list[Path]]:
             break
     else:
         searched = " and ".join(str(root / "lib") for root in roots)
-        raise SanyUnavailable(f"tla2tools.jar not found in {searched} (scripts/infra/setup.sh installs it)")
+        raise SanyUnavailable(f"tla2tools.jar not found in {searched}. Run specular setup to install it")
     java = shutil.which("java")
     if java is None:
-        raise SanyUnavailable("java was not found on PATH")
+        raise SanyUnavailable("java was not found on PATH. Install JDK 21 or later")
     return java, jars
 
 
@@ -242,7 +243,7 @@ def handoff_problems(work: Path, *, strict: bool, sany_optional: bool = False) -
         path = work / relative
         if not path.is_file():
             problems.append(f"`{relative}` is missing: write {_HINTS[relative]}.")
-        elif not _has_content(path):
+        elif not has_content(path):
             problems.append(f"`{relative}` is empty.")
     if strict:
         for relative in ADVISORY_DIRS:
@@ -250,14 +251,14 @@ def handoff_problems(work: Path, *, strict: bool, sany_optional: bool = False) -
             if not directory.is_dir() or not any(path.is_file() for path in directory.rglob("*")):
                 problems.append(f"`{relative}/` is missing or empty: write the harness sources it holds.")
     findings = work / "spec" / "findings.json"
-    if _has_content(findings):
-        _, errors = _expected_mc_ids(work / "spec")
+    if has_content(findings):
+        _, errors = _expected_mc_ids(work / "spec", require_complete=True)
         problems += [
             f"`spec/findings.json`: {error.removeprefix('invalid findings.json: ')} "
             "(see the validation skill's findings format)"
             for error in errors
         ]
-    modules = [relative for relative in SANY_MODULES if _has_content(work / relative)]
+    modules = [relative for relative in SANY_MODULES if has_content(work / relative)]
     try:
         if modules:
             java, jars = sany_tools()

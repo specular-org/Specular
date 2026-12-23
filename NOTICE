@@ -1,0 +1,11 @@
+Specular
+https://github.com/specular-org/Specular
+
+The DPDK ring examples in skills/harness-generation/examples/dpdk-ring
+identify BSD-3-Clause as their license. See the individual file headers.
+https://opensource.org/license/bsd-3-clause
+
+skills/spec_generation/examples/etcdraft.tla includes work by the etcd
+authors (Apache-2.0) and the Raft specification authors (CC BY 4.0).
+See the attribution and license information in that file.
+https://creativecommons.org/licenses/by/4.0/

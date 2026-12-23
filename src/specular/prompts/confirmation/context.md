@@ -13,4 +13,10 @@
 Use the installed Specular skill {{bug_confirmation_skill}}. Read it in full and follow its
 Phase 1 investigation, Phase 2 reproduction, and repair-request format exactly.
 
+## Verdict format
+The dispatcher reads the final line automatically. Whatever language you use for
+the body, end with exactly one plain-text verdict line. Use the literal ASCII
+prefix `VERDICT: ` followed by one exact English status from the instructions.
+Do not translate or rephrase this line, wrap it in Markdown, or add commentary.
+
 {{repair_context}}

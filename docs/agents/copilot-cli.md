@@ -6,11 +6,12 @@ GitHub Copilot CLI (`--agent=copilot-cli`) needs Copilot CLI 1.0.51 or newer. Sp
 
 Install the CLI with `npm install -g @github/copilot` (Node.js 22 or newer), or on macOS and Linux with `curl -fsSL https://gh.io/copilot-install | bash`; GitHub's [installation guide](https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli) lists other ways. Run `copilot` once and log in with its `/login` command. On machines without an interactive login, set `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN` to a fine-grained personal access token with the "Copilot Requests" permission. `COPILOT_HOME` selects Copilot's configuration directory as usual (`~/.copilot` by default).
 
-Installed globally, the skills go to `~/.agents/skills`; installed for the checkout, they go to `.github/skills`, where Copilot finds them only when it starts inside the checkout. The MCP servers are always registered for your user, in `COPILOT_HOME`.
+Global setup uses `~/.agents/skills`. Local setup uses `.github/skills` in the [selected project](README.md).
+Both options register the MCP servers for your user in `COPILOT_HOME`.
 
 ## Models and accounts
 
-Copilot also reads `COPILOT_MODEL`. Without a model or effort, it uses the defaults in its own settings.
+Specular's Copilot CLI adapter also reads `COPILOT_MODEL`. Without a model or effort, Copilot uses the defaults in its own settings.
 
 ## Sandbox
 

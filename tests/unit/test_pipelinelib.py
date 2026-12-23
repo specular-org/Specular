@@ -13,6 +13,7 @@ stdlib unittest, collected natively by pytest; imports the installed package:
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -34,6 +35,8 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 
 from specular import pipelinelib as pl
 from specular import resumelib
+from specular.adapters.utils.transient import STALL_TIMEOUT_RC
+from specular.ci_workflow import CIPipeline
 from specular.phaselib import Workspace, _logical_cwd
 from specular.resource_summary import RunDetails
 from specular.snapshotlib import SOURCE_MAP, SnapshotError
@@ -1014,6 +1017,56 @@ class TestParsing(TmpCwd):
         self.assertEqual(p.tlc_worker_limit, "24")
         self.assertEqual(p.targets, ["t|g|l|r"])
 
+    def test_missing_checker_fails_before_launch(self) -> None:
+        p = pl.Pipeline()
+        self.assertIsNone(p.parse_args(["--checker=warpspec", "sample"]))
+        with contextlib.ExitStack() as stack, mock.patch("shutil.which", return_value=None):
+            p._runtime_stack = stack
+            with self.assertRaisesRegex(SystemExit, "warpspec on PATH"):
+                p._check_runtime()
+
+    def test_invalid_checker_is_rejected_at_parse(self) -> None:
+        for value in ("", "unknown"):
+            err = io.StringIO()
+            with self.subTest(value=value), contextlib.redirect_stderr(err):
+                self.assertEqual(pl.Pipeline().parse_args([f"--checker={value}", "t|g|l|r"]), 1)
+                self.assertIn("--checker", err.getvalue())
+
+    def test_resume_preserves_checker(self) -> None:
+        initial = pl.Pipeline()
+        self.assertIsNone(initial.parse_args(["--dry-run", "--checker=warpspec", "t|g|l|r"]))
+        stored = initial._resume_configuration_document()
+        self.assertEqual(stored["checker"], "warpspec")
+
+        for fresh in (False, True):
+            with self.subTest(fresh=fresh):
+                options = ["--dry-run", "--run-id=test"]
+                if fresh:
+                    options.append("--fresh-context")
+                resumed = pl.Pipeline()
+                self.assertIsNone(resumed.parse_args(options))
+                resumed._restore_resume_configuration(stored, allow_overrides=fresh)
+                self.assertEqual(resumed.checker, "warpspec")
+
+                conflicting = pl.Pipeline()
+                self.assertIsNone(conflicting.parse_args([*options, "--checker=tlc"]))
+                with self.assertRaisesRegex(resumelib.ResumeError, "--checker"):
+                    conflicting._restore_resume_configuration(stored, allow_overrides=fresh)
+
+    def test_resume_defaults_legacy_checker_to_tlc(self) -> None:
+        with mock.patch.dict(os.environ, {"SPECULAR_TLC_BACKEND": "warpspec"}):
+            p = pl.Pipeline()
+            self.assertIsNone(p.parse_args([]))
+            stored = p._resume_configuration_document()
+            self.assertEqual(stored.pop("checker"), "tlc")
+            p._restore_resume_configuration(stored)
+            self.assertEqual(p.checker, "tlc")
+
+            conflicting = pl.Pipeline()
+            self.assertIsNone(conflicting.parse_args(["--dry-run", "--run-id=test", "--checker=warpspec"]))
+            with self.assertRaisesRegex(resumelib.ResumeError, "--checker"):
+                conflicting._restore_resume_configuration(stored)
+
     def test_byom_accepts_file_or_directory_and_multiple_targets(self) -> None:
         model = self.tmp / "Model.tla"
         model.write_text("---- MODULE Model ----\n====\n")
@@ -1170,6 +1223,28 @@ class TestParsing(TmpCwd):
 
         self.assertEqual(p.guidance_text, "scope: \ufffd\n")
 
+    def test_duplicate_target_names_are_rejected(self) -> None:
+        for targets in (
+            ["dup|o/a|Go|r", "dup|o/b|Rust|r"],
+            ["Foo|o/a|Go|r", "foo|o/b|Go|r"],
+            ["sp|o/a|Go|r", " sp |o/b|Go|r"],
+        ):
+            with self.subTest(targets=targets):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(pl.Pipeline().parse_args(targets), 1)
+                self.assertIn("duplicate target name", err.getvalue())
+
+    def test_resume_rejects_duplicate_stored_targets(self) -> None:
+        initial = pl.Pipeline()
+        self.assertIsNone(initial.parse_args(["t|g|l|r"]))
+        stored = {**initial._resume_configuration_document(), "targets": ["t|g|l|r", "T|h|l|r"]}
+
+        resumed = pl.Pipeline()
+        self.assertIsNone(resumed.parse_args([]))
+        with self.assertRaisesRegex(resumelib.ResumeError, "duplicate stored target name"):
+            resumed._restore_resume_configuration(stored)
+
     def test_guidance_requires_one_readable_file_and_one_target(self) -> None:
         guidance = self.tmp / "guidance.md"
         guidance.write_text("scope\n")
@@ -1186,6 +1261,24 @@ class TestParsing(TmpCwd):
                 with contextlib.redirect_stderr(err):
                     self.assertEqual(pl.Pipeline().parse_args(argv), 1)
                 self.assertIn(message, err.getvalue())
+
+    def test_unsafe_target_name_is_rejected(self) -> None:
+        for target in ("../escape|o/e|Go|r", "a/b", "/abs/path", ".."):
+            with self.subTest(target=target):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(pl.Pipeline().parse_args([target]), 1)
+                self.assertIn("unsafe target name", err.getvalue())
+
+    def test_resume_rejects_an_unsafe_stored_target(self) -> None:
+        initial = pl.Pipeline()
+        self.assertIsNone(initial.parse_args(["t|g|l|r"]))
+        stored = {**initial._resume_configuration_document(), "targets": ["../escape|g|l|r"]}
+
+        resumed = pl.Pipeline()
+        self.assertIsNone(resumed.parse_args([]))
+        with self.assertRaisesRegex(resumelib.ResumeError, "unsafe stored target name"):
+            resumed._restore_resume_configuration(stored)
 
     def test_interactive_run_confirms_omitted_guidance(self) -> None:
         class TTYBuffer(io.StringIO):
@@ -1409,6 +1502,45 @@ class TestParsing(TmpCwd):
         self.assertIsNone(disabled.parse_args(["--transient-resumes=0", "t|g|l|r"]))
         self.assertEqual(disabled.transient_resumes, 0)
         self.assertIn("--transient-resumes=0", disabled._phase_args(["t"]))
+
+    def test_silence_timeout_default_and_explicit_value_are_forwarded(self) -> None:
+        for argv, minutes in (([], 70), (["--silence-timeout=15"], 15), (["--silence-timeout=0"], 0)):
+            with self.subTest(argv=argv):
+                p = pl.Pipeline()
+                self.assertIsNone(p.parse_args([*argv, "t|g|l|r"]))
+                self.assertEqual(p.silence_timeout, minutes)
+                self.assertIn(f"--silence-timeout={minutes}", p._phase_args(["t"]))
+                self.assertEqual(p._resume_configuration_document()["silence_timeout"], minutes)
+
+    def test_run_saved_without_a_silence_timeout_restores_the_default(self) -> None:
+        original = pl.Pipeline()
+        self.assertIsNone(original.parse_args(["--silence-timeout=0", "t|g|l|r"]))
+        saved = original._resume_configuration_document()
+        del saved["silence_timeout"]
+        resumed = pl.Pipeline()
+        self.assertIsNone(resumed.parse_args(["--run-id=existing"]))
+        resumed._restore_resume_configuration(saved)
+        self.assertEqual(resumed.silence_timeout, 70)
+
+    def test_phase_time_limit_accepts_only_the_phases_of_the_run(self) -> None:
+        for options, value, error in (
+            ([], "harness=120,validate=600,repair=0", None),
+            (["--orchestration=single-session"], "main=600,confirm=60", None),
+            (["--incremental", "--ci-dir=ci"], "incremental=600,confirm=60", None),
+            ([], "main=600", "this run has no phase 'main' (phases: analyze, specgen, harness, validate,"),
+            (["--orchestration=single-session"], "validate=600", "(phases: main, confirm, classify)"),
+            (["--incremental", "--ci-dir=ci"], "validate=600", "(phases: incremental, confirm)"),
+            ([], "600", "must be PHASE=MIN"),
+            ([], "harness=1.5", "must be PHASE=MIN"),
+            ([], "harness=1,harness=2", "names 'harness' twice"),
+        ):
+            with self.subTest(options=options, value=value):
+                p = CIPipeline() if "--incremental" in options else pl.Pipeline()
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = p.parse_args([*options, f"--phase-time-limit={value}", "t|g|l|r"])
+                self.assertEqual(rc, None if error is None else 1, err.getvalue())
+                self.assertIn(error or "", err.getvalue())
 
     def test_invalid_transient_resume_budget_is_rejected_at_parse(self) -> None:
         for value in ("", "-1", "1.5", "bad", "+1"):
@@ -1719,6 +1851,26 @@ class TestAgentRouting(TmpCwd):
         self.assertIsNone(p.parse_args(["--agent=codex", "--model=gpt-5.5", "--effort=high", "t|g|l|r"]))
         self.assertEqual(self._header_agent_lines(p), ["Agent:        codex  (model=gpt-5.5, effort=high)"])
 
+    def test_header_shows_agy_project_only_for_agy(self) -> None:
+        with mock.patch.dict(os.environ, clear=False) as env:
+            for key in (
+                "SPECULAR_MODEL",
+                "SPECULAR_EFFORT",
+                "AGY_MODEL",
+                "AGY_EFFORT",
+                "AGY_PROJECT",
+                "CODEX_MODEL",
+                "CODEX_EFFORT",
+            ):
+                env.pop(key, None)
+            p_agy = pl.Pipeline()
+            self.assertIsNone(p_agy.parse_args(["--agent=agy", "--agy-project=my-proj", "t|g|l|r"]))
+            self.assertEqual(self._header_agent_lines(p_agy), ["Agent:        agy  (agy-project=my-proj)"])
+
+            p_codex = pl.Pipeline()
+            self.assertIsNone(p_codex.parse_args(["--agent=codex", "--agy-project=my-proj", "t|g|l|r"]))
+            self.assertEqual(self._header_agent_lines(p_codex), ["Agent:        codex"])
+
     def test_header_lists_the_agent_each_route_uses(self) -> None:
         config = write_agent_config(self.tmp / "mixed.json", {"analyze": "codex", "validate": "copilot"})
         p = pl.Pipeline()
@@ -2006,6 +2158,87 @@ class TestAgentRouting(TmpCwd):
             with self.subTest(value=value), self.assertRaisesRegex(resumelib.ResumeError, "codex_profile"):
                 pl.Pipeline._selection_from_document(value, "stored route confirm")
 
+    def test_agy_project_flag_forwarded_and_persisted_across_resume(self) -> None:
+        with mock.patch.dict(os.environ, clear=False) as env:
+            env.pop("AGY_PROJECT", None)
+            original = pl.Pipeline()
+            self.assertIsNone(original.parse_args(["--agent=agy", "--agy-project=my-proj", "t"]))
+            self.assertIn("--agy-project=my-proj", original._phase_args(["t"], phase="analyze"))
+
+            original.run_id = "run-proj"
+            original.run_dir = self.tmp / "run-proj"
+            original.run_dir.mkdir()
+            original._write_run_meta()
+            meta = json.loads((original.run_dir / "run.json").read_text())
+            self.assertEqual(meta["agy_project"], "my-proj")
+            saved = meta["resume_configuration"]
+            self.assertEqual(saved["agy_project"], "my-proj")
+
+            restored = pl.Pipeline()
+            self.assertIsNone(restored.parse_args(["--run-id=run-proj"]))
+            restored._restore_resume_configuration(saved)
+            self.assertEqual(restored.agy_project, "my-proj")
+            self.assertIn("--agy-project=my-proj", restored._phase_args(["t"], phase="confirm"))
+
+            mismatch = pl.Pipeline()
+            self.assertIsNone(mismatch.parse_args(["--run-id=run-proj", "--agy-project=other-proj"]))
+            with self.assertRaisesRegex(resumelib.ResumeError, "this run uses Antigravity project 'my-proj'"):
+                mismatch._restore_resume_configuration(saved)
+
+            override = pl.Pipeline()
+            self.assertIsNone(override.parse_args(["--run-id=run-proj", "--fresh-context", "--agy-project=other-proj"]))
+            override._restore_resume_configuration(saved, allow_overrides=True)
+            self.assertEqual(override.agy_project, "other-proj")
+
+    def test_agy_project_env_recorded_only_for_agy_runs(self) -> None:
+        with mock.patch.dict(os.environ, {"AGY_PROJECT": "env-proj"}, clear=False):
+            agy_run = pl.Pipeline()
+            self.assertIsNone(agy_run.parse_args(["--agent=agy", "t"]))
+            agy_run.run_id = "run-agy"
+            agy_run.run_dir = self.tmp / "run-agy"
+            agy_run.run_dir.mkdir()
+            agy_run._write_run_meta()
+            agy_meta = json.loads((agy_run.run_dir / "run.json").read_text())
+            self.assertEqual(agy_meta["agy_project"], "env-proj")
+            self.assertEqual(agy_meta["resume_configuration"]["agy_project"], "env-proj")
+
+            codex_run = pl.Pipeline()
+            self.assertIsNone(codex_run.parse_args(["--agent=codex", "t"]))
+            codex_run.run_id = "run-codex"
+            codex_run.run_dir = self.tmp / "run-codex"
+            codex_run.run_dir.mkdir()
+            codex_run._write_run_meta()
+            codex_meta = json.loads((codex_run.run_dir / "run.json").read_text())
+            self.assertNotIn("agy_project", codex_meta)
+            self.assertNotIn("agy_project", codex_meta["resume_configuration"])
+
+    def test_agy_default_project_is_preserved_on_resume(self) -> None:
+        for original_args, original_env in [(["--agy-project="], "ignored"), ([], "")]:
+            with self.subTest(original_args=original_args):
+                original = pl.Pipeline()
+                with mock.patch.dict(os.environ, {"AGY_PROJECT": original_env}):
+                    self.assertIsNone(original.parse_args(["--agent=agy", *original_args, "t"]))
+                    saved = original._resume_configuration_document()
+                self.assertEqual(saved.get("agy_project"), "")
+
+                with mock.patch.dict(os.environ, {"AGY_PROJECT": "different"}):
+                    restored = pl.Pipeline()
+                    self.assertIsNone(restored.parse_args(["--run-id=run-proj"]))
+                    restored._restore_resume_configuration(saved)
+                    self.assertIn("--agy-project=", restored._phase_args(["t"], phase="confirm"))
+
+    def test_legacy_resume_without_agy_project_keeps_environment_fallback(self) -> None:
+        original = pl.Pipeline()
+        self.assertIsNone(original.parse_args(["--agent=agy", "t"]))
+        saved = original._resume_configuration_document()
+        saved.pop("agy_project", None)
+
+        with mock.patch.dict(os.environ, {"AGY_PROJECT": "legacy-fallback"}):
+            restored = pl.Pipeline()
+            self.assertIsNone(restored.parse_args(["--run-id=run-proj"]))
+            restored._restore_resume_configuration(saved)
+            self.assertEqual(restored._resolved_agy_project(), "legacy-fallback")
+
 
 class TestPhaseParallelArgs(TmpCwd):
     def capture_main(self, p: pl.Pipeline) -> dict[str, list[str]]:
@@ -2075,6 +2308,50 @@ class TestSourceSnapshots(TmpCwd):
         self.assertEqual(Workspace(p.targets, artifact=str(original)).find_repo_dir("demo"), str(source))
         self.assertEqual(os.environ["SPECULAR_SANDBOX_EXTRA_WRITE"].split(os.pathsep), ["/cache", str(source)])
         self.assertFalse(any(arg.startswith("--artifact=") for arg in p._phase_args(p.targets)))
+
+    def test_repository_subdirectory_gets_isolated_confirmation_worktrees(self) -> None:
+        from specular import confirmlib, persistent_findings, snapshotlib
+
+        parent = self.tmp / "monorepo"
+        original = parent / "component"
+        original.mkdir(parents=True)
+        (parent / "other.txt").write_text("outside the target\n")
+        (original / "file.txt").write_text("original\n")
+        git = ["git", "-C", str(parent), "-c", "user.name=Test", "-c", "user.email=test@example.com"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "base"], check=True)
+        run = self.tmp / "run"
+        run.mkdir()
+        p = make_pipeline(["demo|g|l|r"], keep_original=True, run_dir=run)
+        p._snapshot_sources = {"demo": original}
+        os.environ["SPECULAR_SOURCE_SNAPSHOT"] = "1"
+        quiet(p.prepare_source_snapshots, ["demo"])
+        snapshot = snapshotlib.load_sources(run)["demo"]
+        private = snapshot.source
+        (private / "file.txt").write_text("instrumented\n")
+        (private / "new.txt").write_text("added by harness\n")
+
+        ws = Workspace(p.targets, run_dir=run)
+        cfg = confirmlib.ConfirmConfig("demo", ws, Path("/unused"), repo_dir=ws.find_repo_dir("demo"))
+        with contextlib.ExitStack() as stack:
+            for fid in ("MC-1", "MC-2"):
+                finding = confirmlib.Finding({"id": fid}, ws.work_dir("demo") / "confirmation" / fid)
+                path, cleanup = quiet(confirmlib.setup_repo, cfg, finding)[0]
+                stack.callback(cleanup)
+                tree = Path(path)
+                self.assertFalse((tree / "other.txt").exists())
+                self.assertEqual((tree / "file.txt").read_text(), "instrumented\n")
+                self.assertEqual((tree / "new.txt").read_text(), "added by harness\n")
+                (tree / "file.txt").write_text(fid)
+
+        self.assertFalse((private / ".git").exists())
+        self.assertIsNone(p._summary_run_details("demo").attempt_source_commit)
+        self.assertIn("unversioned source", persistent_findings._source_revision(private))
+        self.assertTrue(snapshotlib.capture_changes(run)["demo"])
+        self.assertIn("+instrumented", snapshot.patch.read_text())
+        self.assertEqual((original / "file.txt").read_text(), "original\n")
+        self.assertFalse(subprocess.check_output([*git, "status", "--porcelain"]))
 
     def test_attempt_provenance_uses_the_private_snapshot_commit(self) -> None:
         original = self.tmp / "original"
@@ -2251,6 +2528,7 @@ class TestRunReview(TmpCwd):
         self.assertIn("--claude-alias=claude", args)
         self.assertIn("--policy-retries=20", args)
         self.assertIn("--transient-resumes=20", args)
+        self.assertIn("--silence-timeout=70", args)
         self.assertEqual(args[-1], "footest")
 
     def test_explicit_policy_retry_budget_reaches_review(self) -> None:
@@ -2358,6 +2636,14 @@ class TestLedger(RRDirCase):
         self.assertIn("# Repair Ledger — footest", text)
         self.assertIn("| RR-1 | DA-1 \\| pipes | SPEC_REPAIR | OPEN | 1 |", text)
         self.assertIn("| RR-2 | DA-2 | SPEC_REPAIR | CONSUMED | 3 |", text)
+
+    def test_ledger_names_the_finding_when_the_request_records_it(self) -> None:
+        request = make_rr(self.rr_dir, "RR-1", "CONSUMED", bug_id="Bug 3")
+        request.write_text(request.read_text().replace("bug_id: Bug 3", "finding_id: MC-3\nbug_id: Bug 3", 1))
+        self.p.regenerate_ledger()
+        text = (self.tmp / ".specular-output" / "spec" / "repair-ledger.md").read_text()
+        self.assertIn("| Request | Finding | Target | Status | Round |", text)
+        self.assertIn("| RR-1 | MC-3 | SPEC_REPAIR | CONSUMED | 1 |", text)
 
     def test_no_requests_no_ledger(self) -> None:
         self.p.regenerate_ledger()
@@ -3755,8 +4041,11 @@ class TestDeferredMoves(RRDirCase):
             "| 2 | MC-2 | PENDING REPAIR (RR-2) | no |\n"
         )
 
+        severity = report.with_name("bug-severity.md")
+        severity.write_text("PENDING REPAIR (RR-1)")
         quiet(self.p.reconcile_deferred_state)
 
+        self.assertFalse(severity.exists())
         text = report.read_text()
         pending = re.search(r"(?m)^Pending repair: (\d+)$", text)
         deferred = re.search(r"(?m)^Deferred: (\d+)$", text)
@@ -3764,6 +4053,50 @@ class TestDeferredMoves(RRDirCase):
         assert pending and deferred and dispositions
         self.assertEqual((pending[1], deferred[1]), (dispositions[1], dispositions[2]))
         self.assertEqual((pending[1], deferred[1]), ("1", "1"))
+
+    def test_reconcile_updates_count_lines_written_as_a_list(self) -> None:
+        deferred_dir = self.rr_dir / "deferred"
+        deferred_dir.mkdir()
+        make_rr(deferred_dir, "RR-1", "DEFERRED")
+        report = self.rr_dir.parent.parent / "confirmed-bugs.md"
+        report.write_text(
+            "# Confirmation Report — footest\n\n## Final Result\n\n"
+            "- Pending repair: 2\n- Incomplete: 0\n- Deferred: 0\n- Total disposition entries: 2\n"
+            "- Dispositions: 2 total = 0 reproduced + 0 env-limited + 0 masked + 0 false-positive "
+            "+ 0 needs-more-info + 0 dropped + 2 pending-repair + 0 incomplete + 0 deferred\n\n"
+            "| Entry | Finding | Status | Counts as final bug? |\n"
+            "|---|---|---|---|\n"
+            "| 1 | MC-1 | PENDING REPAIR (RR-1) | no |\n"
+            "| 2 | MC-2 | PENDING REPAIR (RR-2) | no |\n"
+        )
+
+        quiet(self.p.reconcile_deferred_state)
+
+        text = report.read_text()
+        self.assertIn("\n- Pending repair: 1\n", text)
+        self.assertIn("\n- Deferred: 1\n", text)
+        # The blank line keeps the table from becoming part of the list item above it.
+        self.assertIn("+ 1 pending-repair + 0 incomplete + 1 deferred\n\n| Entry |", text)
+        self.assertIn("\n- Dispositions: 2 total", text)
+
+    def test_changed_disposition_removes_stale_ratings_from_combined_report(self) -> None:
+        deferred_dir = self.rr_dir / "deferred"
+        deferred_dir.mkdir()
+        make_rr(deferred_dir, "RR-1", "DEFERRED")
+        work = self.rr_dir.parent.parent
+        (work / ".confirmed-bugs.md").write_text(
+            "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n"
+            "| 1 | MC-1 | PENDING REPAIR (RR-1) | no |\n| 2 | CR-2 | REPRODUCED | yes |\n\n"
+            "## Entry 1: Pending\n\n## Entry 2: A request fails\n\nA delayed reply caused a failure.\n"
+        )
+        (work / ".bug-severity.md").write_text("previous classification")
+        (work / "confirmed-bugs.md").write_text("Previous rating: High")
+        quiet(self.p.reconcile_deferred_state)
+        self.assertIn("DEFERRED", (work / ".confirmed-bugs.md").read_text())
+        self.assertFalse((work / ".bug-severity.md").exists())
+        public = (work / "confirmed-bugs.md").read_text()
+        self.assertNotIn("High", public)
+        self.assertIn("## Bug 1: A request fails", public)
 
     def test_only_open_moves_consumed_stays_active(self) -> None:
         consumed = make_rr(self.rr_dir, "RR-1", "CONSUMED")
@@ -3953,6 +4286,8 @@ class TestDeferredMoves(RRDirCase):
 class TestRunLauncherExitCodes(TmpCwd):
     def _pipeline(self, body: str) -> pl.Pipeline:
         (self.tmp / "fake.sh").write_text(body)
+        for script in ("launch_harness_generation.sh", "launch_spec_validation.sh"):
+            (self.tmp / script).write_text(body)
         p = make_pipeline(["t|g|l|r"])
         self.addCleanup(setattr, pl, "LAUNCH_DIR", pl.LAUNCH_DIR)
         pl.LAUNCH_DIR = self.tmp
@@ -3971,6 +4306,81 @@ class TestRunLauncherExitCodes(TmpCwd):
 
     def test_plain_failure_passes_through(self) -> None:
         self.assertEqual(self._launch("exit 7\n"), 7)
+
+    def test_spent_stall_resumes_name_both_ways_on(self) -> None:
+        p = self._pipeline(f"exit {STALL_TIMEOUT_RC}\n")
+        p.run_id = "my-run"
+        p._resource_phase_key = "phase3"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            p._run_launcher("fake.sh", [])
+        self.assertEqual(ctx.exception.code, STALL_TIMEOUT_RC)
+        self.assertIn("automatic session resumes are used up", out.getvalue())
+        self.assertIn("  specular run --run-id=my-run\n", out.getvalue())
+        self.assertIn(
+            "specular run --run-id=my-run --fresh-context --skip-analysis --skip-specgen --skip-harness\n",
+            out.getvalue(),
+        )
+        self.assertIn('See "Resuming a Run" in docs/Usage.md.', out.getvalue())
+
+    def test_phase_time_limit_stops_the_phase_and_names_both_ways_on(self) -> None:
+        # The sleep outlives a stop that reaches only the launcher.
+        p = self._pipeline("sleep 10 &\necho $! > child.pid\nwait\n")
+        p.run_id = "my-run"
+        p._resource_phase_key = "phase2_5"
+        p.phase_time_limits = {"harness": 0.01}  # type: ignore[dict-item]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            p._run_launcher("launch_harness_generation.sh", [])
+        self.assertEqual(ctx.exception.code, pl.PHASE_TIME_LIMIT_RC)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.tmp / "child.pid").read_text()), 0)
+        self.assertIn("The harness phase was stopped at its time limit (--phase-time-limit=harness=", out.getvalue())
+        self.assertIn("  specular run --run-id=my-run\n", out.getvalue())
+        self.assertIn("specular run --run-id=my-run --fresh-context --skip-analysis --skip-specgen\n", out.getvalue())
+
+    def test_phase_time_limit_leaves_other_phases_alone(self) -> None:
+        p = self._pipeline("sleep 0.5\n")
+        for limits, script, args in (
+            ({"harness": 0.001}, "launch_spec_validation.sh", []),
+            ({"validate": 0.001}, "launch_spec_validation.sh", ["--repair"]),
+            ({"validate": 0}, "launch_spec_validation.sh", []),
+        ):
+            with self.subTest(limits=limits, args=args):
+                p.phase_time_limits = limits  # type: ignore[assignment]
+                p._run_launcher(script, args)
+
+    def test_session_change_names_both_ways_on(self) -> None:
+        p = self._pipeline("exit 79\n")
+        p.run_id = "my-run"
+        skips = "--skip-analysis --skip-specgen --skip-harness"
+        go_on = {
+            "": "  specular run --run-id=my-run\n",  # a manual resume goes on in the new session by default
+            "on": "  SPECULAR_RESUME_SESSION_CHECK=off specular run --run-id=my-run\n",
+        }
+        for phase, command in (
+            ("phase3", f"specular run --run-id=my-run --fresh-context {skips}\n"),
+            ("phase1", "specular run --run-id=my-run --fresh-context\n"),
+            ("phase4a", None),  # no single restart point for --fresh-context
+        ):
+            for check in go_on:
+                with self.subTest(phase=phase, check=check):
+                    p._resource_phase_key = phase
+                    out = io.StringIO()
+                    with (
+                        mock.patch.dict(os.environ, {"SPECULAR_RESUME_SESSION_CHECK": check}),
+                        contextlib.redirect_stdout(out),
+                        self.assertRaises(SystemExit) as ctx,
+                    ):
+                        p._run_launcher("fake.sh", [])
+                    self.assertEqual(ctx.exception.code, 79)
+                    self.assertIn("did not continue the recorded session", out.getvalue())
+                    self.assertIn(go_on[check], out.getvalue())
+                    self.assertIn('See "Resuming a Run" in docs/Usage.md.', out.getvalue())
+                    if command is None:
+                        self.assertNotIn("--fresh-context", out.getvalue())
+                    else:
+                        self.assertIn(command, out.getvalue())
 
     def test_rate_limit_is_not_retried_at_whole_phase_scope(self) -> None:
         runs = self.tmp / "runs"
@@ -3994,6 +4404,51 @@ class TestRunLauncherExitCodes(TmpCwd):
         p._run_launcher("fake.sh", [])
         self.assertEqual(captured.read_text().splitlines(), ["1", "2", "81", "91", "4", "work"])
 
+    def test_phase_receives_run_checker_even_with_a_different_ambient_setting(self) -> None:
+        captured = self.tmp / "checker"
+        for flags, ambient, expected in (([], "warpspec", "tlc"), (["--checker=warpspec"], "tlc", "warpspec")):
+            with self.subTest(flags=flags), mock.patch.dict(os.environ, {"SPECULAR_TLC_BACKEND": ambient}):
+                p = self._pipeline(f'echo "$SPECULAR_TLC_BACKEND" > "{captured}"\n')
+                self.assertIsNone(p.parse_args(["--dry-run", *flags]))
+                p._run_launcher("fake.sh", [])
+                self.assertEqual(captured.read_text().strip(), expected)
+
+    def test_phase_keeps_checker_resolved_before_chdir(self) -> None:
+        captured = self.tmp / "selected"
+        binary = self.tmp / "bin/warpspec"
+        binary.parent.mkdir()
+        binary.write_text("#!/bin/sh\necho 'warpspec 0.4.0'\n")
+        binary.chmod(0o755)
+        p = self._pipeline(f'echo "$SPECULAR_TLC_BINARY" > "{captured}"\n')
+        with mock.patch.dict(os.environ, {"PATH": f"bin:{os.environ['PATH']}", "SPECULAR_TLC_BINARY": "/stale"}):
+            self.assertIsNone(p.parse_args(["--checker=warpspec", "sample"]))
+            p.runtime_requirements()
+            work = self.tmp / "spec"
+            work.mkdir()
+            os.chdir(work)
+            self.assertEqual(p.checker_version, "warpspec 0.4.0")
+            p._run_launcher("fake.sh", [])
+        self.assertEqual(captured.read_text().strip(), str(binary))
+
+    def test_statehound_keeps_the_engine_selected_before_chdir(self) -> None:
+        captured = self.tmp / "selected"
+        folder = self.tmp / "bin"
+        folder.mkdir()
+        work = self.tmp / "work"
+        work.mkdir()
+        for path in (folder / "statehound", folder / "everystate", self.tmp / "everystate", work / "everystate"):
+            path.write_text("#!/bin/sh\nexit 0\n")
+            path.chmod(0o755)
+        for override, expected in (("", folder / "everystate"), ("./everystate", self.tmp / "everystate")):
+            p = self._pipeline(f'echo "$STATEHOUND_EVERYSTATE" > "{captured}"\n')
+            with mock.patch.dict(os.environ, {"PATH": f"bin:{os.environ['PATH']}", "STATEHOUND_EVERYSTATE": override}):
+                self.assertIsNone(p.parse_args(["--checker=statehound", "sample"]))
+                p.runtime_requirements()
+                os.chdir(work)
+                p._run_launcher("fake.sh", [])
+                os.chdir(self.tmp)
+            self.assertEqual(captured.read_text().strip(), str(expected))
+
     def test_phase_receives_explicit_tlc_resource_limits(self) -> None:
         captured = self.tmp / "resources"
         p = self._pipeline(
@@ -4013,7 +4468,7 @@ class TestRunLauncherExitCodes(TmpCwd):
         run_dir = self.tmp / "run"
         run_dir.mkdir()
         p = self._pipeline(
-            f'lock_state=$(test -e "/proc/self/fd/$SPECULAR_RUN_LOCK_FD" && printf open)\n'
+            f'lock_state=$(test -e "/dev/fd/$SPECULAR_RUN_LOCK_FD" && printf open)\n'
             f'printf \'%s\\n\' "$PWD" "$SPECULAR_RESOURCE_ROOT" "$SPECULAR_RESOURCE_INVOCATION" '
             f'"$SPECULAR_RESOURCE_PHASE" "$lock_state" > "{captured}"\n'
         )
@@ -4132,6 +4587,50 @@ class TestRunLauncherExitCodes(TmpCwd):
         with self.assertRaises(ProcessLookupError):
             os.kill(phase_pid, 0)
 
+    def test_sigterm_finishes_when_the_group_answers_eperm(self) -> None:
+        # macOS answers EPERM, not ESRCH, while a group's processes have exited but are not
+        # reaped yet. Simulate that for the wait and the final SIGKILL after the phase exits.
+        real_killpg = os.killpg
+
+        def macos_killpg(pgid: int, sig: int) -> None:
+            if sig in (0, signal.SIGKILL):
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            real_killpg(pgid, sig)
+
+        pid_file = self.tmp / "pid"
+        p = self._pipeline(f"trap 'exit 0' TERM\nprintf '%s\\n' $$ > \"{pid_file}\"\nwhile :; do sleep 0.05; done\n")
+        self.addCleanup(setattr, pl, "PHASE_TERMINATION_GRACE_SECONDS", pl.PHASE_TERMINATION_GRACE_SECONDS)
+        pl.PHASE_TERMINATION_GRACE_SECONDS = 0.1
+        stop = threading.Event()
+
+        def terminate() -> None:
+            deadline = time.monotonic() + 30
+            while not pid_file.is_file() or not pid_file.read_text().endswith("\n"):
+                if stop.wait(0.01) or time.monotonic() > deadline:
+                    break
+            if not stop.is_set():
+                os.kill(os.getpid(), signal.SIGTERM)
+
+        sender = threading.Thread(target=terminate)
+        sender.start()
+        try:
+            with mock.patch.object(os, "killpg", macos_killpg), self.assertRaises(SystemExit) as ctx:
+                p._run_launcher("fake.sh", [])
+        finally:
+            stop.set()
+            sender.join()
+        self.assertEqual(ctx.exception.code, 128 + signal.SIGTERM)
+
+    def test_signal_group_counts_eperm_as_still_there(self) -> None:
+        for error, expected in (
+            (None, True),
+            (ProcessLookupError(errno.ESRCH, "No such process"), False),
+            (PermissionError(errno.EPERM, "Operation not permitted"), True),
+        ):
+            with self.subTest(error=error), mock.patch.object(os, "killpg", side_effect=error) as killpg:
+                self.assertIs(pl._signal_group(1234, signal.SIGKILL), expected)
+                killpg.assert_called_once_with(1234, signal.SIGKILL)
+
 
 class TestSingleTargetGuards(TmpCwd):
     def test_empty_name_aborts_before_phases(self) -> None:
@@ -4213,6 +4712,7 @@ class TestMainTeeTeardown(TmpCwd):
             "import sys\n"
             f"sys.path.insert(0, {str(SRC)!r})\n"
             "from specular import pipelinelib as pl\n"
+            "pl.runtime.preflight = lambda *a, **kw: None  # no real agent in this tee driver\n"
             f"{patch}\n"
             f"sys.exit(pl.main({args!r}))\n"
         )
@@ -4401,15 +4901,18 @@ class TestMainTeeTeardown(TmpCwd):
         log_text = (self.tmp / ".specular-output" / "pipeline.log").read_text()
         self.assertIn("injected index failure", log_text)
 
-    @unittest.skipUnless(os.name == "posix", "surrogateescaped paths are a POSIX behavior")
     def test_terminal_guide_preserves_undecodable_path_bytes(self) -> None:
         raw_cwd = os.fsencode(self.tmp) + b"/bad-\xff"
-        os.mkdir(raw_cwd)
+        try:
+            os.mkdir(raw_cwd)
+        except OSError as error:
+            self.skipTest(f"the file system refuses a non-UTF-8 file name: {error}")
         driver = self.tmp / "byte-driver.py"
         driver.write_text(
             "import sys\n"
             f"sys.path.insert(0, {str(SRC)!r})\n"
             "from specular import pipelinelib as pl\n"
+            "pl.runtime.preflight = lambda *a, **kw: None\n"
             "pl.Pipeline.main = lambda self: 0\n"
             "raise SystemExit(pl.main(['--no-isolate', 't|g|l|r']))\n"
         )
@@ -4469,7 +4972,7 @@ class TestMainTeeTeardown(TmpCwd):
         run_index = (run / "index.md").read_text()
         target_index = (run / "t" / ".specular-output" / "index.md").read_text()
         self.assertIn(
-            "| t | [Open results](t/.specular-output/index.md) | Not available | Not available |",
+            "| t | [Open results](t/.specular-output/index.md) | Not available |",
             run_index,
         )
         self.assertIn("- Final summary: Not available", run_index)

@@ -105,6 +105,7 @@ _VOLATILE = (
     "ADAPTER_PROVIDER_PID_FILE",
     "ADAPTER_READY_FILE",
     "ADAPTER_WAIT_SECONDS",
+    "ADAPTER_LINGER_SECONDS",
     "SPECULAR_RUN_LOCK_FD",
 )
 
@@ -124,8 +125,19 @@ class AdapterRun(TypedDict):
     resumeenv: str
     bgtasksenv: str
     cursor_mcp: str
+    agy_mcp: str
     stdin: str | None
     base: Path
+
+
+def failing_sink(case: unittest.TestCase) -> tuple[Path, int]:
+    """A path that opens for writing but fails every write, on Linux and macOS alike: the write end of
+    a pipe whose read end is closed, so writes fail with EPIPE. A child process needs the fd in pass_fds;
+    without it, opening the path fails instead of writing to it."""
+    read_fd, write_fd = os.pipe()
+    os.close(read_fd)
+    case.addCleanup(os.close, write_fd)
+    return Path(f"/dev/fd/{write_fd}"), write_fd
 
 
 class AdapterCase(unittest.TestCase):
@@ -161,6 +173,10 @@ class AdapterCase(unittest.TestCase):
             ]
         if name == "opencode":
             lines += [
+                'if [[ "${1:-}" == "--version" ]]; then',
+                '  printf "%s\\n" "${OPENCODE_VERSION_TEXT-1.14.48}"',
+                '  exit "${OPENCODE_VERSION_EXIT:-0}"',
+                "fi",
                 # System-prompt staging: copy the last config `instructions` file
                 # while it exists (the adapter removes it after the CLI exits).
                 'if [[ -n "${ADAPTER_INSTRUCTIONS_FILE:-}" ]]; then',
@@ -178,6 +194,14 @@ class AdapterCase(unittest.TestCase):
                 'plugin=""; prev=""; for arg in "$@"; do [[ "$prev" == "--plugin-dir" ]] && plugin="$arg"; prev="$arg"; done;'
                 ' if [[ -n "$plugin" ]]; then cp "$plugin/mcp.json" "${ADAPTER_CURSOR_MCP_FILE:-/dev/null}"; fi;'
                 ' [[ -d .cursor ]] && echo "workspace .cursor" >&2'
+            )
+        if name == "agy":
+            # The MCP servers of the temporary plugin the adapter passes with --add-dir.
+            lines.append(
+                'prev=""; for arg in "$@"; do if [[ "$prev" == "--add-dir" ]]; then'
+                ' f="$arg/.agents/plugins/specular/mcp_config.json";'
+                ' [[ -f "$f" ]] && cp "$f" "${ADAPTER_AGY_MCP_FILE:-/dev/null}"; fi; prev="$arg"; done;'
+                ' [[ -d .agents ]] && echo "workspace .agents" >&2'
             )
         if name == "codex":
             lines += [
@@ -237,6 +261,8 @@ class AdapterCase(unittest.TestCase):
             ]
         if name == "pi":
             lines += [
+                'printf "%s\\n" "${PI_CODING_AGENT_DIR-<unset>}" "${PI_CODING_AGENT_SESSION_DIR-<unset>}"'
+                ' > "${ADAPTER_PI_DIRS_FILE:-/dev/null}"',
                 'if [[ -n "${ADAPTER_PI_SESSION_FIXTURE:-}" ]]; then',
                 '  mkdir -p "$TMPDIR/pi-subagent-session-test/run-0"',
                 '  cp "$ADAPTER_PI_SESSION_FIXTURE" "$TMPDIR/pi-subagent-session-test/run-0/session.jsonl"',
@@ -252,6 +278,8 @@ class AdapterCase(unittest.TestCase):
             "fi",
         ]
         lines.append(f"cat {json.dumps(str(fixture))}")
+        # Keep working after the output, as one process, so only stopping it ends the stream.
+        lines.append('if [[ -n "${ADAPTER_LINGER_SECONDS:-}" ]]; then exec sleep "$ADAPTER_LINGER_SECONDS"; fi')
         lines.append('exit "${ADAPTER_EXIT_CODE:-0}"')
         stub = bindir / name
         stub.write_text("\n".join(lines) + "\n")
@@ -278,6 +306,7 @@ class AdapterCase(unittest.TestCase):
         record_extra: bool = False,
         timeout: float | None = None,
         run_dir: Path | None = None,
+        pass_fds: tuple[int, ...] = (),
     ) -> AdapterRun:
         base = run_dir or self.sandbox()
         bindir = base / "bin"
@@ -298,6 +327,7 @@ class AdapterCase(unittest.TestCase):
             "ADAPTER_RESUME_ENV_FILE": base / "resumeenv.txt",
             "ADAPTER_BG_TASKS_ENV_FILE": base / "bgtasksenv.txt",
             "ADAPTER_CURSOR_MCP_FILE": base / "cursor_mcp.json",
+            "ADAPTER_AGY_MCP_FILE": base / "agy_mcp.json",
             "ADAPTER_STDIN_FILE": base / "stdin.txt",
         }
         env = {k: v for k, v in os.environ.items() if k not in _VOLATILE}
@@ -309,7 +339,9 @@ class AdapterCase(unittest.TestCase):
             env["PATH"] = "/usr/bin:/bin"
         env.update({k: str(v) for k, v in record.items()})
         env.update(env_extra or {})
-        proc = subprocess.run(cmd + flags, cwd=str(base), env=env, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(
+            cmd + flags, cwd=str(base), env=env, capture_output=True, text=True, timeout=timeout, pass_fds=pass_fds
+        )
 
         def read(p: Path) -> str | None:
             return p.read_text() if p.exists() else None
@@ -329,9 +361,16 @@ class AdapterCase(unittest.TestCase):
             "resumeenv": (read(record["ADAPTER_RESUME_ENV_FILE"]) or "").strip(),
             "bgtasksenv": (read(record["ADAPTER_BG_TASKS_ENV_FILE"]) or "").strip(),
             "cursor_mcp": read(record["ADAPTER_CURSOR_MCP_FILE"]) or "",
+            "agy_mcp": read(record["ADAPTER_AGY_MCP_FILE"]) or "",
             "stdin": read(record["ADAPTER_STDIN_FILE"]),
             "base": base,
         }
+
+    def unwritable_log(self, base: Path) -> Path:
+        """A log path that cannot be created, even by root: its parent is a regular file."""
+        parent = base / "not-a-directory"
+        parent.write_text("")
+        return parent / "out.log"
 
     def with_prompt_file(self, base: Path, text: str = "the prompt\n") -> str:
         p = base / "prompt.md"
@@ -412,7 +451,7 @@ class AdapterCase(unittest.TestCase):
             self.assertTrue(acquired, "provider process group did not release the run lock")
         finally:
             if adapter is not None:
-                with contextlib.suppress(ProcessLookupError):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(adapter.pid, signal.SIGKILL)
                 if adapter.poll() is None:
                     with contextlib.suppress(subprocess.TimeoutExpired):

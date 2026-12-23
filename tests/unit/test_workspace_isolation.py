@@ -522,6 +522,60 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
 
         self.assertEqual(resumed._manual_launch_cwd, launch_cwd.resolve())
 
+    def test_attach_may_change_the_silence_timeout_and_later_attaches_keep_it(self) -> None:
+        root = self.tmp()
+        first = self._pipeline(["--run-id=silence", "--silence-timeout=0", "foo|o/r|Go|ref"], root)
+        self._seed_active_turn(first)
+        assert first.run_dir is not None
+        self.assertEqual(resumelib.load_configuration(first.run_dir)["silence_timeout"], 0)
+
+        restored = pl.Pipeline()
+        self.assertIsNone(restored.parse_args(["--run-id=silence"]))
+        self.assertIsNone(restored.resolve_run_dir())
+        self.assertEqual(restored.silence_timeout, 0)
+
+        changed = pl.Pipeline()
+        self.assertIsNone(changed.parse_args(["--run-id=silence", "--silence-timeout=30"]))
+        self.assertIsNone(changed.resolve_run_dir())
+        self.assertEqual(changed.silence_timeout, 30)
+
+        later = pl.Pipeline()
+        self.assertIsNone(later.parse_args(["--run-id=silence"]))
+        self.assertIsNone(later.resolve_run_dir())
+        self.assertEqual(later.silence_timeout, 30)
+
+    def test_attach_keeps_the_phase_time_limits_or_replaces_all_of_them(self) -> None:
+        root = self.tmp()
+        first = self._pipeline(
+            ["--run-id=limits", "--phase-time-limit=harness=120,validate=600", "foo|o/r|Go|ref"], root
+        )
+        self._seed_active_turn(first)
+
+        def attach(*options: str) -> tuple[int | None, dict[str, int]]:
+            p = pl.Pipeline()
+            self.assertIsNone(p.parse_args(["--run-id=limits", *options]))
+            return p.resolve_run_dir(), p.phase_time_limits
+
+        self.assertEqual(attach(), (None, {"harness": 120, "validate": 600}))
+        self.assertEqual(attach("--phase-time-limit=harness=200"), (None, {"harness": 200}))
+        self.assertEqual(attach(), (None, {"harness": 200}))
+        # A wrong name is refused before --fresh-context drops the unfinished conversation.
+        self.assertEqual(attach("--fresh-context", "--phase-time-limit=main=5")[0], 1)
+        self.assertEqual(attach(), (None, {"harness": 200}))
+        # So it is on a run without a saved configuration to restore.
+        assert first.run_dir is not None
+        resumelib.config_path(first.run_dir).unlink()
+        self.assertEqual(attach("--fresh-context", "--phase-time-limit=main=5")[0], 1)
+
+    def test_attach_through_the_environment_accepts_the_phases_of_the_saved_run(self) -> None:
+        root = self.tmp()
+        first = self._pipeline(["--run-id=ambient", "--orchestration=single-session", "foo|o/r|Go|ref"], root)
+        for value, code in (("main=60", None), ("harness=60", 1)):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"SPECULAR_RUN_DIR": str(first.run_dir)}):
+                p = pl.Pipeline()
+                self.assertIsNone(p.parse_args([f"--phase-time-limit={value}", "foo|o/r|Go|ref"]))
+                self.assertEqual(p.resolve_run_dir(), code)
+
     def test_fresh_context_restores_omitted_run_config_and_allows_override(self) -> None:
         root = self.tmp()
         first = self._pipeline(
@@ -835,7 +889,30 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
             self.assertEqual(contender.resolve_run_dir(acquire_lock=True), 1)
 
         self.assertIn("wait for it to finish or terminate it manually", err.getvalue())
+        assert running.run_dir is not None
+        self.assertIn("Unfinished code_analysis for foo", err.getvalue())
+        self.assertIn(str(running.run_dir / "foo/.specular-output/agent.log"), err.getvalue())
+        self.assertIn(str(running.run_dir / "pipeline.log"), err.getvalue())
         self.assertEqual(resumelib.active_entries(running.run_dir), before)
+
+    def test_lock_conflict_still_reported_without_process_or_checkpoint_details(self) -> None:
+        root = self.tmp()
+        running = self._pipeline(["--run-id=locked", "foo|o/r|Go|ref"], root)
+        running._acquire_run_lock()
+        self.addCleanup(running._release_run_lock)
+        assert running.run_dir is not None
+        (resumelib.active_dir(running.run_dir) / "broken.json").write_text("{")
+        contender = pl.Pipeline()
+        self.assertIsNone(contender.parse_args(["--run-id=locked"]))
+        err = io.StringIO()
+        with (
+            mock.patch.object(resumelib, "_run_lock_holders", side_effect=PermissionError),
+            contextlib.redirect_stderr(err),
+        ):
+            self.assertEqual(contender.resolve_run_dir(acquire_lock=True), 1)
+        self.assertIn("live phase or agent", err.getvalue())
+        self.assertIn(str(running.run_dir / "pipeline.log"), err.getvalue())
+        self.assertNotIn("Lock holder PID", err.getvalue())
 
     def test_live_inherited_run_lock_blocks_attach_after_dispatcher_closes(self) -> None:
         root = self.tmp()
@@ -867,11 +944,16 @@ class TestRunMetaAndAttach(EnvIsolatedCase):
         contender = pl.Pipeline()
         self.assertIsNone(contender.parse_args(["--run-id=orphaned"]))
         err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        # An unrelated open of run.lock must not be reported as a holder.
+        lock = resumelib.resume_dir(running.run_dir) / "run.lock"
+        with lock.open("rb"), contextlib.redirect_stderr(err):
             self.assertEqual(contender.resolve_run_dir(acquire_lock=True), 1)
 
         self.assertIn("live phase or agent", err.getvalue())
         self.assertIn("terminate it manually", err.getvalue())
+        if sys.platform in ("linux", "darwin"):
+            self.assertIn(f"Lock holder PID {child.pid} (process age ", err.getvalue())
+            self.assertNotIn(f"Lock holder PID {os.getpid()} ", err.getvalue())
         self.assertEqual(resumelib.active_entries(running.run_dir), before)
 
         child.terminate()
@@ -1649,6 +1731,80 @@ class TestMonitorLine(EnvIsolatedCase):
                     os.environ.pop("SPECULAR_RUN_DIR", None)
                 ws = phaselib.Workspace(["foo"])
                 self.assertIsNone(phaselib.CodeAnalysisPhase().monitor_line(ws))
+
+
+# lsof and ps output recorded on macOS: PID 227 holds the lock on fd 3 and also
+# opened the file without it on fd 4; PID 229 inherited the lock.
+LSOF = "p227\nf3\nG0x4003;0x3\nD0x100000e\ni98813063\nf4\nG0x1;0x2\nD0x100000e\ni98813063\np229\nf3\nG0x4003;0x1\nD0x100000e\ni98813063\n"
+PS = "  227 00:19\n  229 07-15:29:08\n"
+LOCK = os.stat_result((0o100600, 98813063, 0x100000E, 1, 501, 20, 0, 0, 0, 0))
+
+
+class TestMacosRunLockHolders(unittest.TestCase):
+    def holders(
+        self, lsof: str | BaseException = LSOF, ps: str | BaseException = PS
+    ) -> tuple[list[str], list[list[str]]]:
+        calls: list[list[str]] = []
+
+        def run(argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+            calls.append(argv)
+            output = lsof if Path(argv[0]).name == "lsof" else ps
+            if isinstance(output, BaseException):
+                raise output
+            return subprocess.CompletedProcess(argv, 0, output, "")
+
+        with mock.patch.object(subprocess, "run", side_effect=run):
+            return resumelib._macos_run_lock_holders(LOCK, Path("/runs/r/.resume/run.lock")), calls
+
+    def test_lists_each_process_holding_the_lock_once(self) -> None:
+        holders, calls = self.holders()
+        self.assertEqual(
+            holders,
+            ["Lock holder PID 227 (process age 0:00:19)", "Lock holder PID 229 (process age 7 days, 15:29:08)"],
+        )
+        self.assertEqual(calls[0][-2:], ["--", "/runs/r/.resume/run.lock"])
+        self.assertEqual(calls[1][-2:], ["-p", "227,229"])
+
+    def test_skips_opens_without_the_lock_and_other_files(self) -> None:
+        lsof = (
+            "p300\nf5\nG0x1;0x2\nD0x100000e\ni98813063\n"
+            "p301\nf3\nG0x4003;0x1\nD0x100000e\ni11\n"
+            "p302\nf3\nG0x4003;0x1\nD0x200000e\ni98813063\n"
+            "p303\nf3\nD0x100000e\ni98813063\n"
+            "pabc\nf3\nG0x4003;0x1\nD0x100000e\ni98813063\n"
+        )
+        holders, calls = self.holders(lsof=lsof)
+        self.assertEqual(holders, [])
+        self.assertEqual(len(calls), 1)
+
+    def test_lists_nothing_when_lsof_fails(self) -> None:
+        for failure in (
+            FileNotFoundError("lsof"),
+            subprocess.TimeoutExpired("lsof", 2),
+            "lsof: WARNING: can't stat() file system\n",
+        ):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.holders(lsof=failure)[0], [])
+
+    def test_lists_pids_without_age_when_ps_fails(self) -> None:
+        for failure in (OSError("ps"), subprocess.TimeoutExpired("ps", 2), "", "  227 bad\n"):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.holders(ps=failure)[0], ["Lock holder PID 227", "Lock holder PID 229"])
+
+    def test_elapsed_seconds(self) -> None:
+        for etime, seconds in (("00:19", 19), ("59:59", 3599), ("1:02:03", 3723), ("07-15:29:08", 660548)):
+            with self.subTest(etime=etime):
+                self.assertEqual(resumelib._elapsed_seconds(etime), seconds)
+
+    def test_run_lock_details_reads_the_run_lock_on_macos(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys, "platform", "darwin"):
+            run_dir = Path(tmp)
+            holders, calls = self.holders()
+            with mock.patch.object(resumelib, "_macos_run_lock_holders", return_value=holders) as macos:
+                details = resumelib.run_lock_details(run_dir, LOCK)
+        macos.assert_called_once_with(LOCK, resumelib.resume_dir(run_dir) / "run.lock")
+        self.assertIn("\n  Lock holder PID 229 (process age 7 days, 15:29:08)", details)
+        self.assertIn(f"\n  Pipeline log {run_dir / 'pipeline.log'}", details)
 
 
 if __name__ == "__main__":

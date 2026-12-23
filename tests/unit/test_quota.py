@@ -121,6 +121,34 @@ class TestWaitForQuota(unittest.TestCase):
         self.assertIn(quota.no_check_reason(UNCHECKED), logs[0])
 
 
+class TestClaudeCompatibleCli(unittest.TestCase):
+    def test_claude_code_check_runs_only_for_claude(self) -> None:
+        for command, checked in (("", True), ("claude", True), ("mycli", False), ("/opt/bin/claude", False)):
+            with self.subTest(command=command), mock.patch.dict(os.environ, {"SPECULAR_CLAUDE_COMMAND": command}):
+                self.assertIs(quota.check_for_agent("claude-code") is quota.claude_quota, checked)
+                self.assertIs("SPECULAR_CLAUDE_COMMAND" in quota.no_check_reason("claude-code"), not checked)
+
+    def test_other_agents_keep_their_checks(self) -> None:
+        with mock.patch.dict(os.environ, {"SPECULAR_CLAUDE_COMMAND": "mycli", "SPECULAR_COPILOT_QUOTA": "on"}):
+            self.assertIs(quota.check_for_agent("agy"), quota.agy_quota)
+            self.assertIs(quota.check_for_agent("copilot-cli"), quota.copilot_quota)
+
+    def test_compatible_cli_waits_the_fallback_after_a_rate_limit(self) -> None:
+        check = fake_check()
+        sleeps: list[float] = []
+        logs: list[str] = []
+        with (
+            mock.patch.dict(os.environ, {"SPECULAR_CLAUDE_COMMAND": "mycli"}),
+            mock.patch.dict(quota.QUOTA_CHECKS, {"claude-code": check}),
+        ):
+            wait("claude-code", sleeps, logs)
+            self.assertEqual((sleeps, logs), ([], []))
+            wait("claude-code", sleeps, logs, reactive=True)
+        check.assert_not_called()
+        self.assertEqual(sleeps, [quota.RATE_LIMIT_FALLBACK_SECONDS])
+        self.assertIn("SPECULAR_CLAUDE_COMMAND names another CLI", logs[0])
+
+
 class TestThresholdAliases(unittest.TestCase):
     def test_thresholds_can_be_named_by_window_length(self) -> None:
         s = sl.Scheduler()
@@ -148,7 +176,7 @@ class TestCallSites(unittest.TestCase):
 
     def test_rate_limit_wait_uses_a_registered_agents_check(self) -> None:
         phase = phaselib.Phase()
-        phase._rate_limit_agent = AGENT
+        phase._agent = AGENT
         with (
             mock.patch.dict(quota.QUOTA_CHECKS, {AGENT: fake_check()}),
             mock.patch.object(quota, "wait_for_quota") as waited,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -12,8 +13,10 @@ from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
+from adapters.harness import failing_sink
+
 from specular import progress
-from specular.adapters.utils.event_stream import parse_events, stream_events
+from specular.adapters.utils.event_stream import last_output_path, parse_events, stream_events
 from specular.adapters.utils.text import readable, summary, tool_summary
 
 
@@ -165,6 +168,24 @@ class TestProgressParsing(unittest.TestCase):
                 log.read_text(),
                 "Split word  \n# Heading\n\n- **bold**  \nreading src/main.py\nrepeatrepeat\ntail\n",
             )
+
+    def test_heartbeats_do_not_count_as_agent_output(self) -> None:
+        heartbeat = {"type": "tool_progress", "tool_name": "Bash", "elapsed_time_seconds": 30, "heartbeat": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "agent.log"
+            last_output = last_output_path(log)
+
+            stream_events("claude-code", root / "agent.activity.jsonl", log, [b'{"type":"user"}\n'])
+            self.assertFalse(last_output.exists())  # only the phase runner creates it
+
+            last_output.touch()
+            os.utime(last_output, (0, 0))
+            stream_events("claude-code", root / "agent.activity.jsonl", log, [json.dumps(heartbeat).encode() + b"\n"])
+            self.assertEqual(last_output.stat().st_mtime, 0)
+
+            stream_events("claude-code", root / "agent.activity.jsonl", log, [b'{"type":"user"}\n'])
+            self.assertGreater(last_output.stat().st_mtime, 0)
 
     def test_opencode_step_cost_does_not_require_token_usage(self) -> None:
         record = {"type": "step_finish", "sessionID": "ses_cost", "part": {"cost": 0.5}}
@@ -322,8 +343,8 @@ class TestProgressParsing(unittest.TestCase):
             )
             self.assertEqual(log.read_text(), "live ")
 
-    @unittest.skipUnless(Path("/dev/full").exists(), "requires /dev/full")
     def test_raw_sink_failure_drains_source_and_preserves_readable_log(self) -> None:
+        sink, _ = failing_sink(self)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             log = root / "agent.log"
@@ -340,7 +361,7 @@ class TestProgressParsing(unittest.TestCase):
 
             stderr = io.StringIO()
             with contextlib.redirect_stderr(stderr):
-                status = stream_events("copilot-json", Path("/dev/full"), log, source())
+                status = stream_events("copilot-json", sink, log, source())
 
             self.assertTrue(drained)
             self.assertFalse(status.activity_ok)

@@ -22,6 +22,8 @@ Options:
   --help                Show this help
 """
 
+from __future__ import annotations
+
 import contextlib
 import hashlib
 import json
@@ -36,8 +38,10 @@ from pathlib import Path
 from typing import IO, Any
 
 if __package__:
+    from .utils.claude_command import claude_command, runs_claude_code
     from .utils.claude_usage import invocation_usage, restored_totals, session_transcript
     from .utils.event_stream import stream_events
+    from .utils.final_answer import save_answer
     from .utils.policy import (
         POLICY_BLOCKED_RC,
         final_diagnostic_has_policy_block,
@@ -45,13 +49,20 @@ if __package__:
         looks_policy_blocked,
         refusal_policy_block,
     )
-    from .utils.resume import ResumeStateError, capture_session_id, read_session_id
+    from .utils.resume import (
+        SESSION_CHANGED_RC,
+        ResumeStateError,
+        SessionChangedError,
+        capture_session_id,
+        read_session_id,
+    )
     from .utils.run_lock import inherited_run_lock_fds
     from .utils.sandbox import wrap as _maybe_wrap_sandbox
     from .utils.switches import on as switch_on
     from .utils.text import failure_reason
     from .utils.transient import (
         AUTH_REFRESH_FAILURE_RC,
+        STALL_TIMEOUT_RC,
         TRANSIENT_FAILURE_RC,
         final_diagnostic_has_auth_refresh_failure,
         final_diagnostic_has_transient_failure,
@@ -59,12 +70,14 @@ if __package__:
         looks_transient,
     )
 else:
+    from utils.claude_command import claude_command, runs_claude_code  # type: ignore[import-not-found, no-redef]
     from utils.claude_usage import (  # type: ignore[import-not-found, no-redef]
         invocation_usage,
         restored_totals,
         session_transcript,
     )
     from utils.event_stream import stream_events  # type: ignore[import-not-found, no-redef]
+    from utils.final_answer import save_answer  # type: ignore[import-not-found, no-redef]
     from utils.policy import (  # type: ignore[import-not-found, no-redef]
         POLICY_BLOCKED_RC,
         final_diagnostic_has_policy_block,
@@ -73,7 +86,9 @@ else:
         refusal_policy_block,
     )
     from utils.resume import (  # type: ignore[import-not-found, no-redef]
+        SESSION_CHANGED_RC,
         ResumeStateError,
+        SessionChangedError,
         capture_session_id,
         read_session_id,
     )
@@ -83,6 +98,7 @@ else:
     from utils.text import failure_reason  # type: ignore[import-not-found, no-redef]
     from utils.transient import (  # type: ignore[import-not-found, no-redef]
         AUTH_REFRESH_FAILURE_RC,
+        STALL_TIMEOUT_RC,
         TRANSIENT_FAILURE_RC,
         final_diagnostic_has_auth_refresh_failure,
         final_diagnostic_has_transient_failure,
@@ -393,6 +409,8 @@ _PROJECT_DIR_NAME_VERSION = (2, 1, 234)
 
 
 def _warn_if_project_dir_name_unsupported() -> None:
+    if not runs_claude_code():
+        return
     try:
         out = subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=15, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
@@ -596,7 +614,8 @@ def main(argv: list[str]) -> int:
                 # Fresh fuse per agent run — via the gate's own CLI (like
                 # codex.sh) so the state-file list has exactly one owner.
                 subprocess.run([sys.executable, gate, "reset", gate_work_dir], check=False)
-                hook = {"type": "command", "command": f"python3 {shlex.quote(gate)} claude", "timeout": 60}
+                command = shlex.join([sys.executable, "-I", gate, "claude"])
+                hook = {"type": "command", "command": command, "timeout": 60}
                 settings_path = os.path.join(state_dir, "claude-settings.json")
                 with open(settings_path, "w") as sf:
                     json.dump({**claude_settings, "hooks": {"Stop": [{"hooks": [hook]}]}}, sf, indent=2)
@@ -631,7 +650,7 @@ def main(argv: list[str]) -> int:
         if resume_session_id:
             with contextlib.suppress(Exception):  # accounting must never block the turn
                 restored = restored_totals(os.environ["CLAUDE_CONFIG_DIR"], resume_session_id)
-        cmd = ["claude", "--print", "--dangerously-skip-permissions", "--output-format", output_format]
+        cmd = [claude_command(), "--print", "--dangerously-skip-permissions", "--output-format", output_format]
         # Context-control phases (specular.context_control.CONTEXT_CONTROL_PHASES) get the context tools.
         if os.environ.get("SPECULAR_PHASE") in {"incremental", "main"} and os.environ.get(
             "SPECULAR_CONTEXT_MCP_CONFIG"
@@ -676,6 +695,7 @@ def main(argv: list[str]) -> int:
         activity_failed = False
         stream_failed = False
         stream_resume_failed = False
+        session_changed = False
         stream_terminal_record: object | None = None
         stream_policy_block_error: str | None = None
         stream_plain_policy_block_error: str | None = None
@@ -709,7 +729,7 @@ def main(argv: list[str]) -> int:
                     ).returncode
         except OSError as e:
             spawn_failed = True
-            error = f"claude-code adapter: failed to run claude: {e}\n"
+            error = f"claude-code adapter: failed to run {claude_command()}: {e}\n"
             for path in (capture_path, log_file) if streaming else (capture_path,):
                 with contextlib.suppress(OSError), open(path, "w") as out:
                     out.write(error)
@@ -720,16 +740,25 @@ def main(argv: list[str]) -> int:
                 try:
                     session_capture: Callable[[str], None] | None = None
                     if resume_state:
+                        cli = proc
 
                         def explicit_capture(session_id: str) -> None:
-                            capture_session_id(
-                                resume_state,
-                                adapter="claude-code",
-                                session_id=session_id,
-                                cwd=os.getcwd(),
-                                model=model,
-                                effort=effort,
-                            )
+                            nonlocal session_changed
+                            try:
+                                capture_session_id(
+                                    resume_state,
+                                    adapter="claude-code",
+                                    session_id=session_id,
+                                    cwd=os.getcwd(),
+                                    model=model,
+                                    effort=effort,
+                                )
+                            except SessionChangedError:
+                                # Work in the other session can never be accepted for
+                                # this turn: stop the CLI now and keep draining it.
+                                session_changed = True
+                                cli.terminate()
+                                raise
 
                         session_capture = explicit_capture
                     stream_status = stream_events(
@@ -855,9 +884,10 @@ def main(argv: list[str]) -> int:
         if not streaming:
             try:
                 _extract_log(result, raw_text, log_file)
+                save_answer(Path(log_file), str(result.get("result") or "") if result is not None else "")
             except OSError as e:
                 postprocess_failed = True
-                print(f"claude-code adapter: readable log write failed: {e}", file=sys.stderr)
+                print(f"claude-code adapter: readable log or final answer write failed: {e}", file=sys.stderr)
         try:
             _extract_usage(
                 result,
@@ -871,6 +901,8 @@ def main(argv: list[str]) -> int:
             postprocess_failed = True
             print(f"claude-code adapter: usage write failed: {e}", file=sys.stderr)
 
+        if session_changed:
+            return SESSION_CHANGED_RC
         if stream_resume_failed or resume_postprocess_failed:
             return 1
         if rate_limited:
@@ -896,8 +928,8 @@ def main(argv: list[str]) -> int:
             reason = "" if spawn_failed else _failure_reason(result, plain_tail, plain_tail_lines, log_file, raw_json)
             if reason:
                 print(f"claude-code adapter: CLI exited with status {cli_rc}: {reason}", file=sys.stderr)
-            # Both are Specular retry contracts, never native CLI passthroughs.
-            return 1 if cli_rc in (TRANSIENT_FAILURE_RC, AUTH_REFRESH_FAILURE_RC) else cli_rc
+            # Retry contracts are normalized by adapters, never native CLI passthroughs.
+            return 1 if cli_rc in (TRANSIENT_FAILURE_RC, AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC) else cli_rc
         return 1 if stream_failed or postprocess_failed else 0
     finally:
         if hidden_activity_log is not None:

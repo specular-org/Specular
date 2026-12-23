@@ -1,14 +1,28 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
 
 [project]
-name = "specular"
-version = "1.6.0"
+name = "specular-cli"
+version = "1.7.1"
 description = "Specular: a framework for finding deep bugs in system code using TLA+."
-readme = "README.md"
+readme = "docs/PyPI.md"
 requires-python = ">=3.10"
-license = { file = "LICENSE" }
+dependencies = ["tomli>=2; python_version < '3.11'", "manyan>=0.32.2"]
+license = "Apache-2.0 AND BSD-3-Clause AND CC-BY-4.0"
+license-files = ["LICENSE", "NOTICE*"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS :: MacOS X",
+    "Programming Language :: Python :: 3 :: Only",
+]
+
+[project.urls]
+Homepage = "https://github.com/specular-org/Specular"
+Documentation = "https://github.com/specular-org/Specular/blob/main/docs/Usage.md"
+Issues = "https://github.com/specular-org/Specular/issues"
+Source = "https://github.com/specular-org/Specular"
 
 [project.optional-dependencies]
 dev = [
@@ -22,21 +36,73 @@ dev = [
 
 # The repo-root `specular` launcher is a shim to the same dispatcher.
 [project.scripts]
-specular = "specular.cli:main"
+specular = "specular_cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
-include = ["specular*"]
+# Both archives use the same runtime inputs. Never include the working tree,
+# tool environments, built jars, study repositories or run output wholesale.
+[tool.hatch.build]
+dev-mode-dirs = ["src"]
+include = [
+    "/src/specular_cli/__init__.py",
+    "/src/specular/**/*.py",
+    "/src/specular/adapters/utils/pricing.json",
+    "/src/specular/prompts/**/*.md",
+    "/scripts/exp/scheduler.sh",
+    "/scripts/exp/usage.sh",
+    "/scripts/infra/*.sh",
+    "/scripts/infra/*.py",
+    "/scripts/launch/**/*.sh",
+    "/scripts/launch/sandbox/*.mjs",
+    "/scripts/launch/sandbox/README.md",
+    "/scripts/launch/sandbox/sandbox.default.json",
+    "/scripts/tlc/*.sh",
+    "/scripts/tlc/backends/*.sh",
+    "/scripts/tlc/*.py",
+    "/scripts/tlc/PrintAvailableProcessors.java",
+    "/scripts/tlc/Replay.java",
+    "/skills/**/*.md",
+    "/skills/**/*.py",
+    "/skills/**/*.sh",
+    "/skills/**/*.tla",
+    "/skills/**/*.cfg",
+    "/skills/**/*.c",
+    "/skills/**/*.h",
+    "/skills/specular-lite/assets/shared.zip",
+    "/tools/cfa/pom.xml",
+    "/tools/cfa/src/main/**/*.java",
+    "/tools/cfa/src/main/**/*.g4",
+    "/tools/inv_checking_tool/requirements.txt",
+    "/tools/spec_analyzer/mcp_server.py",
+    "/tools/spec_analyzer/requirements.txt",
+    "/tools/trace_debugger/mcp_server.py",
+    "/tools/trace_debugger/requirements.txt",
+    "/tools/tlc_tools/mcp_server.py",
+    "/tools/tlc_tools/requirements.txt",
+    "/tools/context_control/requirements.txt",
+    "/tools/context_control/*.py",
+    "/tools/context_control/pi-extension.js",
+    "/tools/tlc_tools/pi-extension.js",
+    "/tools/inv_checking_tool/*.py",
+    "/tools/inv_checking_tool/src/**/*.py",
+    "/tools/spec_analyzer/src/**/*.py",
+    "/tools/trace_debugger/src/**/*.py",
+]
+exclude = ["**/.venv", "**/__pycache__", "**/.git", "**/.specular-output", "/scripts/infra/bundle_lite.py"]
 
-# Ship the externalized agent-prompt templates (markdown) inside the wheel.
-[tool.setuptools.package-data]
-"specular.prompts" = ["**/*.md"]
+# Preserve script-relative paths inside the wheel. Editable installs still use src/.
+[tool.hatch.build.targets.wheel.sources]
+"src/specular_cli" = "specular_cli"
+"src/specular" = "specular_cli/_runtime/src/specular"
+"scripts" = "specular_cli/_runtime/scripts"
+"skills" = "specular_cli/_runtime/skills"
+"tools" = "specular_cli/_runtime/tools"
 
 # mypy gates only the typed migration code; the rest of the repo is untyped.
 [tool.mypy]
 python_version = "3.10"
 strict = true
 files = [
+    "src/specular_cli",
     "src/specular",
     "tests",
 ]
@@ -92,3 +158,7 @@ docstring-code-format = true
 testpaths = ["tests"]
 # A hung test dumps every thread's stack instead of only hitting the CI job timeout.
 faulthandler_timeout = 300
+markers = [
+    "linux_only(reason): tests behavior that exists only on Linux, such as bubblewrap, pidfd or /proc; skipped on other platforms",
+    "macos_only(reason): tests behavior that exists only on macOS, such as the missing GNU timeout warning; skipped on other platforms",
+]

@@ -25,6 +25,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from specular import quota
 from specular import schedulerlib as sl
@@ -237,6 +238,18 @@ class TestLoadQueue(Base):
                     s.load_queue()
                 self.assertEqual(cm.exception.code, 1)
                 self.assertEqual(s.lines[-1], f"Queue line 3: scheduler-reserved flag {flag}")
+
+    def test_unsafe_target_name_rejected(self) -> None:
+        for name in ("../escape", "a/b", "/abs/path", ".."):
+            with self.subTest(name=name):
+                s = self.sched()
+                qf = self.tmp() / "tasks.queue"
+                qf.write_text(f"ok|g/h|Go|r\n{name}|g/h|Go|r\n")
+                s.queue_file = str(qf)
+                with self.assertRaises(SystemExit) as cm:
+                    s.load_queue()
+                self.assertEqual(cm.exception.code, 1)
+                self.assertEqual(s.lines[-1], f"Queue line 2: unsafe target name {name!r}")
 
     def test_similar_queue_flag_is_not_reserved(self) -> None:
         s = self.load("a|g/h|Go|r\t--run-id-suffix=shared\n")
@@ -543,7 +556,7 @@ class TestSetupTask(WorkerBase):
         qf = self.tmp() / "tasks.queue"
         qf.write_text("footest|foo/bar|Go|r\n")
         s.queue_file = str(qf)
-        with self.assertRaises(SystemExit) as cm:
+        with patch("specular.runtime.preflight"), self.assertRaises(SystemExit) as cm:
             s.main()
         self.assertEqual(cm.exception.code, 128)
         self.assertFalse((Path(s.log_dir) / "status" / "0").exists())
@@ -562,6 +575,32 @@ class TestSetupTask(WorkerBase):
         setup_lines = [ln for ln in s.lines if ln.startswith(("CLONE", "DRY-RUN: git"))]
         self.assertEqual(setup_lines, [])
         self.assertFalse((root / "case-studies" / "footest").exists())
+
+    def test_fresh_context_uses_worker_arguments_and_waits_for_clone(self) -> None:
+        root = self.root('printf "%s\\n" "$@"\n')
+        s = self.sched()
+        s.run_id = "batch"
+        s.max_turns = 7
+        guidance = root / "scope with spaces.md"
+        guidance.write_text("scope")
+        s.prompt_file = str(guidance)
+        artifact = root / "case-studies/one/artifact/repo"
+        queue = root / "queue"
+        queue.write_text(f"one|org/repo|Go|r\t--fresh-context --artifact={artifact}\n")
+        s.queue_file = str(queue)
+        with (
+            patch("specular.runtime.preflight") as check,
+            patch.object(s, "setup_task", side_effect=lambda _: self.seed_repo(root, "one", "repo")),
+            patch.object(s, "main_loop", side_effect=lambda: s.run_task(0)),
+        ):
+            self.assertEqual(s.main(), 0)
+        check.assert_called_once()
+        args = Path(s.log_dir, "1-one.log").read_text().splitlines()
+        self.assertEqual(args, s.task_args(0))
+        self.assertIn("--run-id=batch-1-one", args)
+        self.assertIn("--fresh-context", args)
+        self.assertIn(f"--guidance={guidance}", args)
+        self.assertIn("--max-turns=7", args)
 
 
 class TestRunTask(WorkerBase):
@@ -629,6 +668,26 @@ class TestRunTask(WorkerBase):
         self.assertRegex(s.lines[-1], r"^FAIL  #1 footest  \(exit=7, \d+s, attempt 1\)$")
         self.assertEqual((Path(s.log_dir) / "status" / "0").read_text(), "failed\n")
         self.assertEqual(s.sleeps, [])
+
+    def test_task_log_open_error_counts_as_failed(self) -> None:
+        root = self.root()
+        self.seed_repo(root, "team/svc", "bar")
+        s = self.sched()
+        self.task(s, "team/svc|foo/bar|Go|r")
+        s.run_task(0)
+        self.assertRegex(s.lines[-1], r"^FAIL  #1 team/svc  \(launch error: FileNotFoundError: ")
+        self.assertEqual((Path(s.log_dir) / "status" / "0").read_text(), "failed\n")
+        self.assertEqual(s.summary(), 1)
+
+    def test_launch_error_counts_as_failed(self) -> None:
+        root = self.root()
+        self.seed_repo(root, "footest", "bar")
+        s = self.sched()
+        self.task(s, "footest|foo/bar|Go|r")
+        with patch("specular.schedulerlib.subprocess.run", side_effect=OSError(24, "Too many open files")):
+            s.run_task(0)
+        self.assertEqual(s.lines[-1], "FAIL  #1 footest  (launch error: OSError: [Errno 24] Too many open files)")
+        self.assertEqual((Path(s.log_dir) / "status" / "0").read_text(), "failed\n")
 
     def test_transient_retries_then_succeeds(self) -> None:
         root = self.root()

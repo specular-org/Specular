@@ -675,7 +675,7 @@ def write_valid_outputs(work: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         module = Path(relative).stem
         path.write_text(f"---- MODULE {module} ----\n====\n" if relative.endswith(".tla") else f"fixture {relative}\n")
-    (work / "spec/findings.json").write_text(json.dumps({"findings": []}))
+    (work / "spec/findings.json").write_text(json.dumps({"workflow_complete": True, "findings": []}))
     (work / "traces").mkdir(exist_ok=True)
     (work / "traces/t.ndjson").write_text("{}\n")
 
@@ -1038,7 +1038,7 @@ def test_has_unfinished_work(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("phase", ["main", "incremental", "spec_validation"])
-@pytest.mark.parametrize("agent", ["claude-code", "codex", "copilot-cli", "cursor-cli", "opencode", "pi"])
+@pytest.mark.parametrize("agent", ["claude-code", "codex", "copilot-cli", "cursor-cli", "opencode", "pi", "agy"])
 def test_adapters_expose_context_tools_to_single_session_phases(tmp_path: Path, phase: str, agent: str) -> None:
     from adapters import harness
 
@@ -1060,6 +1060,8 @@ def test_adapters_expose_context_tools_to_single_session_phases(tmp_path: Path, 
         )
     elif agent == "cursor-cli":
         fixture = json.dumps({"type": "result", "subtype": "success", "result": "ok", "session_id": "s"})
+    elif agent == "agy":
+        fixture = json.dumps({"event": "result", "result": {"conversation_id": "c", "status": "SUCCESS"}})
     case = harness.AdapterCase()
     try:
         observed = case.run_adapter(
@@ -1090,6 +1092,11 @@ def test_adapters_expose_context_tools_to_single_session_phases(tmp_path: Path, 
         servers = json.loads(observed["cursor_mcp"] or "{}").get("mcpServers", {})
         assert ("specular_context" in servers) is wired
         assert "workspace .cursor" not in observed["stderr"]
+    elif agent == "agy":
+        # The servers of the temporary plugin passed with --add-dir.
+        servers = json.loads(observed["agy_mcp"] or "{}").get("mcpServers", {})
+        assert ("specular_context" in servers) is wired
+        assert "workspace .agents" not in observed["stderr"]
     else:
         extension = str(Path(runner.ROOT) / "tools/context_control/pi-extension.js")
         assert (extension in argv) is wired
@@ -1330,7 +1337,7 @@ def handoff_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[single
     for relative in output_contract.REQUIRED_FILES:
         (work / relative).parent.mkdir(parents=True, exist_ok=True)
         (work / relative).write_text(f"fixture {relative}\n")
-    (work / "spec/findings.json").write_text(json.dumps({"findings": []}))
+    (work / "spec/findings.json").write_text(json.dumps({"workflow_complete": True, "findings": []}))
     (work / "traces").mkdir()
     (work / "traces/t.ndjson").write_text("{}\n")
 

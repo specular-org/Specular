@@ -36,7 +36,7 @@ class LiteSkillTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.installed = self.root / "installed skill"
         shutil.copytree(SKILL, self.installed, ignore=shutil.ignore_patterns("__pycache__"))
         self.cache = self.root / "cache"
@@ -150,7 +150,6 @@ class LiteSkillTests(unittest.TestCase):
             self.prepare.ensure_tla2tools()
         self.assertEqual(list(self.cache.iterdir()), [])
 
-    @unittest.skipUnless(os.name == "posix", "fixture uses a POSIX executable")
     def test_java_override_resolves_and_validates_the_executable_used_later(self) -> None:
         bin_dir = self.root / "java bin"
         bin_dir.mkdir()
@@ -172,7 +171,6 @@ class LiteSkillTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn('version "21.', result.stderr)
 
-    @unittest.skipUnless(os.name == "posix", "fixture uses a POSIX executable")
     def test_invalid_java_override_does_not_fall_back_to_a_download(self) -> None:
         java = self.root / "old-java"
         java.write_text("#!/bin/sh\necho 'openjdk version \"17.0.1\"' >&2\n")
@@ -186,7 +184,6 @@ class LiteSkillTests(unittest.TestCase):
             ):
                 self.prepare.ensure_java()
 
-    @unittest.skipUnless(os.name == "posix", "fixture uses a POSIX executable")
     def test_missing_java_is_prepared_without_system_install(self) -> None:
         archive = self.root / "jre.tar.gz"
         executable = b"#!/bin/sh\necho 'openjdk version \"21.0.12\"' >&2\n"
@@ -216,7 +213,6 @@ class LiteSkillTests(unittest.TestCase):
         self.assertFalse((self.cache / "shared").exists())
         self.assertFalse((self.cache / "escaped").exists())
 
-    @unittest.skipUnless(os.name == "posix", "symbolic-link fixture")
     def test_jre_symlink_cannot_escape(self) -> None:
         archive = self.root / "bad.tar.gz"
         with tarfile.open(archive, "w:gz") as bundle:
@@ -229,12 +225,11 @@ class LiteSkillTests(unittest.TestCase):
         self.assertFalse((self.cache / "java").exists())
 
 
-@unittest.skipUnless(os.name == "posix", "process fixtures use POSIX executables and signals")
 class LiteRunnerTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.runner = self.root / "tlc.py"
         shutil.copyfile(SKILL / "scripts/tlc.py", self.runner)
         self.java = self.root / "fake java"

@@ -246,12 +246,21 @@ def _is_specular_skills_root(path: Path) -> bool:
     project_section = re.search(r"(?ms)^\[project\]\s*$\n(.*?)(?=^\[|\Z)", project)
     modern_layout = (
         project_section is not None
-        # Accept the current (specular) and pre-rename (specula) project identity.
-        and re.search(r"""(?m)^\s*name\s*=\s*["']specular?["']\s*$""", project_section.group(1)) is not None
+        and re.search(r"""(?m)^\s*name\s*=\s*["'](?:specular-cli|specular?)["']\s*$""", project_section.group(1))
+        is not None
         and 'SKILLS_SOURCE="$PROJECT_ROOT/skills"' in modern_setup
         and any((modern_root / "src" / package / "__init__.py").is_file() for package in ("specular", "specula"))
     )
     if modern_layout:
+        return True
+
+    if (
+        modern_root.name == "_runtime"
+        and modern_root.parent.name == "specular_cli"
+        and (modern_root.parent / "__init__.py").is_file()
+        and (modern_root / "src/specular/skill_install.py").is_file()
+        and (modern_root / "scripts/infra/setup.sh").is_file()
+    ):
         return True
 
     try:

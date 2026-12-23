@@ -29,6 +29,10 @@
 
 set -euo pipefail
 
+if [[ -n "${SPECULAR_PYTHON:-}" ]]; then
+  python3() { "$SPECULAR_PYTHON" -I "$@"; }
+fi
+
 PROMPT=""
 PROMPT_FILE=""
 MAX_TURNS=""
@@ -45,7 +49,9 @@ PLAIN_POLICY_DIAGNOSTIC_RC=77  # Internal event-stream candidate; never returned
 TRANSIENT_FAILURE_RC=74  # Keep in sync with src/specular/adapters/utils/transient.py.
 AUTH_REFRESH_FAILURE_RC=72  # Keep in sync with src/specular/adapters/utils/transient.py.
 PLAIN_TRANSIENT_DIAGNOSTIC_RC=78  # Internal event-stream candidate; never returned to the runner.
-RESUME_STATE_FAILURE_RC=79  # Internal event-stream integrity failure; never returned to the runner.
+SESSION_CHANGED_RC=79  # The CLI continued another session; keep in sync with src/specular/adapters/utils/resume.py.
+RESUME_STATE_ERROR_RC=80  # Internal event-stream integrity failure; never returned to the runner. Keep in sync with resume.py.
+STALL_TIMEOUT_RC=81  # Adapter watchdog stall contract; never a native passthrough. Keep in sync with transient.py.
 
 for arg in "$@"; do
   case "$arg" in
@@ -60,7 +66,7 @@ for arg in "$@"; do
     --system-prompt-file=*) system_prompt_file="${arg#*=}"; system_prompt_file_set=true ;;
     --background)    BACKGROUND=true ;;
     --help|-h)
-      sed -n '2,/^$/{ s/^# //; s/^#//; p }' "$0"
+      sed -n '2,/^$/{ s/^# //; s/^#//; p; }' "$0"
       exit 0
       ;;
     *) echo "copilot-cli adapter: unknown option: $arg" >&2; exit 1 ;;
@@ -286,6 +292,7 @@ fi
 ACTIVITY_LOG="${SPECULAR_ACTIVITY_LOG:-}"
 TEMP_ACTIVITY_LOG=""
 USAGE_SESSION_FILE=""
+CLI_PID_FILE=""
 system_prompt_dir=""
 cleanup_temporary_files() {
   if [[ -n "$TEMP_ACTIVITY_LOG" ]]; then
@@ -293,6 +300,9 @@ cleanup_temporary_files() {
   fi
   if [[ -n "$USAGE_SESSION_FILE" ]]; then
     rm -f -- "$USAGE_SESSION_FILE"
+  fi
+  if [[ -n "$CLI_PID_FILE" ]]; then
+    rm -f -- "$CLI_PID_FILE"
   fi
   if [[ -n "$system_prompt_dir" ]]; then
     rm -rf -- "$system_prompt_dir"
@@ -323,7 +333,7 @@ if [[ -n "$system_prompt_file" ]]; then
   fi
 fi
 if [[ -n "$RESUME_STATE" && -z "$ACTIVITY_LOG" ]]; then
-  if ! TEMP_ACTIVITY_LOG="$(mktemp "${TMPDIR:-/tmp}/specular-copilot-activity-XXXXXX.jsonl")"; then
+  if ! TEMP_ACTIVITY_LOG="$(mktemp "${TMPDIR:-/tmp}/specular-copilot-activity-XXXXXX")"; then
     echo "copilot-cli adapter: unable to create temporary activity log for session capture" >&2
     exit 1
   fi
@@ -357,6 +367,13 @@ report_failed_cli() {
     "$SPECULAR_SRC" copilot-cli "$1" "$LOG_FILE" || true
 }
 
+# Without JSON output nothing separates Copilot's answer from the rest of what it
+# printed, so all of it is the answer. The event stream saves it otherwise.
+save_plain_answer() {
+  local last_message_file="${LOG_FILE%.log}.last-message.txt"
+  rm -f -- "$last_message_file" && cp -- "$LOG_FILE" "$last_message_file"
+}
+
 if [[ -z "$ACTIVITY_LOG" ]]; then
   set +e
   # SANDBOX_PREFIX is empty unless sandboxed; bash < 4.4 (macOS /bin/bash) treats
@@ -381,11 +398,14 @@ if [[ -z "$ACTIVITY_LOG" ]]; then
   if (( COPILOT_RC != 0 )); then
     report_failed_cli "$COPILOT_RC"
   fi
-  if (( COPILOT_RC == TRANSIENT_FAILURE_RC || COPILOT_RC == AUTH_REFRESH_FAILURE_RC )); then
+  if (( COPILOT_RC == TRANSIENT_FAILURE_RC || COPILOT_RC == AUTH_REFRESH_FAILURE_RC || COPILOT_RC == STALL_TIMEOUT_RC )); then
     exit 1
   fi
   if (( USAGE_RC != 0 )); then
     exit 1
+  fi
+  if (( COPILOT_RC == 0 )); then
+    save_plain_answer
   fi
   exit "$COPILOT_RC"
 fi
@@ -410,10 +430,19 @@ fi
 
 set +e
 STREAM_ARGS=("$STREAM_ADAPTER" "$ACTIVITY_LOG" "$LOG_FILE" "$USAGE_SESSION_FILE")
+CLI_LAUNCHER=()
 if [[ -n "$RESUME_STATE" ]]; then
   STREAM_ARGS+=("$RESUME_STATE" "$(pwd -P)" "$MODEL" "$EFFORT")
+  # Let the stream stop Copilot as soon as it reports another session.
+  if CLI_PID_FILE="$(mktemp "${TMPDIR:-/tmp}/specular-copilot-pid-XXXXXX")"; then
+    CLI_LAUNCHER=(sh -c 'echo $$ > "$0"; exec "$@"' "$CLI_PID_FILE")
+    STREAM_ARGS+=("--cli-pid-file=$CLI_PID_FILE")
+  else
+    CLI_PID_FILE=""
+    echo "copilot-cli adapter: unable to create the PID file; a session change will not stop Copilot at once" >&2
+  fi
 fi
-${SANDBOX_PREFIX[@]+"${SANDBOX_PREFIX[@]}"} "${CMD[@]}" 2>&1 | python3 -I -c \
+${CLI_LAUNCHER[@]+"${CLI_LAUNCHER[@]}"} ${SANDBOX_PREFIX[@]+"${SANDBOX_PREFIX[@]}"} "${CMD[@]}" 2>&1 | python3 -I -c \
   'import sys; sys.path.insert(0, sys.argv.pop(1)); from specular.adapters.utils.event_stream import main; raise SystemExit(main(sys.argv[1:]))' \
   "$SPECULAR_SRC" "${STREAM_ARGS[@]}"
 PIPELINE_STATUS=("${PIPESTATUS[@]}")
@@ -426,8 +455,13 @@ set +e
 collect_usage "$USAGE_SESSION_ID"
 USAGE_RC=$?
 set -e
-if (( STREAM_RC == RESUME_STATE_FAILURE_RC )); then
-  # Never let a retryable native exit mask a changed/malformed exact session.
+if (( STREAM_RC == SESSION_CHANGED_RC )); then
+  # Copilot continued another session; the phase runner names the ways on.
+  # This outranks a retryable native status: never resume a changed ID.
+  exit "$SESSION_CHANGED_RC"
+fi
+if (( STREAM_RC == RESUME_STATE_ERROR_RC )); then
+  # Never let a retryable native exit mask a malformed exact session.
   exit 1
 fi
 if (( COPILOT_RC == 75 )); then
@@ -459,13 +493,16 @@ if (( COPILOT_RC != 0 )) && [[ "$COPILOT_JSON_STREAM" != true ]] && failed_log_i
 fi
 if (( COPILOT_RC != 0 )); then
   report_failed_cli "$COPILOT_RC"
-  if (( COPILOT_RC == TRANSIENT_FAILURE_RC || COPILOT_RC == AUTH_REFRESH_FAILURE_RC )); then
+  if (( COPILOT_RC == TRANSIENT_FAILURE_RC || COPILOT_RC == AUTH_REFRESH_FAILURE_RC || COPILOT_RC == STALL_TIMEOUT_RC )); then
     exit 1
   fi
   exit "$COPILOT_RC"
 fi
 if (( USAGE_RC != 0 )); then
   exit 1
+fi
+if [[ "$COPILOT_JSON_STREAM" != true ]]; then
+  save_plain_answer
 fi
 if (( STREAM_RC == PLAIN_POLICY_DIAGNOSTIC_RC )); then
   exit 0

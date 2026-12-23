@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from specular.adapters.utils.claude_command import ENV as CLAUDE_COMMAND_ENV
+from specular.adapters.utils.claude_command import runs_claude_code
 from specular.adapters.utils.switches import on as switch_on
 
 RATE_LIMIT_RC = 75
@@ -115,13 +117,14 @@ def quota_check(usage_json: str, short: str, long: str) -> str | None:
 
 def claude_quota(query: QuotaQuery) -> QuotaStatus:
     """Claude Code's subscription windows, read through usage.sh."""
-    script = Path(query.usage_script)
+    script = Path(query.usage_script).absolute()
     if not script.is_file():
         return QuotaStatus(error="unavailable")
     env = dict(os.environ)
     env["CLAUDE_ALIAS"] = query.claude_alias
     try:
-        result = subprocess.run(["bash", str(script)], env=env, capture_output=True)
+        # Run from Specular's own directory, never the caller's, which can be the audited repository.
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True, cwd=script.parent)
     except OSError:
         return QuotaStatus(error="fetch")
     if result.returncode != 0:
@@ -503,6 +506,8 @@ OPT_IN_CHECKS = {"cursor-cli": "SPECULAR_CURSOR_QUOTA", "copilot-cli": "SPECULAR
 
 
 def check_for_agent(agent: str) -> QuotaCheck | None:
+    if agent == "claude-code" and not runs_claude_code():
+        return None
     flag = OPT_IN_CHECKS.get(agent)
     if flag and not switch_on(flag):
         return None
@@ -510,6 +515,8 @@ def check_for_agent(agent: str) -> QuotaCheck | None:
 
 
 def no_check_reason(agent: str) -> str:
+    if agent == "claude-code" and not runs_claude_code():
+        return f"{CLAUDE_COMMAND_ENV} names another CLI"
     if agent in OPT_IN_CHECKS:
         return f"off unless {OPT_IN_CHECKS[agent]}=on"
     return NO_QUOTA_CHECK.get(agent, "no usage query is known for this agent")

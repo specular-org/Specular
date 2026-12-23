@@ -34,8 +34,8 @@ Browse the [case-study archive](https://github.com/specular-org/specular-case-st
 
 ## Prerequisites
 
-- Python 3.10+ with pip
-- [uv](https://docs.astral.sh/uv/)
+- Python 3.10+ with pip, and [pipx](https://pipx.pypa.io/) to install Specular
+- Git and Bash
 - Java 21+ with Maven
 - GitHub CLI `gh`
 - A [supported coding agent](./docs/agents/README.md) (Claude Code, Codex, GitHub Copilot CLI, Cursor CLI, Kiro CLI, OpenCode, Pi, or Antigravity CLI `agy`). Specular uses coding agents to read code, infer invariants, and reason about counterexamples. Please contribute [adapters](./scripts/launch/adapters) for new agents.
@@ -44,6 +44,10 @@ Browse the [case-study archive](https://github.com/specular-org/specular-case-st
 > **Windows:** run Specular inside [WSL2](https://learn.microsoft.com/windows/wsl/install). Native Windows (outside WSL2) is not supported yet.
 
 ## Recommended Coding Agents
+
+> [!WARNING]
+> **Use a strong model with high reasoning effort.** Weaker models can miss bugs.
+> See [how the models performed in our tests](docs/Usage.md#models-tested-by-the-specular-team).
 
 We recommend using the following coding agents, which we actively test:
 * Claude Code with Claude Opus 5.5 or Fable 5.2
@@ -56,10 +60,18 @@ We have also tested Cursor CLI and GitHub Copilot CLI. Other strong coding agent
 ## Setup
 
 ```bash
-git clone https://github.com/specular-org/Specular.git && cd Specular
-uv tool install -e .   # installs the `specular` command
-specular setup          # installs the agent skills and MCP tools, builds the bundled tools
+pipx install specular-cli
+specular setup
 ```
+
+If your shell cannot find `specular`, run `pipx ensurepath` and open a new terminal.
+In a terminal, setup asks before it downloads and builds tools under `~/.specular/`.
+For project-local skills, run setup from the project directory.
+After an upgrade, use `specular setup --check` to check your tools and agent configuration.
+To repair only the tools, run `specular setup --tools-only`. This does not configure your agent.
+If setup returns status `3`, check the [agent configuration](docs/Usage.md#upgrades-and-repairs).
+To use unreleased changes, clone the repository and run `pipx install ./Specular` instead.
+See [installation and upgrades](docs/Usage.md#install) for pip, uv, and editable installs.
 
 <details>
 <summary>Manual Setup</summary>
@@ -165,43 +177,47 @@ See [CHANGELOG.md](CHANGELOG.md) for release history and notable changes.
 Specular is used by researchers and engineers at organizations including:
 
 <p align="center">
-  <a href="https://www.google.com"><img src="docs/logos/google.png" height="37" alt="Google"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.microsoft.com"><img src="docs/logos/microsoft.png" height="26" alt="Microsoft"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.amazon.com#gh-light-mode-only"><img src="docs/logos/amazon.png" height="35" alt="Amazon"></a><a href="https://www.amazon.com#gh-dark-mode-only"><img src="docs/logos/amazon-dark.png" height="35" alt="Amazon"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.nvidia.com#gh-light-mode-only"><img src="docs/logos/nvidia.png" height="25" alt="NVIDIA"></a><a href="https://www.nvidia.com#gh-dark-mode-only"><img src="docs/logos/nvidia-dark.png" height="25" alt="NVIDIA"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.oracle.com"><img src="docs/logos/oracle.png" height="16" alt="Oracle"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.huawei.com#gh-light-mode-only"><img src="docs/logos/huawei.png" height="48" alt="Huawei"></a><a href="https://www.huawei.com#gh-dark-mode-only"><img src="docs/logos/huawei-dark.png" height="48" alt="Huawei"></a>
+  <a href="https://www.google.com"><img src="docs/logos/google.png" width="118" align="middle" hspace="4" alt="Google"></a>
+  <a href="https://www.microsoft.com"><img src="docs/logos/microsoft.png" width="130" align="middle" hspace="11" alt="Microsoft"></a>
+  <a href="https://www.amazon.com#gh-light-mode-only"><img src="docs/logos/amazon.png" width="122" align="middle" hspace="3" alt="Amazon"></a><a href="https://www.amazon.com#gh-dark-mode-only"><img src="docs/logos/amazon-dark.png" width="122" align="middle" hspace="3" alt="Amazon"></a>
+  <a href="https://www.nvidia.com#gh-light-mode-only"><img src="docs/logos/nvidia.png" width="134" align="middle" hspace="9" alt="NVIDIA"></a><a href="https://www.nvidia.com#gh-dark-mode-only"><img src="docs/logos/nvidia-dark.png" width="134" align="middle" hspace="9" alt="NVIDIA"></a>
+  <a href="https://www.oracle.com"><img src="docs/logos/oracle.png" width="124" align="middle" hspace="1" alt="Oracle"></a>
 </p>
 
 <p align="center">
-  <a href="https://www.alibabagroup.com#gh-light-mode-only"><img src="docs/logos/alibaba.png" height="18" alt="Alibaba Group"></a><a href="https://www.alibabagroup.com#gh-dark-mode-only"><img src="docs/logos/alibaba-dark.png" height="18" alt="Alibaba Group"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.uber.com#gh-light-mode-only"><img src="docs/logos/uber.png" height="22" alt="Uber"></a><a href="https://www.uber.com#gh-dark-mode-only"><img src="docs/logos/uber-dark.png" height="22" alt="Uber"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.antgroup.com#gh-light-mode-only"><img src="docs/logos/ant-group.png" height="39" alt="Ant Group"></a><a href="https://www.antgroup.com#gh-dark-mode-only"><img src="docs/logos/ant-group-dark.png" height="39" alt="Ant Group"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.mongodb.com#gh-light-mode-only"><img src="docs/logos/mongodb.png" height="30" alt="MongoDB"></a><a href="https://www.mongodb.com#gh-dark-mode-only"><img src="docs/logos/mongodb-dark.png" height="30" alt="MongoDB"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.datadoghq.com#gh-light-mode-only"><img src="docs/logos/datadog.png" height="29" alt="Datadog"></a><a href="https://www.datadoghq.com#gh-dark-mode-only"><img src="docs/logos/datadog-dark.png" height="29" alt="Datadog"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.cloudera.com"><img src="docs/logos/cloudera.png" height="16" alt="Cloudera"></a>
+  <a href="https://www.huawei.com#gh-light-mode-only"><img src="docs/logos/huawei.png" width="56" align="middle" hspace="35" alt="Huawei"></a><a href="https://www.huawei.com#gh-dark-mode-only"><img src="docs/logos/huawei-dark.png" width="56" align="middle" hspace="35" alt="Huawei"></a>
+  <a href="https://www.alibabagroup.com#gh-light-mode-only"><img src="docs/logos/alibaba.png" width="134" align="middle" hspace="9" alt="Alibaba Group"></a><a href="https://www.alibabagroup.com#gh-dark-mode-only"><img src="docs/logos/alibaba-dark.png" width="134" align="middle" hspace="9" alt="Alibaba Group"></a>
+  <a href="https://www.uber.com#gh-light-mode-only"><img src="docs/logos/uber.png" width="80" align="middle" hspace="24" alt="Uber"></a><a href="https://www.uber.com#gh-dark-mode-only"><img src="docs/logos/uber-dark.png" width="80" align="middle" hspace="24" alt="Uber"></a>
+  <a href="https://www.antgroup.com#gh-light-mode-only"><img src="docs/logos/ant-group.png" width="104" align="middle" hspace="24" alt="Ant Group"></a><a href="https://www.antgroup.com#gh-dark-mode-only"><img src="docs/logos/ant-group-dark.png" width="104" align="middle" hspace="24" alt="Ant Group"></a>
+  <a href="https://www.mongodb.com#gh-light-mode-only"><img src="docs/logos/mongodb.png" width="126" align="middle" hspace="0" alt="MongoDB"></a><a href="https://www.mongodb.com#gh-dark-mode-only"><img src="docs/logos/mongodb-dark.png" width="126" align="middle" hspace="0" alt="MongoDB"></a>
 </p>
 
 <p align="center">
-  <a href="https://shopee.com"><img src="docs/logos/shopee.png" height="35" alt="Shopee"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://milvus.io"><img src="docs/logos/milvus.png" height="27" alt="Milvus"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://ozone.apache.org#gh-light-mode-only"><img src="docs/logos/ozone.png" height="25" alt="Apache Ozone"></a><a href="https://ozone.apache.org#gh-dark-mode-only"><img src="docs/logos/ozone-dark.png" height="25" alt="Apache Ozone"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://ratis.apache.org#gh-light-mode-only"><img src="docs/logos/ratis.png" height="27" alt="Apache Ratis"></a><a href="https://ratis.apache.org#gh-dark-mode-only"><img src="docs/logos/ratis-dark.png" height="27" alt="Apache Ratis"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://asterinas.github.io"><img src="docs/logos/asterinas.png" height="31" alt="Asterinas"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://sregym.com"><img src="docs/logos/sregym.png" height="31" alt="SREGym"></a>
+  <a href="https://www.datadoghq.com#gh-light-mode-only"><img src="docs/logos/datadog.png" width="122" align="middle" hspace="2" alt="Datadog"></a><a href="https://www.datadoghq.com#gh-dark-mode-only"><img src="docs/logos/datadog-dark.png" width="122" align="middle" hspace="2" alt="Datadog"></a>
+  <a href="https://www.cloudera.com"><img src="docs/logos/cloudera.png" width="132" align="middle" hspace="10" alt="Cloudera"></a>
+  <a href="https://www.confluent.io#gh-light-mode-only"><img src="docs/logos/confluent.png" width="128" align="middle" hspace="0" alt="Confluent"></a><a href="https://www.confluent.io#gh-dark-mode-only"><img src="docs/logos/confluent-dark.png" width="128" align="middle" hspace="0" alt="Confluent"></a>
+  <a href="https://www.workday.com#gh-light-mode-only"><img src="docs/logos/workday.png" width="106" align="middle" hspace="23" alt="Workday"></a><a href="https://www.workday.com#gh-dark-mode-only"><img src="docs/logos/workday-dark.png" width="106" align="middle" hspace="23" alt="Workday"></a>
+  <a href="https://shopee.com"><img src="docs/logos/shopee.png" width="42" align="middle" hspace="42" alt="Shopee"></a>
 </p>
 
 <p align="center">
-  <a href="https://foundation.tlapl.us#gh-light-mode-only"><img src="docs/logos/tlaplus.png" height="28" alt="TLA+ Foundation"></a><a href="https://foundation.tlapl.us#gh-dark-mode-only"><img src="docs/logos/tlaplus-dark.png" height="28" alt="TLA+ Foundation"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://illinois.edu#gh-light-mode-only"><img src="docs/logos/uiuc.png" height="32" alt="University of Illinois Urbana-Champaign"></a><a href="https://illinois.edu#gh-dark-mode-only"><img src="docs/logos/uiuc-dark.png" height="32" alt="University of Illinois Urbana-Champaign"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.berkeley.edu#gh-light-mode-only"><img src="docs/logos/berkeley.png" height="35" alt="UC Berkeley"></a><a href="https://www.berkeley.edu#gh-dark-mode-only"><img src="docs/logos/berkeley-dark.png" height="35" alt="UC Berkeley"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.purdue.edu#gh-light-mode-only"><img src="docs/logos/purdue.png" height="36" alt="Purdue University"></a><a href="https://www.purdue.edu#gh-dark-mode-only"><img src="docs/logos/purdue-dark.png" height="36" alt="Purdue University"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://www.nyu.edu#gh-light-mode-only"><img src="docs/logos/nyu.png" height="38" alt="New York University"></a><a href="https://www.nyu.edu#gh-dark-mode-only"><img src="docs/logos/nyu-dark.png" height="38" alt="New York University"></a>
+  <a href="https://milvus.io"><img src="docs/logos/milvus.png" width="90" align="middle" hspace="2" alt="Milvus"></a>
+  <a href="https://ozone.apache.org#gh-light-mode-only"><img src="docs/logos/ozone.png" width="92" align="middle" hspace="1" alt="Apache Ozone"></a><a href="https://ozone.apache.org#gh-dark-mode-only"><img src="docs/logos/ozone-dark.png" width="92" align="middle" hspace="1" alt="Apache Ozone"></a>
+  <a href="https://ratis.apache.org#gh-light-mode-only"><img src="docs/logos/ratis.png" width="92" align="middle" hspace="1" alt="Apache Ratis"></a><a href="https://ratis.apache.org#gh-dark-mode-only"><img src="docs/logos/ratis-dark.png" width="92" align="middle" hspace="1" alt="Apache Ratis"></a>
+  <a href="https://kafka.apache.org#gh-light-mode-only"><img src="docs/logos/kafka.png" width="86" align="middle" hspace="4" alt="Apache Kafka"></a><a href="https://kafka.apache.org#gh-dark-mode-only"><img src="docs/logos/kafka-dark.png" width="86" align="middle" hspace="4" alt="Apache Kafka"></a>
+  <a href="https://manyan.julin.ai#gh-light-mode-only"><img src="docs/logos/manyan.png" width="92" align="middle" hspace="1" alt="Manyan"></a><a href="https://manyan.julin.ai#gh-dark-mode-only"><img src="docs/logos/manyan-dark.png" width="92" align="middle" hspace="1" alt="Manyan"></a>
+  <a href="https://asterinas.github.io"><img src="docs/logos/asterinas.png" width="92" align="middle" hspace="1" alt="Asterinas"></a>
+  <a href="https://sregym.com"><img src="docs/logos/sregym.png" width="90" align="middle" hspace="2" alt="SREGym"></a>
 </p>
 
 <p align="center">
-  <a href="https://www.virginia.edu#gh-light-mode-only"><img src="docs/logos/uva.png" height="36" alt="University of Virginia"></a><a href="https://www.virginia.edu#gh-dark-mode-only"><img src="docs/logos/uva-dark.png" height="36" alt="University of Virginia"></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://ucsd.edu#gh-light-mode-only"><img src="docs/logos/ucsd.png" height="24" alt="UC San Diego"></a><a href="https://ucsd.edu#gh-dark-mode-only"><img src="docs/logos/ucsd-dark.png" height="24" alt="UC San Diego"></a>
+  <a href="https://foundation.tlapl.us#gh-light-mode-only"><img src="docs/logos/tlaplus.png" width="78" align="middle" hspace="8" alt="TLA+ Foundation"></a><a href="https://foundation.tlapl.us#gh-dark-mode-only"><img src="docs/logos/tlaplus-dark.png" width="78" align="middle" hspace="8" alt="TLA+ Foundation"></a>
+  <a href="https://illinois.edu#gh-light-mode-only"><img src="docs/logos/uiuc.png" width="92" align="middle" hspace="1" alt="University of Illinois Urbana-Champaign"></a><a href="https://illinois.edu#gh-dark-mode-only"><img src="docs/logos/uiuc-dark.png" width="92" align="middle" hspace="1" alt="University of Illinois Urbana-Champaign"></a>
+  <a href="https://www.berkeley.edu#gh-light-mode-only"><img src="docs/logos/berkeley.png" width="90" align="middle" hspace="2" alt="UC Berkeley"></a><a href="https://www.berkeley.edu#gh-dark-mode-only"><img src="docs/logos/berkeley-dark.png" width="90" align="middle" hspace="2" alt="UC Berkeley"></a>
+  <a href="https://www.purdue.edu#gh-light-mode-only"><img src="docs/logos/purdue.png" width="90" align="middle" hspace="2" alt="Purdue University"></a><a href="https://www.purdue.edu#gh-dark-mode-only"><img src="docs/logos/purdue-dark.png" width="90" align="middle" hspace="2" alt="Purdue University"></a>
+  <a href="https://www.nyu.edu#gh-light-mode-only"><img src="docs/logos/nyu.png" width="90" align="middle" hspace="2" alt="New York University"></a><a href="https://www.nyu.edu#gh-dark-mode-only"><img src="docs/logos/nyu-dark.png" width="90" align="middle" hspace="2" alt="New York University"></a>
+  <a href="https://www.virginia.edu#gh-light-mode-only"><img src="docs/logos/uva.png" width="90" align="middle" hspace="2" alt="University of Virginia"></a><a href="https://www.virginia.edu#gh-dark-mode-only"><img src="docs/logos/uva-dark.png" width="90" align="middle" hspace="2" alt="University of Virginia"></a>
+  <a href="https://ucsd.edu#gh-light-mode-only"><img src="docs/logos/ucsd.png" width="92" align="middle" hspace="1" alt="UC San Diego"></a><a href="https://ucsd.edu#gh-dark-mode-only"><img src="docs/logos/ucsd-dark.png" width="92" align="middle" hspace="1" alt="UC San Diego"></a>
 </p>
 
 ## Acknowledgement

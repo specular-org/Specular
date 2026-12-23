@@ -16,11 +16,16 @@ import contextlib
 import hashlib
 import json
 import os
+import re
+import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +164,115 @@ def inherited_run_lock_fds() -> tuple[int, ...]:
         raise ResumeError(str(exc)) from exc
 
 
+# XNU's sys/fcntl.h: the open file description holds a flock() lock.
+_FHASLOCK = 0x4000
+
+
+def _elapsed_seconds(etime: str) -> int:
+    """Seconds in a `ps -o etime` value, [[dd-]hh:]mm:ss."""
+    days, _, clock = etime.rpartition("-")
+    seconds = 0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + int(part)
+    return int(days or 0) * 86400 + seconds
+
+
+def _holds_lock(fields: dict[str, str], lock: os.stat_result) -> bool:
+    try:
+        return (
+            int(fields["D"], 16) == lock.st_dev
+            and int(fields["i"]) == lock.st_ino
+            and int(fields["G"].split(";")[0], 16) & _FHASLOCK != 0
+        )
+    except (KeyError, ValueError):
+        return False
+
+
+def _macos_run_lock_holders(lock: os.stat_result, path: Path) -> list[str]:
+    """macOS has no /proc; lsof shows each open file description's flags."""
+    try:
+        listing = subprocess.run(
+            [shutil.which("lsof") or "/usr/sbin/lsof", "-w", "-n", "-P", "+fg", "-F", "pfGDi", "--", str(path)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pids: list[str] = []
+    pid = ""
+    fields: dict[str, str] = {}
+    for line in [*listing.splitlines(), "f"]:
+        tag, value = line[:1], line[1:]
+        if tag not in ("p", "f"):
+            fields[tag] = value
+            continue
+        if pid.isdigit() and pid not in pids and _holds_lock(fields, lock):
+            pids.append(pid)
+        fields = {}
+        if tag == "p":
+            pid = value
+    ages: dict[str, str] = {}
+    if pids:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            listing = subprocess.run(
+                [shutil.which("ps") or "/bin/ps", "-o", "pid=,etime=", "-p", ",".join(pids)],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            ).stdout
+            for line in listing.splitlines():
+                with contextlib.suppress(ValueError):
+                    row_pid, etime = line.split()
+                    ages[row_pid] = f" (process age {timedelta(seconds=_elapsed_seconds(etime))})"
+    return [f"Lock holder PID {pid}{ages.get(pid, '')}" for pid in pids]
+
+
+def _run_lock_holders(lock: os.stat_result, path: Path) -> list[str]:
+    """Find live copies of the locked file description, including orphaned workers."""
+    if sys.platform == "darwin":
+        return _macos_run_lock_holders(lock, path)
+    if sys.platform != "linux":
+        return []
+    holders: dict[str, str] = {}
+    deadline = time.monotonic() + 1
+    for fd in Path("/proc").glob("[0-9]*/fd/[0-9]*"):
+        if time.monotonic() >= deadline:
+            break
+        proc = fd.parents[1]
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            if proc.name in holders or not os.path.samestat(lock, fd.stat()):
+                continue
+            # Another process can open the same inode without sharing the lease.
+            # The PID in the FLOCK record may be the original, now dead, dispatcher.
+            info = (proc / "fdinfo" / fd.name).read_bytes()
+            if not re.search(rb"^lock:\s+\d+: FLOCK\s+\S+\s+WRITE\b", info, re.MULTILINE):
+                continue
+            holders[proc.name] = f"Lock holder PID {proc.name}"
+            # Field 22 follows the parenthesized comm, which may contain ')'.
+            ticks = int((proc / "stat").read_bytes().rsplit(b")", 1)[1].split()[19])
+            age = time.clock_gettime(time.CLOCK_BOOTTIME) - ticks / os.sysconf("SC_CLK_TCK")
+            holders[proc.name] += f" (process age {timedelta(seconds=max(0, int(age)))})"
+    return list(holders.values())
+
+
+def run_lock_details(run_dir: Path, lock: os.stat_result) -> str:
+    """Report lock contention without treating unfinished conversations as live processes."""
+    details: list[str] = []
+    with contextlib.suppress(OSError):
+        details.extend(_run_lock_holders(lock, resume_dir(run_dir) / "run.lock"))
+    with contextlib.suppress(ResumeError, OSError, ValueError):
+        entries = _entries(active_dir(run_dir), "active conversation")
+        for entry in entries[:5]:
+            details.append(f"Unfinished {entry['phase']} for {entry['target']} — log {entry['log_file']}")
+        if len(entries) > 5:
+            details.append(f"{len(entries) - 5} more unfinished conversations")
+    details.append(f"Pipeline log {run_dir / 'pipeline.log'}")
+    return "".join(f"\n  {line}" for line in details)
+
+
 def _read_object(path: Path, label: str) -> dict[str, Any]:
     try:
         info = path.lstat()
@@ -186,6 +300,8 @@ def initialize_run(run_dir: Path, *, reset: bool = False) -> None:
         else:
             _atomic_write(marker, {"version": SCHEMA_VERSION})
         if reset:
+            for blocked in resume_dir(run_dir).glob("blocked.*.json"):
+                blocked.unlink(missing_ok=True)
             for directory in (active_dir(run_dir), completed_dir(run_dir)):
                 for path in directory.iterdir():
                     if path.name.endswith(".json") or path.is_symlink():
@@ -193,6 +309,80 @@ def initialize_run(run_dir: Path, *, reset: bool = False) -> None:
                             path.unlink()
                         except OSError as exc:
                             raise ResumeError(f"cannot abandon saved agent state {path}: {exc}") from exc
+
+
+def _blocked_path(run_dir: Path, logical: tuple[str, ...]) -> Path:
+    return resume_dir(run_dir) / f"blocked.{_logical_id(logical)}.json"
+
+
+def record_blocked_launch(
+    phase: str, target: str, prompt_file: Path, cwd: Path, *, logical: tuple[str, ...] | None = None
+) -> None:
+    """Remember where to retry a failed first prompt. No agent session exists yet."""
+    run_dir = _run_dir()
+    assert run_dir is not None
+    logical = logical or ("phase", phase, target)
+    with _lock:
+        if _entry_path(run_dir, logical).exists():
+            return  # An existing session remains authoritative.
+        _atomic_write(
+            _blocked_path(run_dir, logical),
+            {
+                "version": SCHEMA_VERSION,
+                "phase": phase,
+                "target": target,
+                "logical": list(logical),
+                "prompt_file": prompt_file.name,
+                "cwd": str(cwd),
+            },
+        )
+
+
+def blocked_launches(run_dir: Path) -> list[dict[str, Any]]:
+    entries = []
+    for path in sorted(resume_dir(run_dir).glob("blocked.*.json")):
+        data = _read_object(path, "blocked launch")
+        logical = data.get("logical")
+        if (
+            data.get("version") != SCHEMA_VERSION
+            or not all(isinstance(data.get(k), str) and data[k] for k in ("phase", "target", "prompt_file", "cwd"))
+            or not isinstance(logical, list)
+            or not logical
+            or not all(isinstance(part, str) and part for part in logical)
+            or path != _blocked_path(run_dir, tuple(logical))
+        ):
+            raise ResumeError(f"invalid blocked launch in {path}")
+        entries.append(data)
+    return entries
+
+
+def launch_directory(entries: list[dict[str, Any]]) -> Path | None:
+    """Restore the dispatcher's cwd, never a confirmation worker's private directory."""
+    directories = [entry.get("cwd") for entry in entries if entry.get("kind", "phase") in {"phase", "review"}]
+    if not directories:
+        return None
+    raw = directories[0]
+    if not isinstance(raw, str) or not Path(raw).is_absolute() or any(item != raw for item in directories):
+        raise ResumeError(
+            "unfinished conversations do not share one safe launch directory; pass --fresh-context to start over"
+        )
+    path = Path(raw)
+    try:
+        safe = stat.S_ISDIR(path.lstat().st_mode) and path.resolve(strict=True) == path
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ResumeError(f"recorded agent launch directory is unavailable: {path}") from exc
+    if not safe:
+        raise ResumeError(f"recorded agent launch directory is not safe: {path}")
+    return path
+
+
+def clear_blocked_confirmation(target: str) -> None:
+    """A cache hit may finish the target without another adapter invocation."""
+    run_dir = _run_dir()
+    if run_dir is not None and enabled():
+        for entry in blocked_launches(run_dir):
+            if entry["phase"] == "bug_confirmation" and entry["target"] == target:
+                _blocked_path(run_dir, tuple(entry["logical"])).unlink(missing_ok=True)
 
 
 def require_supported_run(run_dir: Path) -> None:
@@ -327,7 +517,7 @@ def _validate_entry(entry: dict[str, Any], path: Path, label: str) -> None:
     if not isinstance(entry.get("policy_fresh_pending", False), bool):
         raise ResumeError(f"invalid {label} policy_fresh_pending in {path}")
     retry_reason = entry.get("retry_reason", "fresh")
-    if retry_reason not in {"fresh", "manual", "policy", "transient", "rate_limit"}:
+    if retry_reason not in {"fresh", "manual", "policy", "transient", "stall", "rate_limit"}:
         raise ResumeError(f"invalid {label} retry_reason in {path}")
 
 
@@ -383,6 +573,33 @@ def active_entries(run_dir: Path | None = None) -> list[dict[str, Any]]:
         return _entries(active_dir(root), "active conversation")
 
 
+def _require_native_resume_state(entry: dict[str, Any], resume_state: Path) -> None:
+    # Policy recovery can stop before its fresh conversation records a session.
+    if entry.get("policy_fresh_pending") is True and not resume_state.exists() and not resume_state.is_symlink():
+        return
+    target, phase = entry["target"], entry["phase"]
+    try:
+        state_info = resume_state.lstat()
+    except OSError as exc:
+        raise ResumeError(
+            f"cannot resume {target} {phase}: native session state is unavailable at {resume_state}; "
+            "pass --fresh-context to start over"
+        ) from exc
+    if not stat.S_ISREG(state_info.st_mode):
+        raise ResumeError(f"unsafe native session state for {target} {phase}: {resume_state}")
+
+
+def can_resume_conversations(run_dir: Path) -> bool:
+    """Check for unfinished conversations with the state required for manual resume."""
+    try:
+        entries = active_entries(run_dir)
+        for entry in entries:
+            _require_native_resume_state(entry, Path(entry["resume_state"]))
+    except ResumeError:
+        return False
+    return bool(entries)
+
+
 def completed_entries(run_dir: Path | None = None) -> list[dict[str, Any]]:
     root = run_dir or _run_dir()
     if root is None:
@@ -431,6 +648,24 @@ def ensure_phase(phase: str) -> None:
         )
 
 
+def preview_turn(logical: tuple[str, ...], resume_state: Path) -> ResumeClaim:
+    """Read the retry cursor for prompt preparation without claiming the turn."""
+    run_dir = _run_dir()
+    assert run_dir is not None
+    path = _entry_path(run_dir, logical)
+    with _lock:
+        if not path.exists() and not path.is_symlink():
+            return ResumeClaim(attempt=1, manual=False, resumable=False)
+        entry = _read_object(path, "active conversation")
+        _validate_entry(entry, path, "active conversation")
+        return _claim(
+            entry,
+            attempt=entry["attempt"] + 1,
+            manual=entry["owner"] != os.environ[INVOCATION_ENV],
+            resumable=resume_state.is_file(),
+        )
+
+
 def prepare_turn(
     logical: tuple[str, ...],
     *,
@@ -447,6 +682,7 @@ def prepare_turn(
     log_file: Path,
     finding_id: str | None = None,
     codex_profile: str | None = None,
+    preview: ResumeClaim | None = None,
 ) -> ResumeClaim:
     """Register a fresh turn or claim its exact unfinished predecessor."""
     if not enabled():
@@ -486,35 +722,20 @@ def prepare_turn(
             manual = previous_owner != invocation
             if manual and not manual_mode():
                 raise ResumeError(f"unfinished conversation {logical!r} requires specular run --run-id")
-            # Policy recovery removes the old session to start a fresh
-            # conversation, which may stop before recording its own session.
-            fresh_without_session = (
-                entry.get("policy_fresh_pending") is True
-                and not resume_state.exists()
-                and not resume_state.is_symlink()
-            )
-            if manual and not fresh_without_session:
-                try:
-                    state_info = resume_state.lstat()
-                except OSError as exc:
-                    raise ResumeError(
-                        f"cannot resume {target} {phase}: native session state is unavailable at {resume_state}; "
-                        "pass --fresh-context to start over"
-                    ) from exc
-                if not stat.S_ISREG(state_info.st_mode):
-                    raise ResumeError(f"unsafe native session state for {target} {phase}: {resume_state}")
+            if manual:
+                _require_native_resume_state(entry, resume_state)
             _validate_entry(entry, path, "active conversation")
             attempt = entry["attempt"] + 1
+            claim = _claim(entry, attempt=attempt, manual=manual, resumable=resume_state.is_file())
+            if preview is not None and preview != claim:
+                raise ResumeError(f"conversation changed while preparing {target} {phase}")
             entry.update(expected)
             entry.update({"owner": invocation, "attempt": attempt, "updated_ns": time.time_ns()})
             _atomic_write(path, entry)
-            return _claim(
-                entry,
-                attempt=attempt,
-                manual=manual,
-                resumable=resume_state.is_file(),
-            )
+            return claim
 
+        if preview is not None and preview.attempt != 1:
+            raise ResumeError(f"conversation changed while preparing {target} {phase}")
         for entry in active_entries(run_dir):
             if entry.get("resume_state") == expected["resume_state"]:
                 raise ResumeError(
@@ -537,6 +758,7 @@ def prepare_turn(
             "updated_ns": now,
         }
         _atomic_write(path, entry)
+        _blocked_path(run_dir, logical).unlink(missing_ok=True)
         return ResumeClaim(attempt=1, manual=False, resumable=False)
 
 

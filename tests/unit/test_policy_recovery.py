@@ -160,20 +160,18 @@ class TestLadder(unittest.TestCase):
         self.assertEqual(restored, Ladder())
 
     def test_only_native_compactors_are_eligible(self) -> None:
-        for agent in ("claude-code", "codex", "copilot-cli", "opencode", "pi"):
+        for agent in ("agy", "claude-code", "codex", "copilot-cli", "kiro-cli", "opencode", "pi"):
             self.assertTrue(policy_recovery.can_compact(agent))
-        self.assertFalse(policy_recovery.can_compact("agy"))
+        self.assertFalse(policy_recovery.can_compact("cursor-cli"))
 
     def test_sandboxed_agents_are_not_compacted(self) -> None:
         for sandbox in ("on", "ON", "On", "off", ""):
             with self.subTest(sandbox=sandbox), mock.patch.dict(os.environ, {"SPECULAR_SANDBOX": sandbox}):
                 sandboxed = sandbox.lower() == "on"
-                for agent in ("claude-code", "codex", "copilot-cli"):
+                for agent in ("agy", "claude-code", "codex", "copilot-cli", "opencode", "pi"):
                     self.assertEqual(policy_recovery.can_compact(agent), not sandboxed, agent)
-                for agent in ("opencode", "pi"):
-                    self.assertTrue(policy_recovery.can_compact(agent), agent)
-                for agent in ("agy", "cursor-cli", "kiro-cli"):
-                    self.assertFalse(policy_recovery.can_compact(agent), agent)
+                self.assertTrue(policy_recovery.can_compact("kiro-cli"))
+                self.assertFalse(policy_recovery.can_compact("cursor-cli"))
 
 
 class TestWorkspaceSnapshot(unittest.TestCase):
@@ -276,6 +274,25 @@ class TestCompactThenRun(unittest.TestCase):
             env={**os.environ, "SPECULAR_WORK_DIR": str(self.root)},
             check=False,
         )
+
+    def test_installed_compaction_before_setup(self) -> None:
+        bundle = self.root / "specular_cli/_runtime"
+        script = bundle / "tools/context_control/compact.py"
+        script.parent.mkdir(parents=True)
+        self.compactor({"status": "completed"}).rename(script)
+        with mock.patch.dict(os.environ, SPECULAR_HOME=str(self.root / "empty")):
+            command = policy_recovery.compact_command(
+                [sys.executable, "-c", "pass"],
+                adapter_name="pi",
+                resume_state=self.resume,
+                receipt=self.receipt,
+                claude_alias="",
+                usage=self.usage,
+                root=bundle,
+            )
+            result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(policy_recovery.compaction_completed(self.receipt))
 
     def test_completed_compaction_runs_the_agent_and_adds_its_usage(self) -> None:
         compactor = self.compactor(

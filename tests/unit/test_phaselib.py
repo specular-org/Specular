@@ -53,15 +53,20 @@ if str(SRC) not in sys.path:  # test the tree this file lives in, installed or n
 
 import specular.progress as progress_module  # noqa: E402
 import specular.quota as quota  # noqa: E402
-from specular import notes, phaselib, resource_summary, resumelib, snapshotlib, tlc_tasks  # noqa: E402
+from specular import ci_verdict, notes, phaselib, resource_summary, resumelib, snapshotlib, tlc_tasks  # noqa: E402
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC  # noqa: E402
-from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, TRANSIENT_FAILURE_RC  # noqa: E402
+from specular.adapters.utils.transient import (  # noqa: E402
+    AUTH_REFRESH_FAILURE_RC,
+    STALL_TIMEOUT_RC,
+    TRANSIENT_FAILURE_RC,
+)
 from specular.output_index import BYOM_REPORT_FILENAME  # noqa: E402
 from specular.progress import ProgressConfig, RunningAgent  # noqa: E402
 from specular.rules import RULES_SEPARATOR, RULES_TITLE, rules_block, with_rules  # noqa: E402
 from specular.skill_refs import CODEX_PLUGIN_NAME, prompt_skill_ids  # noqa: E402
 
 NAME = "footest"
+EMPTY_SEVERITY = (Path(__file__).parents[1] / "fixtures/empty-severity.md").read_text()
 
 
 def _running_tlc_task(case: unittest.TestCase, work: Path, owner: Path) -> tuple[Path, Callable[[], None]]:
@@ -83,12 +88,51 @@ def _running_tlc_task(case: unittest.TestCase, work: Path, owner: Path) -> tuple
     return job, finish
 
 
+def _completed_turn(run: Callable[..., Any]) -> Callable[..., Any]:
+    """Stand-in for the Popen of run_agent_blocking: the turn is ``run``, which returns its result."""
+
+    class _Turn:
+        def __init__(self, cmd: list[str], **kwargs: Any) -> None:
+            self.returncode = run(cmd, **kwargs).returncode
+
+        def __enter__(self) -> _Turn:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def wait(self, timeout: float | None = None) -> int:
+            return int(self.returncode)
+
+    return _Turn
+
+
+def _silent_adapter_body(sleeper: Path, success: str) -> str:
+    """Adapter script whose first attempt starts a quiet child and waits on it; later attempts run ``success``."""
+    return (
+        'printf x >> "$COUNT_FILE"\n'
+        'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
+        'for arg do case "$arg" in '
+        "--prompt-file=*) prompt=${arg#*=} ;; "
+        "--resume-state=*) resume=${arg#*=} ;; "
+        "esac; done\n"
+        'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
+        'if [ "$attempt" -eq 1 ]; then\n'
+        '  printf "silent-session\\n" > "$resume"\n'
+        "  sleep 600 &\n"
+        f'  printf "%s\\n" "$!" > "{sleeper}"\n'
+        "  wait\n"
+        "fi\n"
+        '[ "$(cat "$resume")" = "silent-session" ]\n' + success
+    )
+
+
 def _is_running(pid: int) -> bool:
-    """Whether ``pid`` exists and is not a zombie; the process may exit while its status is read."""
-    try:
-        return "State:\tZ" not in Path(f"/proc/{pid}/status").read_text(errors="replace")
-    except (FileNotFoundError, ProcessLookupError):
-        return False
+    """Whether ``pid`` exists and is not a zombie (``ps`` prints nothing, not even an error, for a missing pid)."""
+    ps = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    if ps.stderr:
+        raise RuntimeError(ps.stderr)
+    return ps.stdout.strip()[:1] not in ("", "Z")
 
 
 def _finish_after(trigger: Path, finish: Callable[[], None], delay: float = 2.0) -> threading.Thread:
@@ -111,7 +155,7 @@ def _finish_after(trigger: Path, finish: Callable[[], None], delay: float = 2.0)
 # changes the workspace or writes a usage file, and is always policy-blocked.
 LADDER_ADAPTER = (
     'printf x >> "$COUNT_FILE"\n'
-    'attempt=$(wc -c < "$COUNT_FILE")\n'
+    'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
     'for arg do case "$arg" in --prompt-file=*) prompt=${arg#*=} ;; --resume-state=*) resume=${arg#*=} ;; esac; done\n'
     'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
     'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
@@ -253,7 +297,7 @@ PHASES: list[PhaseSpec] = [
         "prompt": ".bug-classification-prompt.md",
         "flag": "--prompt-file",
         "skill": "bug-classification",
-        "out": "bug-severity.md",
+        "out": ".bug-severity.md",
     },
 ]
 BY_KEY = {p["key"]: p for p in PHASES}
@@ -496,6 +540,15 @@ class TestCheckOnly(PhaseCase):
                 self.assertNotIn("[DRY RUN]", out)
                 self.assertFalse((self.work_dir() / "index.md").exists())
 
+    def test_each_phase_rejects_duplicate_target_names(self) -> None:
+        for spec in PHASES:
+            with self.subTest(phase=spec["key"]):
+                self.seed(spec["inputs"])
+                args = ["--check", *([self.artifact_flag()] if spec["artifact"] else []), NAME, NAME.upper()]
+                rc, out = self.run_phase(spec["key"], args)
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"ERROR: duplicate target name: {NAME.upper()!r}", out)
+
     def test_each_artifact_phase_expands_home_directory(self) -> None:
         home = self.tmp()
         repo = home / "cass-operator"
@@ -510,6 +563,18 @@ class TestCheckOnly(PhaseCase):
                 rc, out = self.run_phase(spec["key"], ["--check", "--artifact=~/cass-operator", NAME])
                 self.assertEqual(rc, 0, out)
                 self.assertIn(spec["ok"], out)
+
+    def test_each_phase_rejects_unsafe_target_names(self) -> None:
+        outside = self.tmp() / "outside"
+        for spec in PHASES:
+            for target in ("../escape", "a/b", str(outside)):
+                with self.subTest(phase=spec["key"], target=target):
+                    args = ["--check", *([self.artifact_flag()] if spec["artifact"] else []), target]
+                    rc, out = self.run_phase(spec["key"], args)
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn(f"ERROR: unsafe target name: {target!r}", out)
+        self.assertFalse(outside.exists())
+        self.assertFalse((self.run_dir.parent / "escape").exists())
 
     def test_validation_check_remains_a_shallow_preflight(self) -> None:
         spec_dir = self.work_dir() / "spec"
@@ -566,12 +631,16 @@ class TestDryRunCommand(PhaseCase):
 
     def test_codex_prompt_materializes_exactly_one_installed_id(self) -> None:
         spec = BY_KEY["code_analysis"]
+        skills = self.root / ".agents/skills"
+        skills.mkdir(parents=True)
+        (skills / "code-analysis").symlink_to(Path(__file__).resolve().parents[2] / "skills/code_analysis")
         for plugin_enabled in (False, True):
             with (
                 self.subTest(plugin_enabled=plugin_enabled),
+                mock.patch.dict(os.environ, HOME=str(self.root), CODEX_HOME=str(self.root)),
                 mock.patch(
-                    "specular.skill_refs._codex_plugin_enabled",
-                    return_value=plugin_enabled,
+                    "specular.skill_refs.codex_plugin_status",
+                    return_value="enabled" if plugin_enabled else "absent",
                 ),
             ):
                 rc, out = self.dry_run(spec, extra=["--agent=codex"])
@@ -634,10 +703,10 @@ class TestDryRunCommand(PhaseCase):
         rc, out = self.dry_run(BY_KEY["bug_classification"])
         self.assertEqual(rc, 0, out)
         body = (self.work_dir() / ".bug-classification-prompt.md").read_text()
-        self.assertIn(str(self.work_dir() / "bug-severity.md"), body)
+        self.assertIn(str(self.work_dir() / ".bug-severity.md"), body)
         self.assertIn(str(self.work_dir() / ".summary-findings.md"), body)
         self.assertLess(body.index("bug-severity.md"), body.index(".summary-findings.md"))
-        self.assertIn("Complete and validate bug-severity.md before starting .summary-findings.md", body)
+        self.assertIn("Complete and validate .bug-severity.md before starting .summary-findings.md", body)
         self.assertIn("must not contain severity classifications, internal reproduction levels", body)
         for status in (
             "REPRODUCED",
@@ -662,6 +731,8 @@ class TestDryRunCommand(PhaseCase):
         self.assertIn("## Findings", guide)
         self.assertIn("## Validation limits", guide)
         self.assertIn("Do not include Severity labels", guide)
+        self.assertIn("## Likelihood rubric", guide)
+        self.assertIn("Assign a three-tier Likelihood only to `REPRODUCED`", body)
         self.assertIn("Do not include internal reproduction tiers or levels", guide)
         self.assertIn("Do not include URLs, Markdown links", guide)
 
@@ -898,6 +969,15 @@ class TestArgErrors(PhaseCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("--codex-profile=glm", out)
 
+    def test_agy_project_appears_only_in_agy_dry_run_command(self) -> None:
+        spec = BY_KEY["code_analysis"]
+        rc, out = self.dry_run(spec, extra=["--agent=agy", "--agy-project=my-proj"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--agy-project=my-proj", out)
+        rc, out = self.dry_run(spec, extra=["--agent=claude-code", "--agy-project=my-proj"])
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("--agy-project=", out)
+
     def test_bad_max_parallel(self) -> None:
         rc, out = self.run_phase("code_analysis", ["--max-parallel=abc", self.artifact_flag(), NAME])
         self.assertEqual(rc, 1)
@@ -985,7 +1065,7 @@ class TestRulePinning(PhaseCase):
 
     RECORDING_ADAPTER = (
         'printf x >> "$COUNT_FILE"\n'
-        'attempt=$(wc -c < "$COUNT_FILE")\n'
+        'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
         "prompt= log= resume= system=\n"
         'for arg do case "$arg" in '
         "--prompt-file=*) prompt=${arg#*=} ;; "
@@ -1139,7 +1219,7 @@ class TestRulePinning(PhaseCase):
     def test_blocking_turn_pins_rules_on_every_invocation(self) -> None:
         self.write_adapter(
             'if [ "$attempt" -eq 1 ]; then printf "session-1\\n" > "$resume"; exit 74; fi\n'
-            'printf "answer\\n" > "$log"\n'
+            'printf "answer\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         prompt_file = self.captures / "turn.prompt.md"
 
@@ -1165,7 +1245,7 @@ class TestRulePinning(PhaseCase):
 
     def test_blocking_turn_without_rules_keeps_legacy_argv(self) -> None:
         self.set_env("SPECULAR_RULES", "off")
-        self.write_adapter('printf "answer\\n" > "$log"\n')
+        self.write_adapter('printf "answer\\n" | tee "$log" > "${log%.log}.last-message.txt"\n')
         prompt_file = self.captures / "turn.prompt.md"
 
         rc, _ = phaselib.run_agent_blocking(
@@ -1212,7 +1292,7 @@ class TestRulePinning(PhaseCase):
 class TestReactiveRateLimitWait(unittest.TestCase):
     def test_non_claude_agent_uses_fixed_fallback_sleep(self) -> None:
         phase = phaselib.Phase()
-        phase._rate_limit_agent = "codex"
+        phase._agent = "codex"
         out = io.StringIO()
 
         with (
@@ -1228,7 +1308,7 @@ class TestReactiveRateLimitWait(unittest.TestCase):
 
     def test_claude_agent_uses_quota_wait(self) -> None:
         phase = phaselib.Phase()
-        phase._rate_limit_agent = "claude-code"
+        phase._agent = "claude-code"
 
         with (
             mock.patch.object(quota, "wait_for_quota") as wait_for_quota,
@@ -1471,6 +1551,78 @@ class TestHandoffGate(PhaseCase):
         self.assertIn("MISSING modeling-brief.md", out)
         self.assertIn("Handoff validation failures:", out)
 
+    def test_zero_adapter_exit_with_empty_brief_fails_the_analysis_handoff(self) -> None:
+        self.write_adapter('printf "\\n" > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
+
+        rc, out = self.run_analysis()
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn("EMPTY modeling-brief.md", out)
+        self.assertIn(f"FAILED  {NAME}: next-phase prerequisites not met", out)
+
+    def test_each_handoff_rejects_an_empty_input(self) -> None:
+        ws = phaselib.Workspace([NAME], artifact=str(self.tmp()))
+        for producer in phaselib.PHASES.values():
+            consumer = phaselib.PHASES.get(producer.next_phase_key or "")
+            if consumer is None or not consumer.handoff_inputs:
+                continue
+            for rel in consumer.handoff_inputs:
+                with self.subTest(handoff=consumer.key, empty=rel), contextlib.redirect_stdout(io.StringIO()):
+                    self.seed(list(consumer.handoff_inputs))
+                    self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [])
+                    (self.work_dir() / rel).write_text(" \n")
+                    self.assertEqual(producer.check_handoff(ws, [NAME], dry_run=False), [(NAME, 1)])
+
+    def test_review_rejects_unsafe_target_name_before_launch(self) -> None:
+        outside = self.tmp() / "outside"
+        self.write_adapter('touch "$0.ran"\n')
+
+        rc, out = self.run_phase("review", ["analysis", f"--agent={self.adapter.stem}", str(outside)])
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR: unsafe target name: {str(outside)!r}", out)
+        self.assertFalse(Path(f"{self.adapter}.ran").exists())
+        self.assertFalse(outside.exists())
+
+    def test_disabled_skill_does_not_claim_a_session_or_archive_outputs(self) -> None:
+        self.adapter = self.adapter.with_name("codex.sh")
+        self.write_adapter('printf brief > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
+        config = self.root / "config.toml"
+        self.set_env("CODEX_HOME", str(self.root))
+        resumelib.initialize_run(self.run_dir)
+        self.set_env(resumelib.INVOCATION_ENV, "first")
+        self.seed(["agent.attempt-1.log", "agent.resume.json"])
+        with mock.patch("specular.skill_refs.codex_plugin_status", return_value="absent"):
+            for settings in ('[[skills.config]]\nname="code-analysis"\nenabled=false', "[skills"):
+                config.write_text(settings)
+                with self.assertRaisesRegex(SystemExit, "Cannot prepare the agent instructions"):
+                    self.run_analysis()
+                self.assertEqual(resumelib.active_entries(self.run_dir), [])
+                for filename in ("agent.attempt-1.log", "agent.resume.json"):
+                    self.assertEqual((self.work_dir() / filename).read_text(), "seeded\n")
+            config.unlink()
+            self.set_env(resumelib.INVOCATION_ENV, "second")
+            self.set_env(resumelib.MANUAL_ENV, "1")
+            rc, out = self.run_analysis()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(resumelib.active_entries(self.run_dir), [])
+
+    def test_validation_requires_completion_but_standalone_confirmation_can_read_old_indexes(self) -> None:
+        from specular import confirmlib
+
+        self.seed(["modeling-brief.md", "spec/bug-report.md"])
+        spec = self.work_dir() / "spec"
+        ws = phaselib.Workspace([NAME])
+        phase = phaselib.SpecValidationPhase()
+        indexes: list[dict[str, object] | None] = [None, {"findings": []}, {"workflow_complete": False, "findings": []}]
+        for doc in indexes:
+            with self.subTest(doc=doc):
+                if doc is not None:
+                    (spec / "findings.json").write_text(json.dumps(doc))
+                self.assertEqual(phase.finalize_outputs(ws, [NAME], adapter=self.adapter, dry_run=False), [(NAME, 1)])
+                _, errors = confirmlib._expected_mc_ids(spec)
+                self.assertEqual(bool(errors), bool(doc and "workflow_complete" in doc))
+
     def test_live_analysis_refreshes_human_index_after_success(self) -> None:
         (self.run_dir / "pipeline.log").write_text("pipeline\n")
         self.write_adapter(
@@ -1550,6 +1702,15 @@ class TestHandoffGate(PhaseCase):
         self.assertEqual(rc, 9, out)
         self.assertEqual(calls, [["passed"]])
 
+    def test_review_rejects_duplicate_target_names_before_launch(self) -> None:
+        self.write_adapter('touch "$0.ran"\n')
+
+        rc, out = self.run_phase("review", ["analysis", f"--agent={self.adapter.stem}", NAME, NAME])
+
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR: duplicate target name: {NAME!r}", out)
+        self.assertFalse(Path(f"{self.adapter}.ran").exists())
+
     def test_handoff_failures_are_attributed_per_target(self) -> None:
         self.write_adapter(
             'name=$(basename "$(dirname "$SPECULAR_WORK_DIR")")\n'
@@ -1605,7 +1766,7 @@ class TestHandoffGate(PhaseCase):
         self.set_env("CAPTURE_DIR", str(captures))
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --prompt-file=*) prompt=${arg#*=} ;; esac; done\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
             'printf "%s\\n" "$SPECULAR_WORK_DIR" >> "$CAPTURE_DIR/workspaces"\n'
@@ -1698,8 +1859,8 @@ class TestHandoffGate(PhaseCase):
         self.assertIn("(16/17): starting fresh conversation 2 with research context 1", out)
         self.assertNotIn("(18/17)", out)
 
-    def test_sandboxed_agents_skip_compaction_and_others_still_compact(self) -> None:
-        for agent, compacted in (("claude-code", False), ("codex", False), ("copilot-cli", False), ("pi", True)):
+    def test_sandboxed_agents_skip_compaction(self) -> None:
+        for agent in ("claude-code", "codex", "copilot-cli", "pi"):
             with self.subTest(agent=agent):
                 captures = self.use_ladder_adapter(agent=agent)
                 self.set_env("SPECULAR_SANDBOX", "On")
@@ -1708,18 +1869,13 @@ class TestHandoffGate(PhaseCase):
                 rc, out = self.run_analysis(options=["--policy-retries=7"])
 
                 self.assertEqual(rc, POLICY_BLOCKED_RC, out)
-                compactions = captures / "compactions"
-                if compacted:
-                    self.assertEqual(compactions.read_text().split(), ["s-1", "s-1"])
-                    self.assertIn("(6/7): compacting the session before continuing (1/2)", out)
-                else:
-                    self.assertFalse(compactions.exists())
-                    self.assertEqual(
-                        _ladder_sessions(captures),
-                        ["1 new", *[f"{n} resumed s-1" for n in range(2, 7)], "7 new", "8 resumed s-7"],
-                    )
-                    self.assertIn("(6/7): starting fresh conversation 1", out)
-                    self.assertNotIn("compacting the session", out)
+                self.assertFalse((captures / "compactions").exists())
+                self.assertEqual(
+                    _ladder_sessions(captures),
+                    ["1 new", *[f"{n} resumed s-1" for n in range(2, 7)], "7 new", "8 resumed s-7"],
+                )
+                self.assertIn("(6/7): starting fresh conversation 1", out)
+                self.assertNotIn("compacting the session", out)
 
     def test_failed_compaction_starts_a_fresh_conversation_on_the_same_budget_unit(self) -> None:
         captures = self.use_ladder_adapter()
@@ -1832,7 +1988,7 @@ class TestHandoffGate(PhaseCase):
         self.patch_attr(phaselib, "_transient_resume_delay", lambda _attempt: 0.0)
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in '
             "--prompt-file=*) prompt=${arg#*=} ;; "
             "--log=*) log=${arg#*=} ;; "
@@ -1865,6 +2021,27 @@ class TestHandoffGate(PhaseCase):
         self.assertEqual((self.work_dir() / "agent.log").read_text(), "continued in session-exact-123\n")
         self.assertIn("resuming the exact session (1/1)", out)
 
+    def test_silent_agent_is_stopped_and_resumed_as_a_stall(self) -> None:
+        count = self.tmp() / "count"
+        captures = self.tmp()
+        sleeper = captures / "sleeper.pid"
+        self.set_env("COUNT_FILE", str(count))
+        self.set_env("CAPTURE_DIR", str(captures))
+        self.patch_attr(phaselib, "_transient_resume_delay", lambda _attempt: 0.0)
+        self.patch_attr(phaselib, "SILENCE_MINUTE_SECONDS", 1.0)
+        self.write_adapter(
+            _silent_adapter_body(sleeper, 'printf "brief\\n" > "$SPECULAR_WORK_DIR/modeling-brief.md"\n')
+        )
+
+        rc, out = self.run_analysis(options=["--silence-timeout=2"])
+
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(count.read_text(), "xx")
+        self.assertFalse(_is_running(int(sleeper.read_text())))
+        self.assertEqual((captures / "prompt-2.md").read_text(), phaselib._STALL_SESSION_RESUME_PROMPT)
+        self.assertIn("no agent output for 2 min; stopping the agent", out)
+        self.assertIn("stalled agent invocation; resuming the exact session (1/3)", out)
+
     def test_manual_resume_uses_exact_session_latest_extra_and_attempt_archive(self) -> None:
         count = self.tmp() / "count"
         captures = self.tmp()
@@ -1881,7 +2058,7 @@ class TestHandoffGate(PhaseCase):
         extra.write_text("Original priority\n")
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in '
             "--prompt-file=*) prompt=${arg#*=} ;; "
             "--log=*) log=${arg#*=} ;; "
@@ -1933,7 +2110,7 @@ class TestHandoffGate(PhaseCase):
             "--resume-state=*) resume=${arg#*=} ;; "
             "esac; done\n"
             'printf x >> "$count"\n'
-            'attempt=$(wc -c < "$count")\n'
+            'attempt=$(wc -c < "$count" | tr -d " ")\n'
             'if [ "$attempt" -eq 1 ]; then\n'
             '  printf "%s-session\n" "$RESUME_CASE" > "$resume"\n'
             '  printf "interrupted\n" > "$log"\n'
@@ -1954,11 +2131,11 @@ class TestHandoffGate(PhaseCase):
             '    printf "guide\n" > "$SPECULAR_WORK_DIR/harness/INSTRUMENTATION.md"\n'
             '    printf "{}\n" > "$SPECULAR_WORK_DIR/traces/one.ndjson"\n'
             "    ;;\n"
-            '  spec_validation) printf "bug report\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md" ;;\n'
-            '  bug_confirmation) printf "confirmed\n" > "$SPECULAR_WORK_DIR/confirmed-bugs.md" ;;\n'
+            '  spec_validation) printf \'{"workflow_complete":true,"findings":[]}\' > "$SPECULAR_WORK_DIR/spec/findings.json"\n'
+            '    printf "bug report\n" > "$SPECULAR_WORK_DIR/spec/bug-report.md" ;;\n'
+            f'  bug_confirmation) printf %s {shlex.quote(TestBugClassificationOutputs.CONFIRMED)} > "$SPECULAR_WORK_DIR/confirmed-bugs.md" ;;\n'
             "  bug_classification)\n"
-            '    printf "# Severity Classification\\n\\n## Summary\\n\\n## Per-entry classification\\n" '
-            '> "$SPECULAR_WORK_DIR/bug-severity.md"\n'
+            f'    printf %s {shlex.quote(EMPTY_SEVERITY)} > "$SPECULAR_WORK_DIR/bug-severity.md"\n'
             '    printf "No impact-bearing findings were recorded.\\n\\n## Findings\\n\\n- Other dispositions: 0.\\n\\n## Validation limits\\n\\nNo finding-specific validation limits were recorded.\\n" '
             '> "$SPECULAR_WORK_DIR/.summary-findings.md"\n'
             "    ;;\n"
@@ -1982,6 +2159,8 @@ class TestHandoffGate(PhaseCase):
                     self.seed(["spec/MC.tla"])
                 elif spec["key"] == "spec_validation":
                     self.seed(["modeling-brief.md"])
+                elif spec["key"] == "bug_classification":
+                    (self.work_dir() / "confirmed-bugs.md").write_text(TestBugClassificationOutputs.CONFIRMED)
                 resumelib.initialize_run(self.run_dir)
                 resumelib.save_configuration(self.run_dir, {"agent": self.adapter.stem})
                 args = [f"--agent={self.adapter.stem}", *extra_args]
@@ -2018,7 +2197,7 @@ class TestHandoffGate(PhaseCase):
         self.write_adapter(
             'name=$(basename "$(dirname "$SPECULAR_WORK_DIR")")\n'
             'printf x >> "$CAPTURE_DIR/$name-count"\n'
-            'attempt=$(wc -c < "$CAPTURE_DIR/$name-count")\n'
+            'attempt=$(wc -c < "$CAPTURE_DIR/$name-count" | tr -d " ")\n'
             'for arg do case "$arg" in '
             "--log=*) log=${arg#*=} ;; "
             "--resume-state=*) resume=${arg#*=} ;; "
@@ -2110,7 +2289,7 @@ class TestHandoffGate(PhaseCase):
         self.patch_attr(phaselib, "_transient_resume_delay", lambda _attempt: 0.0)
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in '
             "--prompt-file=*) prompt=${arg#*=} ;; "
             "--log=*) log=${arg#*=} ;; "
@@ -2164,7 +2343,7 @@ class TestHandoffGate(PhaseCase):
         self.patch_attr(phaselib, "_transient_resume_delay", lambda _attempt: 0.0)
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
             'printf "failure-%s\\n" "$attempt" > "$log"\n'
             "exit 74\n"
@@ -2184,7 +2363,7 @@ class TestHandoffGate(PhaseCase):
         self.set_env("COUNT_FILE", str(count))
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             '[ "$attempt" -ne 1 ] || exit 76\n'
             '[ "$attempt" -ne 2 ] || exit 75\n'
             '[ "$attempt" -ne 3 ] || exit 76\n'
@@ -2206,7 +2385,7 @@ class TestHandoffGate(PhaseCase):
         self.set_env("COUNT_FILE", str(count))
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             '[ "$attempt" -ne 1 ] || exit 75\n'
             '[ "$attempt" -ne 2 ] || exit 76\n'
             '[ "$attempt" -ne 3 ] || exit 75\n'
@@ -2229,7 +2408,7 @@ class TestHandoffGate(PhaseCase):
         self.write_adapter(
             'name=$(basename "$(dirname "$SPECULAR_WORK_DIR")")\n'
             'printf x >> "$COUNT_DIR/$name"\n'
-            'attempt=$(wc -c < "$COUNT_DIR/$name")\n'
+            'attempt=$(wc -c < "$COUNT_DIR/$name" | tr -d " ")\n'
             'if [ "$name" = a ] && [ "$attempt" -le 2 ]; then exit 76; fi\n'
             'if [ "$name" = b ] && [ "$attempt" -le 1 ]; then exit 76; fi\n'
             'printf "brief\\n" > "$SPECULAR_WORK_DIR/modeling-brief.md"\n'
@@ -2264,20 +2443,12 @@ class TestHandoffGate(PhaseCase):
 
 class TestBugClassificationOutputs(PhaseCase):
     CONFIRMED = "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n\n"
-    SEVERITY = (
-        "# Severity Classification — target\n\n"
-        "## Summary\n\n"
-        "- Total entries: 0\n"
-        "- Reproduced bugs: 0\n"
-        "- Severity-bearing findings: 0\n"
-        "- Critical: 0\n"
-        "- High: 0\n"
-        "- Medium: 0\n"
-        "- Low: 0\n"
-        "- No-severity dispositions: 0\n\n"
-        "## Per-entry classification\n\n"
-        "| Entry | Finding | Status | Severity | Reasoning |\n"
-        "|-------|---------|--------|----------|-----------|\n"
+    SEVERITY = EMPTY_SEVERITY
+    ONE_HIGH = (
+        EMPTY_SEVERITY.replace("Total entries: 0", "Total entries: 1")
+        .replace("Reproduced bugs: 0", "Reproduced bugs: 1")
+        .replace("High: 0", "High: 1")
+        + "| 1 | MC-1 | REPRODUCED | High | A delayed response causes one request to fail. | Medium | Needs a slow peer. |\n"
     )
     FINDINGS = (
         "No impact-bearing findings were recorded.\n\n"
@@ -2338,6 +2509,79 @@ class TestBugClassificationOutputs(PhaseCase):
         tracker.initialize(resume=False)
         tracker.complete_run((name,))
 
+    def test_legacy_classification_preserves_full_input_and_publishes_one_report(self) -> None:
+        self.seed_complete_summary()
+        confirmed = self.CONFIRMED.rstrip() + (
+            "\n| 1 | MC-1 | REPRODUCED | yes |\n\n## Entry 1: Requests time out\n\n"
+            "- **Finding ID**: MC-1\n- **Status**: REPRODUCED\n- **Novelty**: NEW\n- **Severity**: Low\n\n"
+            "### Reproduction\n\n| Method | Reproduced |\n|---|---|\n| Public API | 1/5 |\n"
+        )
+        (self.work_dir() / "confirmed-bugs.md").write_text(confirmed)
+        self.write_adapter(
+            self.write_output("bug-severity.md", self.ONE_HIGH)
+            + self.write_output(
+                ".summary-findings.md",
+                "One request times out.\n\n## Findings\n\n- **MC-1 — Requests time out** — Status: `REPRODUCED`."
+                " Caveat: five nodes required.\n\n## Validation limits\n\nNone.\n",
+            )
+        )
+        rc, output = self.run_classification()
+        self.assertEqual(rc, 0, output)
+        link = "[Bug 1](confirmed-bugs.md#bug-1-requests-time-out)"
+        report = (self.work_dir() / "confirmed-bugs.md").read_text()
+        self.assertIn("[Bug 1](#bug-1-requests-time-out)", report)
+        self.assertIn("| Requests time out | Public API | High | Medium |", report)
+        self.assertIn("**Likelihood** · Medium · Needs a slow peer.", report)
+        self.assertNotIn("Low", report)
+        self.assertIn("five nodes required", report)
+        self.assertIn("| Public API | 1/5 |", report)
+        self.assertFalse((self.work_dir() / "bug-severity.md").exists())
+        self.assertIn(
+            f"| {link} | High | Medium | Requests time out | Public API |",
+            (self.work_dir() / "summary.md").read_text(),
+        )
+        self.assertEqual((self.work_dir() / ".confirmed-bugs.md").read_text(), confirmed)
+        self.assertEqual((self.work_dir() / ".bug-severity.md").read_text(), self.ONE_HIGH)
+
+    def test_protects_internal_confirmation_and_public_report_during_classification(self) -> None:
+        work = self.work_dir()
+        resource_summary.publish_confirmation(work, NAME, self.CONFIRMED)
+        public = (work / "confirmed-bugs.md").read_text()
+        for filename in (".confirmed-bugs.md", "confirmed-bugs.md"):
+            with self.subTest(filename=filename):
+                self.write_adapter(
+                    self.write_output(filename, "clobbered")
+                    + self.write_output(".bug-severity.md", self.SEVERITY)
+                    + self.write_output(".summary-findings.md", self.FINDINGS)
+                )
+                rc, out = self.run_classification()
+                self.assertEqual(rc, 1, out)
+                self.assertEqual((work / ".confirmed-bugs.md").read_text(), self.CONFIRMED)
+                self.assertEqual((work / "confirmed-bugs.md").read_text(), public)
+                self.assertFalse((work / "bug-severity.md").exists())
+                self.assertFalse((work / ".bug-severity.md").exists())
+
+    def test_classification_recovers_missing_public_page_and_failed_retry_removes_grades(self) -> None:
+        work = self.work_dir()
+        record = self.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n\n## Entry 1: Requests time out\n"
+        resource_summary.publish_confirmation(work, NAME, record)
+        public = work / "confirmed-bugs.md"
+        public.unlink()  # interrupted after the canonical write
+        self.write_adapter(self.write_output(".bug-severity.md", self.ONE_HIGH))
+        rc, output = self.run_classification()
+        self.assertEqual(rc, 0, output)
+        self.assertIn("| High |", public.read_text())
+        self.write_adapter("exit 9\n")
+        rc, output = self.run_classification()
+        self.assertEqual(rc, 9, output)
+        self.assertNotIn("High", public.read_text())
+        self.assertIn("Requests time out", public.read_text())
+        self.assertEqual((work / ".confirmed-bugs.md").read_text(), record)
+        # A failed worker may have left a syntactically complete draft for resume.
+        (work / ".bug-severity.md").write_text(self.ONE_HIGH)
+        resource_summary.publish_confirmation(work, NAME, record)
+        self.assertNotIn("High", public.read_text())
+
     def test_missing_findings_fragment_is_fail_soft(self) -> None:
         self.write_adapter(self.write_output("bug-severity.md", self.SEVERITY))
 
@@ -2349,6 +2593,50 @@ class TestBugClassificationOutputs(PhaseCase):
         summary = (self.work_dir() / "summary.md").read_text()
         self.assertIn("Run status: **Incomplete**", summary)
         self.assertIn("The findings summary is unavailable", summary)
+
+    def test_invalid_ratings_are_not_published_or_retried(self) -> None:
+        self.seed_complete_summary()
+        for bad in (
+            "## Summary\n\n## Per-entry classification\n",
+            self.ONE_HIGH,
+            self.SEVERITY.replace("Low: 0", "Low: 1"),
+            # A new classification must rate likelihood, even with no entries.
+            self.SEVERITY.replace(" Likelihood | Conditions |", "").replace("------------|------------|", ""),
+        ):
+            with self.subTest(bad=bad):
+                self.write_adapter(self.write_output("bug-severity.md", bad))
+                rc, out = self.run_classification()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("Phase 4b output invalid", out)
+                self.assertFalse((self.work_dir() / "summary.md").exists())
+                self.assertFalse((self.work_dir() / "bug-severity.md").exists())
+                self.assertEqual((self.work_dir() / "bug-severity.invalid.md").read_text(), bad)
+
+    def test_cannot_rewrite_confirmation_to_match_classification(self) -> None:
+        self.write_adapter(
+            self.write_output("confirmed-bugs.md", self.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n")
+            + self.write_output("bug-severity.md", self.ONE_HIGH)
+        )
+        rc, out = self.run_classification()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("changed read-only", out)
+        self.assertEqual((self.work_dir() / "confirmed-bugs.md").read_text(), self.CONFIRMED)
+        self.assertFalse((self.work_dir() / "bug-severity.md").exists())
+
+    def test_rating_in_summary_is_omitted_without_failing_classification(self) -> None:
+        for rating in ("Severity: High", "Likelihood: Low"):
+            with self.subTest(rating=rating):
+                self.write_adapter(
+                    self.write_output("bug-severity.md", self.SEVERITY)
+                    + self.write_output(
+                        ".summary-findings.md",
+                        self.FINDINGS.replace("Other dispositions", f"{rating}. Other dispositions"),
+                    )
+                )
+                rc, out = self.run_classification()
+                self.assertEqual(rc, 0, out)
+                self.assertIn("contains a severity or likelihood rating", out)
+                self.assertNotIn(rating, (self.work_dir() / "summary.md").read_text())
 
     def test_requires_severity_output(self) -> None:
         self.seed_complete_summary()
@@ -2474,6 +2762,18 @@ class TestBugClassificationOutputs(PhaseCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(summary.read_bytes(), before)
 
+    def test_instruction_error_does_not_remove_previous_classification(self) -> None:
+        self.seed_complete_summary()
+        self.write_adapter("exit 9\n")
+        files = [self.work_dir() / name for name in ("summary.md", ".summary-findings.md")]
+        before = [path.read_bytes() for path in files]
+        with (
+            mock.patch.object(phaselib, "materialize_skill_refs", side_effect=ValueError("missing skill")),
+            self.assertRaisesRegex(SystemExit, "missing skill"),
+        ):
+            self.run_classification()
+        self.assertEqual([path.read_bytes() for path in files], before)
+
     def test_unstarted_sibling_keeps_its_completed_summary(self) -> None:
         self.seed_complete_summary("ALPHA OLD", NAME)
         self.seed_complete_summary("BETA OLD", "beta")
@@ -2564,7 +2864,7 @@ class TestBugClassificationOutputs(PhaseCase):
             "| 1 | MC-1 | REPRODUCED | yes |\n\n"
         )
         self.write_adapter(
-            self.write_output("bug-severity.md", self.SEVERITY)
+            self.write_output("bug-severity.md", self.ONE_HIGH)
             + self.write_output(".summary-findings.md", self.FINDINGS)
         )
 
@@ -2667,12 +2967,12 @@ class TestBugClassificationOutputs(PhaseCase):
         self.set_env("COUNT_FILE", str(count))
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'if [ "$attempt" -eq 1 ]; then\n'
-            + self.write_output("bug-severity.md", self.SEVERITY)
+            + self.write_output(".bug-severity.md", self.SEVERITY)
             + "  exit 76\n"
             + "fi\n"
-            + 'test -s "$SPECULAR_WORK_DIR/bug-severity.md"\n'
+            + 'test -s "$SPECULAR_WORK_DIR/.bug-severity.md"\n'
             + self.write_output(".summary-findings.md", self.FINDINGS)
         )
 
@@ -2680,7 +2980,7 @@ class TestBugClassificationOutputs(PhaseCase):
 
         self.assertEqual(rc, 0, out)
         self.assertEqual(count.read_text(), "xx")
-        self.assertEqual((self.work_dir() / "bug-severity.md").read_text(), self.SEVERITY)
+        self.assertEqual((self.work_dir() / ".bug-severity.md").read_text(), self.SEVERITY)
 
     def test_manual_resume_preserves_partial_output(self) -> None:
         count = self.tmp() / "count"
@@ -2690,20 +2990,20 @@ class TestBugClassificationOutputs(PhaseCase):
         self.set_env(resumelib.INVOCATION_ENV, "classify-invocation-1")
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --resume-state=*) resume=${arg#*=} ;; esac; done\n'
             'if [ "$attempt" -eq 1 ]; then\n'
-            + self.write_output("bug-severity.md", self.SEVERITY)
+            + self.write_output(".bug-severity.md", self.SEVERITY)
             + '  printf "classify-session\\n" > "$resume"\n'
             + "  exit 9\n"
             + "fi\n"
-            + 'test -s "$SPECULAR_WORK_DIR/bug-severity.md"\n'
+            + 'test -s "$SPECULAR_WORK_DIR/.bug-severity.md"\n'
             + self.write_output(".summary-findings.md", self.FINDINGS)
         )
 
         first_rc, first_out = self.run_classification(options=["--transient-resumes=0"])
         self.assertEqual(first_rc, 9, first_out)
-        self.assertEqual((self.work_dir() / "bug-severity.md").read_text(), self.SEVERITY)
+        self.assertEqual((self.work_dir() / ".bug-severity.md").read_text(), self.SEVERITY)
 
         self.set_env(resumelib.INVOCATION_ENV, "classify-invocation-2")
         self.set_env(resumelib.MANUAL_ENV, "1")
@@ -2711,7 +3011,7 @@ class TestBugClassificationOutputs(PhaseCase):
 
         self.assertEqual(resumed_rc, 0, resumed_out)
         self.assertEqual(count.read_text(), "xx")
-        self.assertEqual((self.work_dir() / "bug-severity.md").read_text(), self.SEVERITY)
+        self.assertEqual((self.work_dir() / ".bug-severity.md").read_text(), self.SEVERITY)
         self.assertEqual((self.work_dir() / ".summary-findings.md").read_text(), self.FINDINGS)
 
 
@@ -2905,6 +3205,95 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("finding_id 'MC-WRONG' conflicts with report identity 'MC-1'", out)
 
+    def test_legacy_confirmation_omits_prior_severity(self) -> None:
+        report = (
+            TestBugClassificationOutputs.CONFIRMED.rstrip()
+            + "\n| 1 | MC-1 | MASKED | no |\n\n## Entry 1: Guarded\n- **Status**: MASKED\n"
+        )
+        self._legacy_fixture(report + "- **Severity**: High\n")
+        self.set_env("LEGACY_NO_RR", "1")
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual((self.work_dir() / ".confirmed-bugs.md").read_text(), report)
+
+    def test_legacy_rerun_cannot_leave_an_earlier_reproduced_verdict_active(self) -> None:
+        work = self.work_dir()
+        self.set_env("LEGACY_NO_RR", "1")
+        prior = TestBugClassificationOutputs.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n"
+        for table in (
+            "| Bug | Finding | Status |\n|---|---|---|\n| 1 | MC-1 | FALSE POSITIVE |\n",
+            "| Entry | Finding | Status  | Counts as final bug? |\n|---|---|---|---|\n| 1 | MC-1 | FALSE POSITIVE | no |\n",
+        ):
+            with self.subTest(table=table):
+                resource_summary.publish_confirmation(work, NAME, prior)
+                (work / "summary.md").write_text("stale summary")
+                self._legacy_fixture(table + "\n## Bug 1: one\n- **Finding ID**: MC-1\n- **Status**: FALSE POSITIVE\n")
+                rc, out = self._run_legacy()
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(
+                    resource_summary._confirmation_finding_statuses(
+                        (work / ".confirmed-bugs.md").read_text(), impact_only=False
+                    ),
+                    {"MC-1": "FALSE POSITIVE"},
+                )
+                self.assertIn("No bugs were confirmed", (work / "confirmed-bugs.md").read_text())
+                self.assertFalse((work / "summary.md").exists())
+
+        resource_summary.publish_confirmation(work, NAME, prior)
+        self._legacy_fixture("Unparseable report\n")
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual((work / ".confirmed-bugs.md").read_text(), prior)
+        self.assertIn("1 bug", (work / "confirmed-bugs.md").read_text())
+
+    def test_unchanged_legacy_confirmation_keeps_only_previously_published_ratings(self) -> None:
+        work = self.work_dir()
+        self.set_env("LEGACY_NO_RR", "1")
+        prior = TestBugClassificationOutputs.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n"
+        self._legacy_fixture(prior)
+        resource_summary.publish_confirmation(work, NAME, prior)
+        public = work / "confirmed-bugs.md"
+        summary = work / "summary.md"
+        unrated = public.read_bytes()
+        (work / ".bug-severity.md").write_text(TestBugClassificationOutputs.ONE_HIGH)
+        summary.write_text("Run incomplete")
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(public.read_bytes(), unrated)
+        resource_summary.publish_classified_report(work, NAME, prior, TestBugClassificationOutputs.ONE_HIGH, None)
+        summary.write_text("Previously published summary")
+        rated = public.read_bytes()
+        self.assertIn(b"High", rated)
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(public.read_bytes(), rated)
+        self.assertEqual(summary.read_text(), "Previously published summary")
+
+    def test_failed_legacy_attempt_cannot_replace_the_last_published_result(self) -> None:
+        work = self.work_dir()
+        self.set_env("LEGACY_NO_RR", "1")
+        self.set_env("LEGACY_ADAPTER_RC", "9")
+        self._legacy_fixture("| Bug | Finding | Status |\n|---|---|---|\n| 1 | MC-1 | FALSE POSITIVE |\n")
+        rc, out = self._run_legacy()
+        self.assertEqual(rc, 9, out)
+        self.assertFalse((work / "confirmed-bugs.md").exists())
+        self.assertEqual(ci_verdict.prior_findings(work), {})
+
+        prior = TestBugClassificationOutputs.CONFIRMED.rstrip() + "\n| 1 | MC-1 | REPRODUCED | yes |\n"
+        resource_summary.publish_confirmation(work, NAME, prior)
+        resource_summary.publish_classified_report(work, NAME, prior, TestBugClassificationOutputs.ONE_HIGH, None)
+        (work / "summary.md").write_text("Previous summary")
+        files = [work / name for name in (".confirmed-bugs.md", "confirmed-bugs.md", ".bug-severity.md", "summary.md")]
+        before = [path.read_bytes() for path in files]
+        for mode in ("partial", "no output"):
+            with self.subTest(mode=mode):
+                if mode == "no output":
+                    self.adapter.write_text("#!/bin/sh\nexit 9\n")
+                rc, out = self._run_legacy()
+                self.assertEqual(rc, 9, out)
+                self.assertEqual(ci_verdict.prior_findings(work), {"MC-1": "REPRODUCED"})
+                self.assertEqual([path.read_bytes() for path in files], before)
+
     def test_legacy_report_without_repair_requests_is_a_noop(self) -> None:
         self._legacy_fixture(
             "# Confirmed Bugs — footest\n\n"
@@ -2921,6 +3310,38 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
 
         self.assertEqual(rc, 0, out)
         self.assertFalse((self.work_dir() / "spec" / "repair-requests").exists())
+
+    def test_legacy_report_replaces_parallel_candidates_and_verdicts(self) -> None:
+        candidates = self.work_dir() / "spec" / "candidates.json"
+        candidates.parent.mkdir(parents=True, exist_ok=True)
+        candidates.write_text('{"findings": []}\n')
+        verdict = self.work_dir() / "confirmation" / "MC-1" / "verdict.json"
+        verdict.parent.mkdir(parents=True)
+        verdict.write_text("{}\n")
+        self._legacy_fixture(
+            "# Confirmed Bugs — footest\n\n"
+            "| Bug | Finding | Status |\n"
+            "|---|---|---|\n"
+            "| 1 | MC-1 | FALSE POSITIVE |\n\n"
+            "## Bug 1: one\n\n"
+            "- **Finding ID**: MC-1\n"
+            "- **Status**: FALSE POSITIVE\n"
+        )
+        self.set_env("LEGACY_NO_RR", "1")
+        self.set_env("LEGACY_ADAPTER_RC", "1")
+
+        rc, out = self._run_legacy()
+
+        self.assertNotEqual(rc, 0, out)
+        self.assertTrue(candidates.is_file())
+        self.assertTrue(verdict.is_file())
+
+        self.set_env("LEGACY_ADAPTER_RC", "0")
+        rc, out = self._run_legacy()
+
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(candidates.exists())
+        self.assertFalse(verdict.exists())
 
     def test_legacy_preflight_migrates_old_rr_before_zero_pending_report_overwrite(self) -> None:
         from specular import confirmlib
@@ -2976,7 +3397,8 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
 
         self.assertEqual(rc, 1, out)
         self.assertIn("RR-001 is OPEN but is not linked", out)
-        self.assertNotIn("RR-001", (work_spec.parent / "confirmed-bugs.md").read_text())
+        # The invalid replacement must not orphan the previous report's open request.
+        self.assertIn("PENDING REPAIR (RR-001)", (work_spec.parent / "confirmed-bugs.md").read_text())
         migrated = request.read_text()
         self.assertIn("finding_id: MC-1", migrated)
         self.assertRegex(migrated, r"(?m)^allocation_key: [0-9a-f]{64}$")
@@ -3067,7 +3489,7 @@ class TestRunAgentBlocking(PhaseCase):
         adapter.write_text(
             "#!/bin/sh\n"
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
-            'printf "done\\n" > "$log"\n'
+            'printf "done\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
             "usage=${log%.log}.usage.json\n"
             "printf '%s\\n' "
             '\'{"agent":"fake","total_cost_usd":0,"usage":{"total_tokens":0,'
@@ -3110,10 +3532,10 @@ class TestRunAgentBlocking(PhaseCase):
         adapter.write_text(
             "#!/bin/sh\n"
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
             "usage=${log%.log}.usage.json\n"
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             'if [ "$attempt" -eq 1 ]; then\n'
             "  printf '%s\\n' "
             '\'{"session_id":"claude-turn","total_cost_usd":0.001784,'
@@ -3183,7 +3605,7 @@ class TestRunAgentBlocking(PhaseCase):
             "probe_rc=$?\n"
             f'printf "%s\\n%s\\n%s\\n%s\\n" "$probe_rc" "${{GIT_DIR-unset}}" '
             f'"$GIT_SSH_COMMAND" "$GIT_CEILING_DIRECTORIES" > "{capture}"\n'
-            'printf "done\\n" > "$log"\n'
+            'printf "done\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         adapter.chmod(0o755)
         self.set_env("SPECULAR_SOURCE_SNAPSHOT", "1")
@@ -3218,11 +3640,11 @@ class TestRunAgentBlocking(PhaseCase):
         adapter.write_text(
             "#!/bin/sh\n"
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --prompt-file=*) prompt=${arg#*=} ;; --log=*) log=${arg#*=} ;; esac; done\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
             '[ "$attempt" -gt 2 ] || exit 76\n'
-            'printf "continued\\n" > "$log"\n'
+            'printf "continued\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         adapter.chmod(0o755)
         self.set_env("COUNT_FILE", str(count))
@@ -3663,7 +4085,7 @@ class TestRunAgentBlocking(PhaseCase):
             "#!/bin/sh\n"
             "set -eu\n"
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in '
             "--prompt-file=*) prompt=${arg#*=} ;; "
             "--log=*) log=${arg#*=} ;; "
@@ -3677,7 +4099,7 @@ class TestRunAgentBlocking(PhaseCase):
             "  exit 74\n"
             "fi\n"
             '[ "$(cat "$resume")" = "blocking-session-456" ]\n'
-            'printf "continued answer\\n" > "$log"\n'
+            'printf "continued answer\\n" | tee "$log" > "${log%.log}.last-message.txt"\n'
         )
         adapter.chmod(0o755)
         self.set_env("COUNT_FILE", str(count))
@@ -3700,7 +4122,8 @@ class TestRunAgentBlocking(PhaseCase):
         self.assertEqual(rc, 0)
         self.assertEqual(text, "continued answer\n")
         self.assertEqual(count.read_text(), "xx")
-        sleep.assert_called_once_with(phaselib._transient_resume_delay(1))
+        # Popen.wait(timeout=...) also sleeps while it polls the turn; count only the backoff.
+        self.assertEqual(sleep.call_args_list.count(mock.call(phaselib._transient_resume_delay(1))), 1)
         self.assertEqual((captures / "prompt-1.md").read_text(), "original blocking prompt with detailed evidence")
         self.assertEqual((captures / "prompt-2.md").read_text(), phaselib._SESSION_RESUME_PROMPT)
         self.assertEqual((captures / "resume-paths").read_text().splitlines(), [str(captures / "turn.resume.json")] * 2)
@@ -3714,9 +4137,9 @@ class TestRunAgentBlocking(PhaseCase):
         adapter.write_text(
             "#!/bin/sh\n"
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             "set -- $ADAPTER_CODES\n"
             "shift $((attempt - 1))\n"
             'exit "${1:-99}"\n'
@@ -3732,6 +4155,13 @@ class TestRunAgentBlocking(PhaseCase):
             ("74 74 72 0", AUTH_REFRESH_FAILURE_RC, 3),
             # The ordinary transient budget is unaffected by an earlier refresh failure.
             ("72 74 74 74 0", 0, 5),
+            # A stalled invocation resumes up to STALL_TIMEOUT_RESUMES (3) times.
+            (f"{STALL_TIMEOUT_RC} 0", 0, 2),
+            (
+                f"{STALL_TIMEOUT_RC} {STALL_TIMEOUT_RC} {STALL_TIMEOUT_RC} {STALL_TIMEOUT_RC} {STALL_TIMEOUT_RC}",
+                STALL_TIMEOUT_RC,
+                4,
+            ),
         )
         for codes, expected_rc, invocations in cases:
             with self.subTest(codes=codes):
@@ -3751,6 +4181,100 @@ class TestRunAgentBlocking(PhaseCase):
                 self.assertEqual(count.read_text(), "x" * invocations)
                 self.assertEqual(text, f"attempt-{invocations}\n")
 
+    def test_stall_timeout_resumes_exact_session_with_stall_recovery_prompt(self) -> None:
+        adapter = self.tmp() / "adapter.sh"
+        count = self.tmp() / "count"
+        captures = self.tmp()
+        adapter.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            'printf x >> "$COUNT_FILE"\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
+            'for arg do case "$arg" in '
+            "--prompt-file=*) prompt=${arg#*=} ;; "
+            "--log=*) log=${arg#*=} ;; "
+            "--resume-state=*) resume=${arg#*=} ;; "
+            "esac; done\n"
+            'if [ ! -f "$resume" ]; then printf "conv-stall-session\\n" > "$resume"; fi\n'
+            'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
+            f'if [ "$attempt" -eq 1 ]; then exit {STALL_TIMEOUT_RC}; fi\n'
+            "exit 0\n"
+        )
+        adapter.chmod(0o755)
+        self.set_env("COUNT_FILE", str(count))
+        self.set_env("CAPTURE_DIR", str(captures))
+        with mock.patch("specular.phaselib.time.sleep"):
+            rc, text = phaselib.run_agent_blocking(
+                adapter,
+                "original finding prompt",
+                captures / "turn.prompt.md",
+                captures / "turn.log",
+                phase_key="bug_confirmation",
+                work_dir=self.work_dir(),
+                claude_alias="profile",
+            )
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(text, "attempt-2\n")
+        self.assertEqual((captures / "prompt-1.md").read_text(), "original finding prompt")
+        resumed_prompt = (captures / "prompt-2.md").read_text()
+        self.assertIn("stalled with no progress", resumed_prompt)
+        self.assertIn("/dev/null", resumed_prompt)
+
+    def test_silent_blocking_turn_is_stopped_with_its_children_and_resumed_as_a_stall(self) -> None:
+        adapter = self.tmp() / "adapter.sh"
+        count = self.tmp() / "count"
+        captures = self.tmp()
+        sleeper = captures / "sleeper.pid"
+        adapter.write_text("#!/bin/sh\nset -eu\n" + _silent_adapter_body(sleeper, ":\n"))
+        adapter.chmod(0o755)
+        self.set_env("COUNT_FILE", str(count))
+        self.set_env("CAPTURE_DIR", str(captures))
+        self.patch_attr(phaselib, "SILENCE_MINUTE_SECONDS", 1.0)
+        with mock.patch("specular.phaselib.time.sleep"):
+            rc, _text = phaselib.run_agent_blocking(
+                adapter,
+                "original finding prompt",
+                captures / "turn.prompt.md",
+                captures / "turn.log",
+                phase_key="bug_confirmation",
+                work_dir=self.work_dir(),
+                claude_alias="profile",
+                silence_timeout=2,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(count.read_text(), "xx")
+        # The quiet child shares the phase's process group, so only a tree kill reaches it.
+        self.assertFalse(_is_running(int(sleeper.read_text())))
+        self.assertEqual((captures / "prompt-2.md").read_text(), phaselib._STALL_SESSION_RESUME_PROMPT)
+
+    def test_quiet_blocking_turn_runs_on_while_its_tlc_task_runs_or_the_timeout_is_off(self) -> None:
+        self.patch_attr(phaselib, "SILENCE_MINUTE_SECONDS", 0.2)
+        for silence_timeout, tlc_running in ((1, True), (0, False)):
+            with self.subTest(silence_timeout=silence_timeout, tlc_running=tlc_running):
+                root = self.tmp()
+                adapter = root / "adapter.sh"
+                adapter.write_text('#!/bin/sh\nprintf x >> "$COUNT_FILE"\nsleep 2\n')
+                adapter.chmod(0o755)
+                self.set_env("COUNT_FILE", str(root / "count"))
+                if tlc_running:
+                    _running_tlc_task(self, self.work_dir(), root / "turn.log")
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    rc, _text = phaselib.run_agent_blocking(
+                        adapter,
+                        "prompt",
+                        root / "turn.prompt.md",
+                        root / "turn.log",
+                        phase_key="bug_confirmation",
+                        work_dir=self.work_dir(),
+                        claude_alias="profile",
+                        silence_timeout=silence_timeout,
+                    )
+                self.assertEqual(rc, 0)
+                self.assertEqual((root / "count").read_text(), "x")
+                self.assertNotIn("no agent output", output.getvalue())
+
     def test_rate_limit_replay_preserves_exact_session_and_spent_retry_budgets(self) -> None:
         adapter = self.tmp() / "adapter.sh"
         count = self.tmp() / "count"
@@ -3759,7 +4283,7 @@ class TestRunAgentBlocking(PhaseCase):
             "#!/bin/sh\n"
             "set -eu\n"
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in '
             "--prompt-file=*) prompt=${arg#*=} ;; "
             "--log=*) log=${arg#*=} ;; "
@@ -3769,7 +4293,7 @@ class TestRunAgentBlocking(PhaseCase):
             '[ "$(cat "$resume")" = "shared-session-789" ]\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
             'cat "$resume" >> "$CAPTURE_DIR/sessions"\n'
-            'printf "attempt-%s\\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             'case "$attempt" in\n'
             "  1) exit 74 ;;\n"
             "  2) exit 76 ;;\n"
@@ -3813,7 +4337,8 @@ class TestRunAgentBlocking(PhaseCase):
         self.assertEqual((first_rc, first_text), (quota.RATE_LIMIT_RC, "attempt-3\n"))
         self.assertEqual((second_rc, second_text), (POLICY_BLOCKED_RC, "attempt-4\n"))
         self.assertEqual(count.read_text(), "xxxx")
-        sleep.assert_called_once_with(phaselib._transient_resume_delay(1))
+        # Popen.wait(timeout=...) also sleeps while it polls the turn; count only the backoff.
+        self.assertEqual(sleep.call_args_list.count(mock.call(phaselib._transient_resume_delay(1))), 1)
         self.assertEqual(state.policy_attempt, 1)
         self.assertEqual(state.transient_attempt, 1)
         self.assertEqual(state.invocation_attempt, 4)
@@ -3834,7 +4359,7 @@ class TestRunAgentBlocking(PhaseCase):
             "#!/bin/sh\n"
             "set -eu\n"
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in '
             "--prompt-file=*) prompt=${arg#*=} ;; "
             "--log=*) log=${arg#*=} ;; "
@@ -3842,7 +4367,7 @@ class TestRunAgentBlocking(PhaseCase):
             "esac; done\n"
             'if [ ! -f "$resume" ]; then printf "manual-session\n" > "$resume"; fi\n'
             'cp "$prompt" "$CAPTURE_DIR/prompt-$attempt.md"\n'
-            'printf "attempt-%s\n" "$attempt" > "$log"\n'
+            'printf "attempt-%s\n" "$attempt" | tee "$log" > "${log%.log}.last-message.txt"\n'
             'case "$attempt" in\n'
             "  1) exit 74 ;;\n"
             "  2) exit 76 ;;\n"
@@ -4050,7 +4575,7 @@ class TestRunAgentBlocking(PhaseCase):
             log_file.with_suffix(".last-message.txt").write_text("VERDICT: REPRODUCED\n")
             return _Result()
 
-        with mock.patch("specular.phaselib.subprocess.run", fake_run):
+        with mock.patch("specular.phaselib.subprocess.Popen", _completed_turn(fake_run)):
             rc, text = phaselib.run_agent_blocking(
                 adapter,
                 "prompt body",
@@ -4065,34 +4590,26 @@ class TestRunAgentBlocking(PhaseCase):
         self.assertEqual(text, "VERDICT: REPRODUCED\n")
         self.assertEqual(log_file.read_text(), "Codex CLI transcript\ncommand output\n")
 
-    def test_codex_missing_final_message_does_not_return_transcript(self) -> None:
-        adapter = self.tmp() / "codex.sh"
-        adapter.write_text("#!/bin/sh\nexit 0\n")
-        adapter.chmod(0o755)
-        prompt_file = self.tmp() / "prompt.md"
-        log_file = self.tmp() / "turn.log"
-
-        class _Result:
-            returncode = 0
-
-        def fake_run(_cmd: list[str], **_kwargs: Any) -> _Result:
-            log_file.write_text("successful CLI transcript without a final-message sidecar\n")
-            return _Result()
-
-        with mock.patch("specular.phaselib.subprocess.run", fake_run):
-            rc, text = phaselib.run_agent_blocking(
-                adapter,
-                "prompt body",
-                prompt_file,
-                log_file,
-                phase_key="bug_confirmation",
-                work_dir=self.work_dir(),
-                claude_alias="profile",
-            )
-
-        self.assertEqual(rc, 0)
-        self.assertEqual(text, "")
-        self.assertIn("successful CLI transcript", log_file.read_text())
+    def test_missing_final_message_never_returns_the_log(self) -> None:
+        for agent in ("claude-code", "codex"):
+            with self.subTest(agent=agent):
+                base = self.tmp()
+                log_file = base / "turn.log"
+                (base / "turn.last-message.txt").write_text("answer of an earlier turn\n")
+                adapter = base / f"{agent}.sh"
+                adapter.write_text(f"#!/bin/sh\nprintf 'running ls\\nVERDICT: MASKED\\n' > '{log_file}'\n")
+                adapter.chmod(0o755)
+                rc, text = phaselib.run_agent_blocking(
+                    adapter,
+                    "prompt body",
+                    base / "prompt.md",
+                    log_file,
+                    phase_key="bug_confirmation",
+                    work_dir=self.work_dir(),
+                    claude_alias="profile",
+                )
+                self.assertEqual((rc, text), (0, ""))
+                self.assertIn("VERDICT: MASKED", log_file.read_text())
 
     def test_codex_non_log_suffix_uses_bash_compatible_sidecar(self) -> None:
         adapter = self.tmp() / "codex.sh"
@@ -4110,7 +4627,7 @@ class TestRunAgentBlocking(PhaseCase):
             last_message_file.write_text("final answer\n")
             return _Result()
 
-        with mock.patch("specular.phaselib.subprocess.run", fake_run):
+        with mock.patch("specular.phaselib.subprocess.Popen", _completed_turn(fake_run)):
             rc, text = phaselib.run_agent_blocking(
                 adapter,
                 "prompt body",
@@ -4558,7 +5075,6 @@ class TestProgressReporting(PhaseCase):
         self.assertEqual(proc.returncode, -signal.SIGTERM)
         self.assertFalse(phaselib.Phase._group_exists(proc.pid))
 
-    @unittest.skipUnless(Path("/proc").is_dir(), "requires procfs")
     def test_cleanup_kills_descendant_after_group_leader_exits(self) -> None:
         child_code = (
             "import os,signal,time; "
@@ -4600,7 +5116,7 @@ class TestProgressReporting(PhaseCase):
                 time.sleep(0.01)
             self.assertFalse(_is_running(child_pid), "SIGTERM-ignoring descendant remained active")
         finally:
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=1)
@@ -5003,7 +5519,7 @@ class TestProgressReporting(PhaseCase):
         self.patch_attr(phaselib.Phase, "_wait_for_rate_limit", lambda _self: None)
         self.write_adapter(
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; esac; done\n'
             "usage=${log%.log}.usage.json\n"
             'if [ "$attempt" -eq 1 ]; then\n'
@@ -5307,7 +5823,24 @@ class TestSummarize(PhaseCase):
                     "- No-severity dispositions: 5\n"
                 )
             },
-            "want": [f"{NAME}: entries=9  bugs=2 findings=2  C=1 H=1 M=1 L=1  dispositions=5"],
+            "want": [f"{NAME}: confirmed bugs=2"],
+        },
+        {
+            "name": "bug_classification/severity-current-label",
+            "phase": "bug_classification",
+            "files": {
+                "bug-severity.md": (
+                    "- Total entries: 4\n"
+                    "- Reproduced bugs: 2\n"
+                    "- Masked or environment-limited findings: 1\n"
+                    "- Critical: 1\n"
+                    "- High: 1\n"
+                    "- Medium: 0\n"
+                    "- Low: 1\n"
+                    "- No-severity dispositions: 1\n"
+                )
+            },
+            "want": [f"{NAME}: confirmed bugs=2"],
         },
         {
             "name": "bug_classification/no-report",
@@ -5712,7 +6245,7 @@ class TestReviewPhase(PhaseCase):
             'stem=$(basename "$log" .log)\n'
             'count="$CAPTURE_DIR/$stem.count"\n'
             'printf x >> "$count"\n'
-            'attempt=$(wc -c < "$count")\n'
+            'attempt=$(wc -c < "$count" | tr -d " ")\n'
             'if [ "$attempt" -eq 1 ]; then\n'
             '  printf "%s-session\n" "$stem" > "$resume"\n'
             '  printf "interrupted\n" > "$log"\n'
@@ -5767,7 +6300,7 @@ class TestReviewPhase(PhaseCase):
             "fake",
             'name=$(basename "$(dirname "$SPECULAR_WORK_DIR")")\n'
             'printf x >> "$CAPTURE_DIR/$name-count"\n'
-            'attempt=$(wc -c < "$CAPTURE_DIR/$name-count")\n'
+            'attempt=$(wc -c < "$CAPTURE_DIR/$name-count" | tr -d " ")\n'
             "log= resume=\n"
             'for arg do case "$arg" in '
             "--log=*) log=${arg#*=} ;; "
@@ -5977,7 +6510,7 @@ class TestReviewPhase(PhaseCase):
         self.install_adapter(
             "fake",
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --prompt=*) prompt=${arg#*=} ;; esac; done\n'
             'printf "%s" "$prompt" > "$PROMPT_DIR/prompt-$attempt.md"\n'
             '[ "$attempt" -gt 2 ] || exit 76\n',
@@ -6028,7 +6561,7 @@ class TestReviewPhase(PhaseCase):
         self.install_adapter(
             "fake",
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --prompt=*) prompt=${arg#*=} ;; esac; done\n'
             'printf "%s" "$prompt" > "$PROMPT_DIR/prompt-$attempt.md"\n'
             "exit 76\n",
@@ -6095,7 +6628,7 @@ class TestReviewPhase(PhaseCase):
         self.install_adapter(
             "fake",
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             'for arg do case "$arg" in --log=*) log=${arg#*=} ;; --resume-state=*) resume=${arg#*=} ;; esac; done\n'
             'test -f "$resume" || printf "review-session\n" > "$resume"\n'
             'printf "attempt-%s\n" "$attempt" > "$log"\n'
@@ -6143,7 +6676,7 @@ class TestReviewPhase(PhaseCase):
         self.install_adapter(
             "fake",
             'printf x >> "$COUNT_FILE"\n'
-            'attempt=$(wc -c < "$COUNT_FILE")\n'
+            'attempt=$(wc -c < "$COUNT_FILE" | tr -d " ")\n'
             '[ "$attempt" -ne 1 ] || exit 75\n'
             '[ "$attempt" -ne 2 ] || exit 76\n'
             '[ "$attempt" -ne 3 ] || exit 75\n',
@@ -6256,7 +6789,10 @@ class TestModelEffortForwarding(unittest.TestCase):
             captured.append(cmd)
             return _Result()
 
-        with tempfile.TemporaryDirectory() as d, mock.patch("specular.phaselib.subprocess.run", fake_run):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch("specular.phaselib.subprocess.Popen", _completed_turn(fake_run)),
+        ):
             dp = Path(d)
             phaselib.run_agent_blocking(
                 Path(f"/x/{adapter_name}.sh"),
@@ -6298,8 +6834,8 @@ class TestModelEffortForwarding(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as d,
-            mock.patch("specular.phaselib.subprocess.run", return_value=_Result()),
-            mock.patch("specular.skill_refs._codex_plugin_enabled", return_value=True),
+            mock.patch("specular.phaselib.subprocess.Popen", _completed_turn(lambda *_a, **_k: _Result())),
+            mock.patch("specular.skill_refs.codex_plugin_status", return_value="enabled"),
         ):
             root = Path(d)
             prompt_file = root / "prompt.md"

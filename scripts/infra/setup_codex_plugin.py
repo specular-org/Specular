@@ -8,14 +8,11 @@ import json
 import pathlib
 import shutil
 import subprocess
+import tempfile
 
 PLUGIN_NAME = "specular-codex"
-PLUGIN_VERSION = "1.6.0"
+PLUGIN_VERSION = "1.7.1"
 MARKETPLACE_NAME = "specular"
-LEGACY_MCP_NAMES = ("tracedebugger", "spec_analyzer", "inv_checking_tool")
-# The plugin as installed before the Specula -> Specular rename.
-PRE_RENAME_PLUGIN = "specula-codex"
-PRE_RENAME_MARKETPLACE = "specula"
 
 
 def build_plugin_manifest() -> dict:
@@ -126,9 +123,6 @@ def generate_plugin(project_root: pathlib.Path, plugin_root: pathlib.Path) -> No
     if not skills_source.is_dir():
         raise SystemExit(f"Skills directory not found: {skills_source}")
 
-    if plugin_root.exists():
-        shutil.rmtree(plugin_root)
-
     plugin_dir = plugin_root / "plugins" / PLUGIN_NAME
     (plugin_dir / ".codex-plugin").mkdir(parents=True)
     shutil.copytree(
@@ -155,14 +149,9 @@ def install_plugin(plugin_root: pathlib.Path) -> None:
     if shutil.which("codex") is None:
         raise SystemExit("codex is required to install the Specular Codex plugin")
 
-    run(["codex", "plugin", "remove", f"{PRE_RENAME_PLUGIN}@{PRE_RENAME_MARKETPLACE}"], check=False, quiet=True)
-    run(["codex", "plugin", "marketplace", "remove", PRE_RENAME_MARKETPLACE], check=False, quiet=True)
-    run(["codex", "plugin", "marketplace", "remove", MARKETPLACE_NAME], check=False, quiet=True)
+    # Standalone server names are not proof of ownership. A plugin must
+    # never remove standalone entries or another checkout's marketplace.
     run(["codex", "plugin", "marketplace", "add", str(plugin_root)])
-
-    for mcp_name in LEGACY_MCP_NAMES:
-        run(["codex", "mcp", "remove", mcp_name], check=False, quiet=True)
-
     run(["codex", "plugin", "add", f"{PLUGIN_NAME}@{MARKETPLACE_NAME}"])
 
 
@@ -181,11 +170,30 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     project_root = args.project_root.resolve()
-    plugin_root = args.plugin_root.resolve()
-
-    generate_plugin(project_root, plugin_root)
-    if not args.no_install:
-        install_plugin(plugin_root)
+    plugin_root = args.plugin_root.absolute()
+    if plugin_root.is_symlink():
+        raise SystemExit(f"Refusing to replace a linked plugin: {plugin_root}")
+    if plugin_root.exists():
+        manifest = plugin_root / ".agents/plugins/marketplace.json"
+        if not manifest.is_file() or json.loads(manifest.read_text()) != build_marketplace_manifest():
+            raise SystemExit(f"Unrecognized marketplace: {plugin_root}")
+    plugin_root.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=plugin_root.parent) as temp:
+        stage = pathlib.Path(temp) / "new"
+        backup = pathlib.Path(temp) / "previous"
+        generate_plugin(project_root, stage)
+        if plugin_root.exists():
+            plugin_root.rename(backup)
+        try:
+            stage.rename(plugin_root)
+            if not args.no_install:
+                install_plugin(plugin_root)
+        except BaseException:
+            if plugin_root.exists():
+                plugin_root.rename(stage)
+            if backup.exists():
+                backup.rename(plugin_root)
+            raise
     return 0
 
 

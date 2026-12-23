@@ -44,7 +44,7 @@ def write_required(work: Path) -> None:
         path = work / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"fixture {relative}\n")
-    (work / "spec/findings.json").write_text(json.dumps({"findings": []}))
+    (work / "spec/findings.json").write_text(json.dumps({"workflow_complete": True, "findings": []}))
     (work / "traces/run-1").mkdir(parents=True)
     (work / "traces/run-1/t.ndjson").write_text('{"event":"x"}\n')
 
@@ -146,6 +146,16 @@ def test_a_java_that_does_not_start_sany_is_unavailable_not_a_parse_error(
     ]
 
 
+@pytest.mark.parametrize("flag", [False, None, "true", 1])
+def test_handoff_requires_explicit_completion(tmp_path: Path, sany: Path, flag: object) -> None:
+    work = tmp_path / "work"
+    write_required(work)
+    index = work / "spec/findings.json"
+    index.write_text(json.dumps({"workflow_complete": flag, "findings": []}))
+    (problem,) = oc.handoff_problems(work, strict=False)
+    assert "workflow_complete" in problem
+
+
 def test_findings_use_the_dispatcher_validation(tmp_path: Path, sany: Path) -> None:
     work = tmp_path / "work"
     write_required(work)
@@ -156,7 +166,7 @@ def test_findings_use_the_dispatcher_validation(tmp_path: Path, sany: Path) -> N
         "config": "MC_hunt.cfg",
         "counterexample": "spec/output/missing.out",
     }
-    (work / "spec/findings.json").write_text(json.dumps({"findings": [finding]}))
+    (work / "spec/findings.json").write_text(json.dumps({"workflow_complete": True, "findings": [finding]}))
     assert oc.handoff_problems(work, strict=False) == [
         "`spec/findings.json`: MC-1 counterexample is missing or empty (see the validation skill's findings format)"
     ]

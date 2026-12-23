@@ -10,25 +10,36 @@ import logging
 import logging.handlers
 import os
 import sys
+from pathlib import Path
 
-# Default log directory
-DEFAULT_LOG_DIR = os.path.join(os.path.expanduser("~"), ".specular", "logs", "trace_debugger")
+
+def default_log_dir() -> str:
+    """Return the installed CLI's data directory logs, else ~/.specular/logs, for this tool."""
+    root = os.environ.get("SPECULAR_ROOT")
+    if root:
+        # An installed runtime (<data>/runtime/<key>) links src into specular_cli/_runtime.
+        source = Path(root) / "src"
+        bundle = source.resolve().parent if source.is_symlink() else None
+        if bundle is not None and bundle.name == "_runtime" and bundle.parent.name == "specular_cli":
+            return str(Path(root).parent.parent / "logs" / "trace_debugger")
+    return os.path.join(os.path.expanduser("~"), ".specular", "logs", "trace_debugger")
 
 
 def setup_logging(
-    name: str = "tla-debugger-mcp", log_dir: str = DEFAULT_LOG_DIR, level: int = logging.INFO
+    name: str = "tla-debugger-mcp", log_dir: str | None = None, level: int = logging.INFO
 ) -> logging.Logger:
     """Configure and return the root logger.
 
     Args:
         name: Logger name.
-        log_dir: Directory to store log files.
+        log_dir: Directory to store log files. Defaults to default_log_dir().
         level: Logging level.
 
     Returns:
         Configured logger instance.
     """
     # Create log directory
+    log_dir = log_dir or default_log_dir()
     os.makedirs(log_dir, exist_ok=True)
     log_file = os.path.join(log_dir, "mcp_server.log")
 

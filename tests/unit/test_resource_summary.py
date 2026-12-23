@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 import tempfile
 import unittest
 from pathlib import Path
 from typing import cast
 from unittest import mock
 
+from specular import finding_reports, summary_view
 from specular.resource_summary import (
     FINDINGS_SUMMARY_FILENAME,
     INVOCATION_DIRNAME,
@@ -20,6 +20,7 @@ from specular.resource_summary import (
     ResourceSummaryTracker,
     RunDetails,
     _confirmation_finding_statuses,
+    findings_fragment_issue,
     invalidate_summary,
 )
 
@@ -694,6 +695,24 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertEqual(phase["cached_input_tokens"], 120)
         self.assertEqual(phase["cost_usd"], 1.5)
 
+    def test_codex_resume_keeps_tokens_when_price_changes_or_becomes_unknown(self) -> None:
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        for i, cost in enumerate((1.0, 3.0, None), 1):
+            invocation = f"{i:032x}"
+            recorder = self.recorder("phase1", invocation)
+            recorder.start_target("demo", self.work_dir)
+            recorder.note_agent(self.work_dir, self.work_dir / "agent.usage.json")
+            payload = _normalized(session="same", tokens=100 * i, cached=20 * i, cost=cost)
+            payload["pricing_version"] = f"rates-{i}"
+            self.write_json(self.work_dir, "agent.usage.json", payload)
+            recorder.finish_target("demo")
+            tracker.capture_invocation("phase1", ["demo"], invocation)
+            if i > 1:
+                summary = self.summary(self.work_dir)
+                self.assertIn(f"{100 * i} total ({20 * i} cached) | N/A", summary)
+                self.assertNotIn("$3.00", summary)
+
     def test_claude_retry_adds_archived_invocation_usage(self) -> None:
         tracker = self.tracker()
         tracker.initialize(resume=False)
@@ -1111,7 +1130,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertTrue(record["usage_complete"])
         self.assertEqual([entry["path"] for entry in record["usage"]], ["agent.usage.attempt-1.json"])
 
-    def test_missing_cost_is_a_dash_while_tokens_remain_visible(self) -> None:
+    def test_missing_cost_preserves_tokens_without_claiming_a_price(self) -> None:
         tracker = self.tracker()
         tracker.initialize(resume=False)
         sidecar = self.work_dir / "agent.usage.json"
@@ -1129,7 +1148,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.capture_invocation("phase1", ["demo"], invocation_id)
 
         self.assertIn(
-            "| Phase 1 | 1s | 420 total (200 cached) | - |",
+            "| Phase 1 | 1s | 420 total (200 cached) | N/A |",
             self.summary(self.work_dir),
         )
 
@@ -1183,8 +1202,8 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.initialize(resume=False)
 
         text = self.summary(self.work_dir)
-        self.assertIn("# Specular Summary", text)
-        self.assertIn("## Result\n\n- Run status: **Incomplete**", text)
+        self.assertIn("# demo — run incomplete", text)
+        self.assertIn("- Run status: **Incomplete**", text)
         self.assertIn("## Findings\n\nThe findings summary is unavailable", text)
         self.assertIn("## Validation limits", text)
         self.assertIn("| Target | demo |", text)
@@ -1193,7 +1212,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn("| Agent / model | - / - |", text)
         self.assertIn("| Reasoning effort | - |", text)
         self.assertIn("- Confirmation report: -", text)
-        self.assertIn("- Severity report: -", text)
+        self.assertNotIn("Severity report", text)
         self.assertIn("| Phase | Runtime | Tokens | Estimated cost |", text)
         for label in ("Phase 1", "Phase 2", "Phase 2.5", "Phase 3", "Phase 4a", "Phase 4b"):
             self.assertIn(f"| {label} | - | - | - |", text)
@@ -1210,7 +1229,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.add_validation_limits("missing", ["ignored"])
         tracker.complete_run()
         self.assertIn(
-            "## Run coverage\n\n- Run-wide limit.\n- No traces were collected.\n", self.summary(self.work_dir)
+            "## What Specular checked\n\n- Run-wide limit.\n- No traces were collected.\n", self.summary(self.work_dir)
         )
         self.assertNotIn("No traces were collected.", self.summary(other))
         self.assertEqual(
@@ -1245,23 +1264,32 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
 
         text = self.summary(self.work_dir)
         self.assertIn("- Run status: **Complete**", text)
-        self.assertIn(fragment, text)
-        self.assertIn("\n## Run coverage\n\n- The validation review was skipped.", text)
-        self.assertNotIn("\n### Run coverage\n", text)
+        # Missing prior-report metadata cannot establish novelty.
+        self.assertIn(
+            "# demo — 1 confirmed bug\n\n**1 with unknown prior-report status**\n\nThe run reproduced one issue and found one mitigated issue.",
+            text,
+        )
+        self.assertIn("| ID | Severity | Finding | Reproduction |", text)
+        self.assertIn("| [Bug 1](confirmed-bugs.md#entry-1) | — | Delayed update | Reproduced |", text)
+        self.assertNotIn("A delayed update can replace current state.", text)
+        self.assertIn("## Validation limits\n\n- The reproduction used a public API with controlled timing.", text)
+        self.assertIn("\n## What Specular checked\n\n", text)
+        self.assertIn("- The validation review was skipped.", text)
+        self.assertNotIn("candidate finding", text)
         self.assertIn("| Target | demo |", text)
         self.assertIn("| Original source commit | abc123 |", text)
         self.assertIn("| Current attempt source commit | def456 |", text)
         self.assertIn("| Agent / model | codex / gpt-5.6-sol |", text)
         self.assertIn("| Reasoning effort | high |", text)
         self.assertIn("- [Confirmation report](confirmed-bugs.md)", text)
-        self.assertIn("- [Severity report](bug-severity.md)", text)
+        self.assertNotIn("bug-severity.md", text)
         headings = [
-            "## Result",
-            "## Findings",
+            "# demo — 1 confirmed bug",
+            "## Bugs with unknown prior-report status",
             "## Validation limits",
-            "## Run coverage",
+            "## What Specular checked",
+            "## Reports",
             "## Run details",
-            "## Detailed reports",
             "## Resource usage",
         ]
         positions = [text.index(heading) for heading in headings]
@@ -1283,7 +1311,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         marker = "FINDING FROM THE PREVIOUS COMPLETED RUN"
         self.work_dir.mkdir(parents=True)
         (self.work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
-            f"Previous result.\n\n## Findings\n\n{marker}\n\n## Validation limits\n\nNone.\n"
+            f"{marker}.\n\n## Findings\n\n- Other dispositions: 0.\n\n## Validation limits\n\nNone.\n"
         )
         (self.work_dir / "confirmed-bugs.md").write_text(_confirmed_report())
         first = self.tracker()
@@ -1307,7 +1335,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         for name, work_dir in targets.items():
             work_dir.mkdir(parents=True)
             (work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
-                f"{name} result.\n\n## Findings\n\n{name.upper()} FINDING\n\n## Validation limits\n\nNone.\n"
+                f"{name.upper()} FINDING.\n\n## Findings\n\n- Other dispositions: 0.\n\n## Validation limits\n\nNone.\n"
             )
             (work_dir / "confirmed-bugs.md").write_text(_confirmed_report())
         first = self.tracker(targets)
@@ -1394,10 +1422,10 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
                 self.assertIn("The findings summary is unavailable", text)
 
     def test_fragment_wording_does_not_hide_an_otherwise_valid_summary(self) -> None:
-        body = "- The severity field stayed unchanged while the Level 3 cache recovered."
+        body = "The severity field stayed unchanged while the Level 3 cache recovered."
         self.work_dir.mkdir(parents=True)
         (self.work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
-            f"One issue was reproduced.\n\n## Findings\n\n{body}\n\n## Validation limits\n\nNone recorded.\n"
+            f"{body}\n\n## Findings\n\n- Other dispositions: 0.\n\n## Validation limits\n\nNone recorded.\n"
         )
         (self.work_dir / "confirmed-bugs.md").write_text(_confirmed_report())
         tracker = self.tracker()
@@ -1430,7 +1458,9 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.complete_run()
 
         summary = self.summary(self.work_dir)
-        self.assertIn(fragment, summary)
+        self.assertIn("# demo — 1 confirmed bug", summary)
+        self.assertIn("One issue remains; one prior issue was fixed.", summary)
+        self.assertIn("| [Bug 1](confirmed-bugs.md#entry-2) | — | Remaining issue | Reproduced |", summary)
         self.assertNotIn("The findings summary is unavailable", summary)
         self.assertNotIn("MC-1", summary)
 
@@ -1449,7 +1479,15 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.initialize(resume=False)
         tracker.complete_run()
 
-        self.assertIn(fragment, self.summary(self.work_dir))
+        text = self.summary(self.work_dir)
+        self.assertIn("the severity field and Level 3 cache are domain terms.", text)
+        # The title is whatever the agent wrote after the ID, punctuation included.
+        self.assertIn("| [Bug 1](confirmed-bugs.md#entry-1) | — | another title | Reproduced |", text)
+        self.assertIn(
+            "| [Finding 1](confirmed-bugs.md#entry-2) | Masked | — | \\[title punctuation changed\\] | ",
+            text,
+        )
+        self.assertIn("- Anything supported by the report.", text)
 
     def test_fragment_identity_or_status_conflicts_are_hidden(self) -> None:
         cases = {
@@ -1514,6 +1552,129 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
                 self.assertIn("The findings summary is unavailable", text)
                 self.assertNotIn(findings, text)
 
+    def test_summary_combines_severity_records_and_fragment_for_each_bug(self) -> None:
+        self.work_dir.mkdir(parents=True)
+        (self.work_dir / "confirmed-bugs.md").write_text(
+            _confirmed_report(("MC-1", "REPRODUCED"), ("CR-2", "REPRODUCED"), ("CR-3", "FALSE POSITIVE"))
+            + "\n## Entry 1: Stale vote survives restart\n\n- **Finding ID**: MC-1\n- **Source**: MC\n"
+            "- **Novelty**: KNOWN (cite: https://github.com/acme/raft/issues/48; fix-status: unfixed)\n"
+            "\n## Entry 2: Snapshot skips commit\n\n- **Finding ID**: CR-2\n- **Source**: Code Review\n"
+            "- **Novelty**: NEW\n"
+            "\n## Entry 3: Heartbeat looks late\n\n- **Finding ID**: CR-3\n- **Source**: Code Review\n"
+        )
+        (self.work_dir / "bug-severity.md").write_text(
+            "## Per-entry classification\n\n"
+            "| Entry | Finding | Status | Severity | Reasoning |\n"
+            "|---|---|---|---|---|\n"
+            "| 1 | MC-1 | REPRODUCED | Medium | r |\n"
+            "| 2 | CR-2 | REPRODUCED | Critical | r |\n"
+            "| 3 | CR-3 | FALSE POSITIVE | — | r |\n"
+        )
+        record = self.work_dir / "confirmation" / "MC-1"
+        record.mkdir(parents=True)
+        (self.work_dir / "repro").mkdir()
+        (self.work_dir / "repro/test_bugMC-1_vote.sh").write_text("run")
+        (record / "issue.json").write_text(
+            json.dumps(
+                {
+                    "id": "MC-1",
+                    "title": "A restarted follower votes twice",
+                    "source": "model-checking",
+                    "trigger": "The follower restarts before its vote reaches disk.",
+                    "consequence": "Two leaders.",
+                    "sites": ["src/raft/node.go:handleVote"],
+                    "evidence": ["repro/test_bugMC-1_vote.sh", "repro/MC-1.log", "confirmation/MC-1/notes.md"],
+                }
+            )
+        )
+        (self.work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
+            "Two bugs remain.\n\n## Findings\n\n"
+            "- **MC-1 — A node can vote twice in one term** — Status: `REPRODUCED`. "
+            "Caveat: needed controlled timing.\n"
+            "- **CR-2 — Commits can be lost** — Status: `REPRODUCED`.\n\n"
+            "## Validation limits\n\n- Single machine only.\n"
+        )
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        tracker.complete_run()
+
+        text = self.summary(self.work_dir)
+        self.assertIn(
+            "# demo — 2 confirmed bugs\n\n**1 newly identified · 1 reported upstream but unfixed**\n\n"
+            "1 Critical · 1 Medium\n\nTwo bugs remain.\n\n## Newly identified bugs\n\n"
+            "| ID | Severity | Finding | Reproduction |\n"
+            "|---|---|---|---|\n"
+            "| [Bug 2](confirmed-bugs.md#entry-2-snapshot-skips-commit) | Critical | Commits can be lost | Reproduced |\n\n"
+            "## Previously reported, unfixed bugs\n\n"
+            "| ID | Severity | Finding | Reproduction | Prior report |\n"
+            "|---|---|---|---|---|\n"
+            "| [Bug 1](confirmed-bugs.md#entry-1-stale-vote-survives-restart) | Medium | A node can vote twice in one term "
+            "| [Reproduced](<repro/test_bugMC-1_vote.sh>) "
+            "| [#48](<https://github.com/acme/raft/issues/48>) · Unfixed |\n",
+            text,
+        )
+        self.assertNotIn("MC-1.log", text)
+        self.assertNotIn("Two leaders", text)
+        self.assertIn(
+            "## Other results\n\n- Ruled out — [Finding 1](confirmed-bugs.md#entry-3-heartbeat-looks-late)\n",
+            text,
+        )
+        self.assertIn("## Validation limits\n\n- Single machine only.", text)
+        self.assertNotIn("candidate findings reviewed", text)
+
+    def test_dropped_findings_are_separate_and_titles_preserve_qualifiers(self) -> None:
+        self.work_dir.mkdir(parents=True)
+        long_title = "A restarted follower votes twice " + "because the vote record is written late " * 4
+        (self.work_dir / "confirmed-bugs.md").write_text(
+            _confirmed_report(("MC-1", "REPRODUCED"), ("CR-2", "DROPPED"), ("CR-3", "FALSE POSITIVE"))
+            + f"\n## Entry 1: {long_title}\n\n## Entry 2: Known race\n\n## Entry 3: Not a race\n"
+        )
+        record = self.work_dir / "confirmation" / "MC-1"
+        record.mkdir(parents=True)
+        (record / "issue.json").write_text(
+            json.dumps({"id": "MC-1", "sites": [f"src/raft/node{n}.go:handle" for n in range(5)]})
+        )
+        # Even with an older classifier, preserve the complete trigger conditions.
+        (self.work_dir / FINDINGS_SUMMARY_FILENAME).write_text(
+            f"One bug.\n\n## Findings\n\n- **MC-1 — {long_title}** — Status: `REPRODUCED`. Impact: Two leaders.\n"
+            "- Other dispositions: 2.\n\n## Validation limits\n\nNone.\n"
+        )
+        tracker = self.tracker()
+        tracker.initialize(resume=False)
+        tracker.complete_run()
+
+        text = self.summary(self.work_dir)
+        self.assertIn("One bug.\n\n## Bugs with unknown prior-report status", text)
+        self.assertIn(
+            "## Other results\n\n"
+            "- Already reported upstream, so not re-tested — [Finding 1](confirmed-bugs.md#entry-2-known-race)\n"
+            "- Ruled out — [Finding 2](confirmed-bugs.md#entry-3-not-a-race)\n",
+            text,
+        )
+        row = next(line for line in text.splitlines() if line.startswith("| [Bug 1]"))
+        title = row.split(" | ")[2]
+        self.assertEqual(title, long_title.strip())
+        self.assertNotIn("## Validation limits", text)
+
+    def test_stage_skip_lines_are_dropped_for_stages_that_recorded_work(self) -> None:
+        tracker = self.tracker(
+            validation_limits=("Source analysis was skipped.", "Candidate confirmation was skipped.", "Other limit.")
+        )
+        tracker.initialize(resume=False)
+        invocation_id = "5d" * 16
+        recorder = self.recorder("phase1", invocation_id)
+        with mock.patch("specular.resource_summary.time.monotonic", side_effect=[0.0, 5.0]):
+            recorder.start_target("demo", self.work_dir)
+            recorder.finish_target("demo")
+        tracker.capture_invocation("phase1", ["demo"], invocation_id)
+        tracker.complete_run()
+
+        text = self.summary(self.work_dir)
+        self.assertIn("- Stages that ran: code analysis.", text)
+        self.assertNotIn("Source analysis was skipped.", text)
+        self.assertIn("- Candidate confirmation was skipped.", text)
+        self.assertIn("- Other limit.", text)
+
     def test_fragment_accepts_wrapped_structured_status(self) -> None:
         fragment = (
             "One issue was reproduced.\n\n"
@@ -1529,7 +1690,9 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         tracker.initialize(resume=False)
         tracker.complete_run()
 
-        self.assertIn(fragment, self.summary(self.work_dir))
+        self.assertIn(
+            "| [Bug 1](confirmed-bugs.md#entry-1) | — | wrapped title | Reproduced |", self.summary(self.work_dir)
+        )
 
     def test_fragment_with_empty_section_is_hidden(self) -> None:
         self.work_dir.mkdir(parents=True)
@@ -1648,14 +1811,14 @@ class TestIncrementalUsage(ResourceSummaryCase):
         tracker = self.tracker()
         tracker.initialize(resume=False)
         (self.work_dir / "confirmation" / "MC-1").mkdir(parents=True)
-        for number, role in enumerate(("A", "B", "A-repair", "A-issue"), start=1):
+        for number, role in enumerate(("A", "B", "A-repair", "A-issue", "A-verdict", "B-verdict"), start=1):
             invocation_id = f"{number}" * 32
             usage = f"confirmation/MC-1/turn01_{role}.usage.json"
             self.record("phase4a", invocation_id, usage, seconds=2.0, tokens=400, cost=0.04)
             tracker.capture_invocation("phase4a", ["demo"], invocation_id)
 
         phase = self.phase_state(self.state(self.work_dir), "phase4a")
-        self.assertEqual(phase["total_tokens"], 1600)
+        self.assertEqual(phase["total_tokens"], 2400)
         self.assertFalse(phase["usage_incomplete"])
 
     def test_issue_proposal_turn_continues_the_running_total_of_its_worker_session(self) -> None:
@@ -1664,7 +1827,7 @@ class TestIncrementalUsage(ResourceSummaryCase):
         tracker = self.tracker()
         tracker.initialize(resume=False)
         (self.work_dir / "confirmation" / "MC-1").mkdir(parents=True)
-        turns = (("A", 1000, 1.0), ("A-issue", 1100, 1.1))
+        turns = (("A", 1000, 1.0), ("A-verdict", 1050, 1.05), ("A-issue", 1100, 1.1))
         for number, (role, tokens, cost) in enumerate(turns, start=1):
             invocation_id = f"{number}" * 32
             usage = f"confirmation/MC-1/turn01_{role}.usage.json"
@@ -1814,7 +1977,6 @@ class TestSafety(ResourceSummaryCase):
 
         self.assertTrue(path.is_dir())
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlinks unavailable")
     def test_symlinked_findings_fragment_and_report_are_not_exposed(self) -> None:
         outside_findings = self.root / "outside-findings.md"
         outside_findings.write_text("## Findings\n\nOUTSIDE FINDING\n")
@@ -1834,7 +1996,7 @@ class TestSafety(ResourceSummaryCase):
         self.assertIn("The findings summary is unavailable", text)
         self.assertNotIn("[Confirmation report](confirmed-bugs.md)", text)
         self.assertIn("- Confirmation report: -", text)
-        self.assertIn("- [Severity report](bug-severity.md)", text)
+        self.assertNotIn("bug-severity.md", text)
 
     def test_restored_usage_path_cannot_escape_target(self) -> None:
         outside = self.root / "outside-usage.json"
@@ -1877,7 +2039,6 @@ class TestSafety(ResourceSummaryCase):
         self.assertFalse(phase["tokens_observed"])
         self.assertTrue(phase["usage_incomplete"])
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlinks unavailable")
     def test_symlinked_usage_sidecar_is_not_followed(self) -> None:
         outside = self.root / "outside.json"
         outside.write_text(json.dumps(_normalized(session="outside", tokens=999, cached=900, cost=9.0)) + "\n")
@@ -1902,7 +2063,6 @@ class TestSafety(ResourceSummaryCase):
         self.assertFalse(phase["cost_observed"])
         self.assertTrue(phase["usage_incomplete"])
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlinks unavailable")
     def test_symlinked_usage_parent_is_rejected_without_touching_destination(self) -> None:
         outside = self.root / "outside"
         outside.mkdir()
@@ -1928,7 +2088,6 @@ class TestSafety(ResourceSummaryCase):
 
         self.assertFalse((self.work_dir / INVOCATION_DIRNAME).exists())
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlinks unavailable")
     def test_symlinked_work_directory_is_rejected_without_touching_destination(self) -> None:
         outside = self.root / "outside"
         outside.mkdir()
@@ -1940,6 +2099,194 @@ class TestSafety(ResourceSummaryCase):
             recorder.start_target("demo", linked)
 
         self.assertEqual(list(outside.iterdir()), [])
+
+
+class SummaryViewParts(unittest.TestCase):
+    def test_entry_anchor_matches_github_heading_ids(self) -> None:
+        cases = {
+            (1, "F2a — Stale savedCurrentTerm in Vote Reply Handler"): (
+                "entry-1-f2a--stale-savedcurrentterm-in-vote-reply-handler"
+            ),
+            (2, "`send_on_closed()` can't fail"): "entry-2-send_on_closed-cant-fail",
+            (3, "Stop() closed it, panicking  the process"): "entry-3-stop-closed-it-panicking-the-process",
+            (4, "Ünïcode tïtle \\| escaped"): "entry-4-ünïcode-tïtle--escaped",
+            (5, ""): "entry-5",
+        }
+        for (number, title), anchor in cases.items():
+            with self.subTest(title=title):
+                self.assertEqual(finding_reports.entry_anchor(number, title), anchor)
+
+    def test_prior_report_reads_the_last_novelty_claim(self) -> None:
+        cases = {
+            "- **Novelty**: NEW": summary_view.Prior("NEW"),
+            "- **Novelty**: UNKNOWN (tracker unreachable)": summary_view.Prior("UNKNOWN"),
+            "- **Novelty**: KNOWN-fixed (https://github.com/a/b/pull/7)": summary_view.Prior(
+                "KNOWN", "https://github.com/a/b/pull/7", True
+            ),
+            "- **Novelty**: KNOWN (cite: https://x.test/doc and https://github.com/a/b/issues/3; fix-status: unfixed)": (
+                summary_view.Prior("KNOWN", "https://github.com/a/b/issues/3", False)
+            ),
+            "- **Novelty**: NEW\n- **Novelty**: KNOWN (mailing list)": summary_view.Prior("KNOWN"),
+            "- **Novelty**: KNOWN (cite: `https://github.com/a/b/issues/25`; fix-status: fixed)": summary_view.Prior(
+                "KNOWN", "https://github.com/a/b/issues/25", True
+            ),
+            "- **Novelty**: KNOWN-unfixed — see https://x.test/doc, https://github.com/a/b/issues/16.": (
+                summary_view.Prior("KNOWN", "https://github.com/a/b/issues/16", False)
+            ),
+            "- **Novelty**: KNOWN-fixed (**https://github.com/a/b/pull/7**)": summary_view.Prior(
+                "KNOWN", "https://github.com/a/b/pull/7", True
+            ),
+            "- **Novelty**: PARTIALLY KNOWN (cite: https://github.com/a/b/issues/9; known: x; new: y)": (
+                summary_view.Prior("PARTIALLY KNOWN", "https://github.com/a/b/issues/9", known_part="x", new_part="y")
+            ),
+            "- **Novelty**: PARTIALLY KNOWN": summary_view.Prior("UNKNOWN"),
+            "no claim": None,
+        }
+        for block, prior in cases.items():
+            with self.subTest(block=block):
+                self.assertEqual(summary_view.prior_report(block), prior)
+        self.assertEqual(
+            summary_view._prior_label(summary_view.Prior("KNOWN", "https://x.test/r")), "[Reported](<https://x.test/r>)"
+        )
+        self.assertEqual(summary_view._prior_label(summary_view.Prior("KNOWN")), "Reported")
+        self.assertEqual(
+            summary_view._prior_label(summary_view.Prior("PARTIALLY KNOWN", "https://github.com/a/b/issues/9")),
+            "[#9](<https://github.com/a/b/issues/9>) · Partly reported",
+        )
+
+    def test_partially_known_claim_keeps_both_parts_as_written(self) -> None:
+        known = "Path A, where `Overwrite` prunes a delete; the PR is open (unfixed)"
+        new = "Path B, where `Replace.validate()` misses it, has no prior report"
+        cases = {
+            f"(cite: #9; known: {known}; new: {new})": (known, new),
+            f"(cite: #9; known: {known}; new: {new}) — see the log (section 2).": (known, new),
+            f"(cite: #9; new: {new}; known: {known})": (known, new),
+            "(cite: #9; known: x; new: 1) a crash 2) a leak)": ("x", "1) a crash 2) a leak"),
+            f"— cite: #9; known: {known}; new: {new}": (known, new),
+            f"(cite: #9; new: {new})": (None, new),
+            f"(cite: #9; known: {known})": (known, None),
+            "(cite: #9)": (None, None),
+            '("cite: #9")': (None, None),
+            "`(cite: #9; known: a; new: b)`": (None, None),
+            "(cite: #9; known: ; new: )": (None, None),
+            # Other separators, emphasis and extra fields keep each part under its own label.
+            "(cite: #9, known: a, new: b)": ("a", "b"),
+            "(cite: #9; **known:** a; **new**: b)": ("a", "b"),
+            "(cite: #9; known: a; fix-status: unfixed; new: b)": ("a", "b"),
+            "(cite: #9; known: a; new: b; fix-status: unfixed)": ("a", "b"),
+            "(cite: #9; known: a;new: renew: b)": ("a", "renew: b"),
+            "(cite: #9;known:a;new:b)": ("a", "b"),
+            "(cite: #9; known: a. New: b)": ("a.", "b"),
+            "(cite: #9; known: a (see #7); new: b)": ("a (see #7)", "b"),
+            # Labels, parentheses and spaces inside code belong to the text.
+            "(cite: #9; known: `new: x`; new: `{old: 1, new: 2}`)": ("`new: x`", "`{old: 1, new: 2}`"),
+            "(cite: #9; known: `{old: 1, new: 2}` here)": ("`{old: 1, new: 2}` here", None),
+            "(cite: #9; new: `{a: 1, known: 2}` here)": (None, "`{a: 1, known: 2}` here"),
+            "(cite: #9; known: `range(0, 5]` and `foo)`; new: b)": ("`range(0, 5]` and `foo)`", "b"),
+            '(cite: #9; known: `key = " "`; new: `key = "  "`)': ('`key = " "`', '`key = "  "`'),
+            # Unclear or cut off at the line end: show neither part.
+            "(cite: #9; known: a sets new: true; new: b)": (None, None),
+            "(cite: #9; known: a, where\n  b fails; new: c)": (None, None),
+            "(cite: #9; known: crash in commit()\n  during a retry; new: c)": (None, None),
+            "(cite: #9; known: crash in commit()\n\n  - new: c)": (None, None),
+            "(cite: #9; known: 1) crash\n  2) leak; new: c)": (None, None),
+            "(cite: #9; known: a; new: crash in commit()\r\nafter timeout)": (None, None),
+            "— cite: #9; known: crash in\n  commit; new: c": (None, None),
+            "(cite: #9; known: range (0, 5]; new: b)": (None, None),
+            # A label right after a word, or one inside parentheses, may belong to the text.
+            "(cite: #9; known: the flag new: true is ignored)": (None, None),
+            "(cite: #9; new: the option known: false is dropped)": (None, None),
+            "(cite: #9; known: a; new: b (searched; cite: none))": (None, None),
+            # A complete claim is not affected by what follows it.
+            "(cite: #9; known: a(); new: b())\n- **Location**: x.py:1": ("a()", "b()"),
+            "(cite: #9; known: a; new: b)\r\n\r\nText": ("a", "b"),
+            "(cite: #9; known: a; new: b)\nVERDICT: REPRODUCED": ("a", "b"),
+        }
+        for claim, parts in cases.items():
+            with self.subTest(claim=claim):
+                prior = summary_view.prior_report(f"- **Novelty**: PARTIALLY KNOWN {claim}")
+                assert prior
+                self.assertEqual(prior.novelty, "PARTIALLY KNOWN")
+                self.assertEqual((prior.known_part, prior.new_part), parts)
+
+    def test_inline_prose_escapes_text_but_not_code(self) -> None:
+        cases = {
+            "`List<T>` in `a[0]`": "`List<T>` in `a[0]`",
+            "<b>x</b> [y](z) \\": "&lt;b>x&lt;/b> \\[y\\](z) \\\\",
+            "``a`<b>`` <i>": "``a`<b>`` &lt;i>",
+            "``<b>` <i>": "``&lt;b>` &lt;i>",  # unequal backticks are not code
+            "` <b>": "` &lt;b>",
+            '  a   b\nc `k = "  "`  d ': 'a b c `k = "  "` d',
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(summary_view._inline_prose(text), expected)
+
+    def test_fragment_items_the_validator_accepts_keep_their_title_and_caveat(self) -> None:
+        report = (
+            "# R\n\n| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n"
+            "| 1 | MC-1 | REPRODUCED | yes |\n\n## Entry 1: Long\n"
+        )
+        cases = {
+            "- **MC-1 — Two leaders** — Status: `REPRODUCED`. Caveat: needs controlled timing.": "needs controlled timing",
+            "- **MC-1 — Two leaders** — Status: `REPRODUCED` — Caveat: needs controlled timing.": (
+                "needs controlled timing"
+            ),
+            "- **MC-1 — Two leaders** — Status: `REPRODUCED`": None,
+        }
+        for item, caveat in cases.items():
+            with self.subTest(item=item):
+                fragment = f"Takeaway.\n\n## Findings\n\n{item}\n\n## Validation limits\n\n- None.\n"
+                self.assertIsNone(findings_fragment_issue(fragment, report))
+                self.assertEqual(summary_view._fragment(fragment)[0], {"MC-1": ("Two leaders", caveat)})
+
+    def test_absolute_links_skip_code_and_keep_absolute_targets(self) -> None:
+        root = Path("/out/t")
+        text = (
+            "See [log](<repro/a b.log>), [notes](confirmation/MC-1/notes.md) and [summary.md](summary.md).\n"
+            "Keep [web](https://x.test/a), [here](#entry-1), [abs](</out/t/x.md>) and `[code](repro/c.py)`.\n"
+            "```\n[fenced](repro/f.py)\n```\n"
+        )
+        expected = (
+            "See [log](</out/t/repro/a b.log>), [notes](</out/t/confirmation/MC-1/notes.md>) and "
+            "[summary.md](</out/t/summary.md>).\n"
+            "Keep [web](https://x.test/a), [here](#entry-1), [abs](</out/t/x.md>) and `[code](repro/c.py)`.\n"
+            "```\n[fenced](repro/f.py)\n```\n"
+        )
+        self.assertEqual(summary_view.absolute_links(text, root), expected)
+        self.assertEqual(summary_view.absolute_links(expected, root), expected)
+
+    def test_test_link_names_the_runner_script(self) -> None:
+        def link(*tests: str) -> str:
+            finding = summary_view.Finding(entry=1, id="MC-1", status="REPRODUCED", title="t", tests=tests)
+            return summary_view._test_link(finding)
+
+        self.assertEqual(
+            link("repro/test_bugMC-1_stale_vote_test.go", "repro/test_bugMC-1_stale_vote.sh"),
+            "[stale_vote.sh](<repro/test_bugMC-1_stale_vote.sh>)",
+        )
+        self.assertEqual(link("repro/test_bugMC-1_a|b_test.go"), "[a\\|b_test.go](<repro/test_bugMC-1_a|b_test.go>)")
+        self.assertEqual(link(), summary_view.NONE)
+
+    def test_hidden_defects_keep_their_caveat_beside_them(self) -> None:
+        finding = summary_view.Finding(
+            entry=3,
+            id="CR-4",
+            status="MASKED",
+            title="Timer restarts",
+            heading="Timer restarts",
+            short_title="Elections can take longer",
+            caveat="randomized timeouts limit the delay",
+            severity="High",
+        )
+        lines = summary_view.render(summary_view.FindingsView((finding,), None, ()))
+        self.assertIn(
+            "| [Finding 3](index.md#evidence-by-finding) | Masked | High | Elections can take longer "
+            "| randomized timeouts limit the delay |",
+            lines,
+        )
+        self.assertIn("## Other findings", lines)
+        self.assertNotIn("## Newly identified bugs", lines)
 
 
 if __name__ == "__main__":

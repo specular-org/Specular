@@ -69,13 +69,13 @@ class IncrementalCLI(unittest.TestCase):
             '      printf "interrupted\\n" > "$log"\n'
             "      exit 9\n"
             "    fi\n"
-            '    if [ -f "$0.reject" ]; then printf "not complete\\n" > "$log"; exit 0; fi\n'
+            '    if [ -f "$0.reject" ]; then printf "not complete\\n" | tee "$log" > "${log%.log}.last-message.txt"; exit 0; fi\n'
             '    if [ -f "$resume" ]; then cp "$resume" "$0.resumed"; fi\n'
             '    if [ ! -f "$0.nochange" ]; then printf "updated fixture model\\n" > "$SPECULAR_WORK_DIR/spec/base.tla"; fi\n'
             '    python3 "$0.result.py" "$SPECULAR_WORK_DIR" "$SPECULAR_RUN_DIR" "$0"\n'
             '    if [ -f "$0.omit-verdict" ]; then rm "$SPECULAR_WORK_DIR/spec/final-result.json"; fi\n'
             '    printf \'{"agent":"codex","session_id":"fixture-native-session","usage":{"total_tokens":150,"cached_input_tokens":50},"total_cost_usd":0.01,"usage_complete":true}\\n\' > "${log%.log}.usage.json"\n'
-            '    printf "SPECULAR_INCREMENTAL_COMPLETE %s\\n" "$(basename "$SPECULAR_RUN_DIR")" > "$log"\n'
+            '    printf "SPECULAR_INCREMENTAL_COMPLETE %s\\n" "$(basename "$SPECULAR_RUN_DIR")" | tee "$log" > "${log%.log}.last-message.txt"\n'
             "    exit 0\n"
             "    ;;\n",
         )
@@ -378,7 +378,7 @@ class IncrementalCLI(unittest.TestCase):
         self.assertIn("status: CONSUMED", (work / "spec/repair-requests/RR-001.md").read_text())
         self.assertFalse((work / "spec/.repair-phase3-commit.json").exists())
         self.assertFalse((work / "spec/.repair-phase3-snapshot.json").exists())
-        self.assertIn("| MC-1 | FALSE POSITIVE |", (work / "confirmed-bugs.md").read_text())
+        self.assertIn("| MC-1 | FALSE POSITIVE |", (work / ".confirmed-bugs.md").read_text())
 
     def test_confirmation_handoff_does_not_reset_parent_retry_budget(self) -> None:
         self.initialize()
@@ -637,12 +637,15 @@ class IncrementalCLI(unittest.TestCase):
                 self.assertIn("Run status: **Complete**", summary)
                 self.assertIn(f"CI verdict: **{verdict}**", summary)
                 self.assertNotIn("findings summary is unavailable", summary)
-                self.assertIn((work / ".summary-findings.md").read_text().strip(), summary)
+                fragment = (work / ".summary-findings.md").read_text()
+                self.assertIn(fragment.split("\n\n## Findings", 1)[0].strip(), summary)
+                for limit in fragment.split("## Validation limits", 1)[1].splitlines():
+                    if limit.startswith("- "):
+                        self.assertIn(limit, summary)
                 for fid, status in findings:
                     if status == "REPRODUCED":
-                        self.assertIn(fid, summary)
-                    else:
-                        self.assertNotIn(fid, summary)
+                        self.assertIn("[Bug 1](confirmed-bugs.md#bug-1-", summary)
+                    self.assertNotIn(f"[{fid}]", summary)
                 self.assertEqual(phases.read_text().splitlines().count("bug_classification"), classification_count)
 
     def test_warning_and_verified_fix_can_advance_a_red_baseline(self) -> None:
@@ -733,7 +736,7 @@ class IncrementalCLI(unittest.TestCase):
         self.assertTrue((self.ci / "current/model/confirmed-bugs.md").is_file())
         summary = (run / "footest/.specular-output/summary.md").read_text()
         self.assertNotIn("findings summary is unavailable", summary)
-        self.assertIn("Reproduced bugs: 0", summary)
+        self.assertIn("no confirmed bugs", summary)
 
     def test_preexisting_run_keeps_legacy_reporting_on_resume(self) -> None:
         self.initialize()
@@ -787,7 +790,7 @@ class IncrementalCLI(unittest.TestCase):
             "from specular.context_control import request_compaction; "
             'Path(sys.argv[1]).write_text(json.dumps({"adapter":"fake","session_id":"fixture-context-session","cwd":os.getcwd()})); '
             'request_compaction("ci-context.md")\' "$resume"\n'
-            '      printf "SPECULAR_CONTEXT_YIELD %s\\n" "$SPECULAR_CONTEXT_TOKEN" > "$log"\n'
+            '      printf "SPECULAR_CONTEXT_YIELD %s\\n" "$SPECULAR_CONTEXT_TOKEN" | tee "$log" > "${log%.log}.last-message.txt"\n'
             '      touch "$0.context-yielded"\n'
             "      exit 0\n"
             "    fi\n",
