@@ -186,6 +186,24 @@ class TestSeal(Case):
         self.save(scenario("CR-2", 2), "FALSE POSITIVE")  # the late pass may confirm it
         self.assertEqual(CF.load(self.work).statuses["CR-2"], "INCOMPLETE")
 
+    def test_newer_legacy_report_keeps_only_the_sealed_verdicts(self) -> None:
+        self.incomplete_pass()
+        CF.seal(self.work)
+        # The late pass confirms the incomplete candidate and a model-checking finding.
+        self.save(scenario("CR-2", 2), "FALSE POSITIVE")
+        self.save(self.mc("MC-1"), "MASKED")
+        C.drop_parallel_results(self.work)
+        kept = [path.parent.name for path in (self.work / "confirmation").glob("*/verdict.json")]
+        self.assertEqual(kept, ["CR-1"])
+        self.assertTrue(CF.is_current(self.work))
+
+    def test_changed_seal_does_not_stop_a_newer_legacy_report(self) -> None:
+        self.scenario_pass()
+        CF.seal(self.work)
+        (self.work / CF.REPORT).write_text("changed")
+        C.drop_parallel_results(self.work)
+        self.assertEqual(list((self.work / "confirmation").glob("*/verdict.json")), [])
+
     def test_rows_quoted_in_entry_evidence_are_not_dispositions(self) -> None:
         self.scenario_pass()
         report = self.work / "confirmed-bugs.md"

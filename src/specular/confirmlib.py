@@ -5638,6 +5638,26 @@ def _prior_report_catalog(cfg: ConfirmConfig) -> tuple[list[dict[str, Any]], lis
     return catalog, outcomes
 
 
+def drop_parallel_results(work_dir: Path) -> None:
+    """A newer legacy report replaces the parallel candidates and verdicts; repair would prefer them."""
+    spec = work_dir / "spec"
+    # An unfinished repair still has to match the verdict that opened its request.
+    if any((spec / f".repair-phase3-{marker}.json").exists() for marker in ("snapshot", "commit")):
+        return
+    for path in (spec / "candidates.json", spec / _CANDIDATE_CACHE):
+        path.unlink(missing_ok=True)
+    # The --confirm-first record binds these verdicts by digest; without them it no longer loads.
+    sealed: set[str] = set()
+    with contextlib.suppress(confirm_first.SealError):
+        record = confirm_first.load(work_dir)
+        sealed = set(record.ids) - set(record.incomplete)
+    root = work_dir / "confirmation"
+    if root.is_dir() and not root.is_symlink():
+        for fdir in root.iterdir():
+            if fdir.name not in sealed and fdir.is_dir() and not fdir.is_symlink():
+                (fdir / "verdict.json").unlink(missing_ok=True)
+
+
 def _save_imported_verdict(outcome: Outcome) -> None:
     """Materialize legacy report evidence without making it a cache hit."""
     outcome.finding.fdir.mkdir(parents=True, exist_ok=True)

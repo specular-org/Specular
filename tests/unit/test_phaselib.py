@@ -3311,6 +3311,38 @@ class TestLegacyRepairIdentityFinalization(PhaseCase):
         self.assertEqual(rc, 0, out)
         self.assertFalse((self.work_dir() / "spec" / "repair-requests").exists())
 
+    def test_legacy_report_replaces_parallel_candidates_and_verdicts(self) -> None:
+        candidates = self.work_dir() / "spec" / "candidates.json"
+        candidates.parent.mkdir(parents=True, exist_ok=True)
+        candidates.write_text('{"findings": []}\n')
+        verdict = self.work_dir() / "confirmation" / "MC-1" / "verdict.json"
+        verdict.parent.mkdir(parents=True)
+        verdict.write_text("{}\n")
+        self._legacy_fixture(
+            "# Confirmed Bugs — footest\n\n"
+            "| Bug | Finding | Status |\n"
+            "|---|---|---|\n"
+            "| 1 | MC-1 | FALSE POSITIVE |\n\n"
+            "## Bug 1: one\n\n"
+            "- **Finding ID**: MC-1\n"
+            "- **Status**: FALSE POSITIVE\n"
+        )
+        self.set_env("LEGACY_NO_RR", "1")
+        self.set_env("LEGACY_ADAPTER_RC", "1")
+
+        rc, out = self._run_legacy()
+
+        self.assertNotEqual(rc, 0, out)
+        self.assertTrue(candidates.is_file())
+        self.assertTrue(verdict.is_file())
+
+        self.set_env("LEGACY_ADAPTER_RC", "0")
+        rc, out = self._run_legacy()
+
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(candidates.exists())
+        self.assertFalse(verdict.exists())
+
     def test_legacy_preflight_migrates_old_rr_before_zero_pending_report_overwrite(self) -> None:
         from specular import confirmlib
 
