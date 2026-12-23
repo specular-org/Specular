@@ -75,6 +75,7 @@ from specular.output_index import (
     INDEX_FILENAME,
     PIPELINE_LOG_ENV,
     TargetOutput,
+    duplicate_target_name,
     is_safe_target_name,
     write_run_index,
     write_target_index,
@@ -835,6 +836,10 @@ class Pipeline:
         self._apply_confirm_first()
         if self.guidance_path is not None and len(self.targets) != 1:
             print("ERROR: --guidance supports exactly one target per run", file=sys.stderr)
+            return 1
+        duplicate = duplicate_target_name(self.extract_names())
+        if duplicate is not None:
+            print(f"ERROR: duplicate target name: {duplicate!r}", file=sys.stderr)
             return 1
         # order-independent: the two are contradictory however they arrive
         # (e.g. scheduler-injected --run-id + a --no-isolate from queue flags)
@@ -1656,6 +1661,9 @@ class Pipeline:
             self.guidance_path = Path(stored_guidance)
         if self.guidance_path is not None and len(self.targets) != 1:
             raise resumelib.ResumeError("stored guidance requires exactly one target")
+        duplicate = duplicate_target_name(self.extract_names())
+        if duplicate is not None:
+            raise resumelib.ResumeError(f"duplicate stored target name: {duplicate!r}")
 
         stored_byom = raw.get("byom")
         if stored_byom is not None and (not isinstance(stored_byom, str) or not Path(stored_byom).is_absolute()):
