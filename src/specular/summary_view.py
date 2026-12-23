@@ -33,6 +33,7 @@ from specular.finding_reports import (
     LIKELIHOODS,
     SEVERITIES,
     SEVERITY_COLUMNS,
+    ConfirmationEntry,
     confirmation_entries,
     entry_anchor,
     entry_links,
@@ -674,7 +675,7 @@ def _entries(report: str) -> dict[int, tuple[str, str]]:
     return entries
 
 
-def ratings_by_id(report: str, text: str) -> dict[str, Rating]:
+def ratings_by_id(report: str, text: str, *, expected: dict[str, ConfirmationEntry] | None = None) -> dict[str, Rating]:
     """Read ratings by stable finding ID before replacing IDs with public bug numbers."""
     links = entry_links(report)
     ratings: dict[str, Rating] = {}
@@ -683,6 +684,8 @@ def ratings_by_id(report: str, text: str) -> dict[str, Rating]:
     text = re.split(r"(?m)^[ \t]*## Per-entry classification[ \t]*$", text)[-1]
     width = 0  # columns in the current table, or 0 outside it
     for line in text.splitlines():
+        if not line.strip():
+            continue  # The classification validator ignores blank lines.
         if not line.lstrip().startswith("|"):
             width = 0
             continue
@@ -693,6 +696,11 @@ def ratings_by_id(report: str, text: str) -> dict[str, Rating]:
             width = len(SEVERITY_COLUMNS) + (len(LIKELIHOOD_COLUMNS) if cells[5:] == LIKELIHOOD_COLUMNS else 0)
             continue
         if width and len(cells) == width and cells[0].isdigit():
+            fid = links.get(cells[1], cells[1])
+            if expected is not None:
+                entry = expected.get(fid)
+                if entry is None or (cells[0], cells[2]) != (entry.number, entry.rendered_status):
+                    continue
             severity, reasoning = cells[3], cells[4].replace(r"\|", "|")
             likelihood, conditions = cells[5:] or (NONE, NONE)
             rating = Rating(
@@ -701,7 +709,7 @@ def ratings_by_id(report: str, text: str) -> dict[str, Rating]:
                 likelihood if likelihood in LIKELIHOODS else None,
                 conditions.replace(r"\|", "|") if conditions != NONE else None,
             )
-            ratings.setdefault(links.get(cells[1], cells[1]), rating)
+            ratings.setdefault(fid, rating)
     return ratings
 
 
