@@ -5637,6 +5637,9 @@ def _prior_report_catalog(cfg: ConfirmConfig) -> tuple[list[dict[str, Any]], lis
 def drop_parallel_results(work_dir: Path) -> None:
     """A newer legacy report replaces the parallel candidates and verdicts; repair would prefer them."""
     spec = work_dir / "spec"
+    # An unfinished repair still has to match the verdict that opened its request.
+    if any((spec / f".repair-phase3-{marker}.json").exists() for marker in ("snapshot", "commit")):
+        return
     for path in (spec / "candidates.json", spec / _CANDIDATE_CACHE):
         path.unlink(missing_ok=True)
     # The --confirm-first record binds these verdicts by digest; without them it no longer loads.

@@ -38,7 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A step now fails when its agent leaves a file the next step needs empty, such as `modeling-brief.md` or `spec/base.tla`. Before, the step passed and the next step started from an empty file.
 - `specular run` and the phase commands now stop with an error when two targets have the same name, including names that differ only in letter case. Before, both targets wrote to the same output folder and the run still passed.
 - `specular run`, `specular batch` and the phase commands now stop with an error when a target name is not a single folder name, such as `../name` or `/tmp/name`. Before, Specular wrote that target's outputs outside its run folder.
-- After `--legacy-confirm` replaces an earlier parallel confirmation, a repair round now keeps the newer results. Before, it took each finding's older verdict instead, and could fail because a repair request no longer matched it.
+- After `--legacy-confirm` replaces an earlier parallel confirmation, a repair round that starts afterwards now keeps the newer results. Before, it took each finding's older verdict instead, and could fail because a repair request no longer matched it.
 
 ## [1.7.1] - 2026-12-19
 

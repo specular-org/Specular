@@ -3706,6 +3706,28 @@ class TestRepairScopedConfirmation(ConfirmCase):
         self.assertIn("NEWER LEGACY EVIDENCE", report)
         self.assertNotIn("OLDER PARALLEL EVIDENCE", report)
 
+    def test_legacy_report_during_an_unfinished_repair_keeps_what_the_repair_needs(self) -> None:
+        name = "T"
+        ws = Workspace([name])
+        old_mc = self.mc(ws, name, "MC-1")
+        spec = ws.work_dir(name) / "spec"
+        (spec / "candidates.json").write_text(json.dumps({"findings": [old_mc]}))
+        rr = self.consume_pending(ws, name, old_mc)
+        cfg = self.commit(ws, name, [], [rr])
+        finding = self.finding(ws, name)
+        C.aggregate(self.cfg(ws, name), [C.Outcome(finding, "MASKED", True, 0, "NEWER LEGACY EVIDENCE", bug_no=1)])
+
+        # Phase 3 was interrupted before its commit, then after it.
+        commit, snapshot = spec / ".repair-phase3-commit.json", spec / ".repair-phase3-snapshot.json"
+        commit.rename(snapshot)
+        C.drop_parallel_results(ws.work_dir(name))
+        snapshot.rename(commit)
+        C.drop_parallel_results(ws.work_dir(name))
+
+        with mock.patch.object(C, "run_agent_blocking", _boom):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        self.assertIn("| 1 | MC-1 | FALSE POSITIVE |", (ws.work_dir(name) / ".confirmed-bugs.md").read_text())
+
 
 class TestDebateGate(ConfirmCase):
     def test_debate_off_is_a_solo(self) -> None:
