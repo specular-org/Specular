@@ -271,6 +271,21 @@ def test_reuse_keeps_severity_without_inventing_likelihood(workspace: tuple[Path
     assert "Likelihood" not in page
 
 
+@pytest.mark.parametrize("status", ["ENV_LIMITED", "MASKED"])
+def test_reuse_keeps_severity_of_unreproduced_findings(workspace: tuple[Path, Path, Path], status: str) -> None:
+    source, old, work = workspace
+    result(old, [dict(finding(status=status), severity="Critical")], "v1")
+    ci_result.generate(old, source, "v1", None)
+    issues.import_history(work, old)
+    result(work, [{"id": "CR-3", "reuse": "The same retry path is still reachable."}])
+    ci_result.generate(work, source, "v2", old)
+    ratings = (work / ".bug-severity.md").read_text()
+    assert f"| CR-3 | {status} | Critical |" in ratings
+    assert "Likelihood" not in ratings
+    summary = resource_summary.render_summary(resource_summary.TargetState("demo", run_complete=True), work_dir=work)
+    assert "| Critical |" in summary
+
+
 def test_reuse_preserves_full_run_rating_with_multiline_impact(workspace: tuple[Path, Path, Path]) -> None:
     source, old, work = workspace
     seed(source, old, work, consequence="The first change is lost.\nA | B returns stale data.")

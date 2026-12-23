@@ -170,13 +170,19 @@ def _read(work: Path, source: Path, run_id: str, previous: Path | None) -> dict[
             for key in ("title", "status", "source", "cause", "trigger", "consequence"):
                 finding[key] = _text(prior[key], f"{fid} {key}")
             finding["reuse"] = reason
-            if previous is not None and prior["origin_run"] != run_id and prior["status"] == "REPRODUCED":
+            if previous is not None and prior["origin_run"] != run_id:
                 if prior_ratings is None:
                     prior_ratings = _prior_ratings(previous)
                 rating = prior_ratings.get(fid)
                 if rating is not None:
                     finding.setdefault("severity", rating.severity)
-                    if rating.likelihood and rating.conditions and has_conditions(rating.conditions):
+                    # Every unresolved status has a severity, but only reproduced bugs have a likelihood.
+                    if (
+                        prior["status"] == "REPRODUCED"
+                        and rating.likelihood
+                        and rating.conditions
+                        and has_conditions(rating.conditions)
+                    ):
                         finding.update(likelihood=rating.likelihood, conditions=rating.conditions)
         else:
             status = finding.get("status")

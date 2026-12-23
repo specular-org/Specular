@@ -49,7 +49,7 @@ To reuse a historical conclusion instead of confirming it again, use a short ent
 
 The command checks the historical record and dependencies and generates the reuse receipt. Do not copy the original conclusion into this entry or relabel it as a current reproduction. A failed applicability check requires targeted reanalysis; it does not silently reuse stale evidence.
 
-Omit `likelihood` and `conditions` on reuse. For a previously reproduced bug, the command retains the original likelihood and conditions when available. It also keeps the previous severity if you omit `severity`. If the trigger or its prerequisites changed, reassess the bug instead of reusing it.
+Omit `likelihood` and `conditions` on reuse. The command keeps the previous severity of any reused finding if you omit `severity`. For a previously reproduced bug, it also retains the original likelihood and conditions when available. If the trigger or its prerequisites changed, reassess the bug instead of reusing it.
 
 Include every prior unresolved finding, even if no new defect was found. Use `"findings": []` only when there are no new or prior unresolved findings. An omitted prior defect is not considered fixed.
 
