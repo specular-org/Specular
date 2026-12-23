@@ -1240,6 +1240,24 @@ class TestParsing(TmpCwd):
                     self.assertEqual(pl.Pipeline().parse_args(argv), 1)
                 self.assertIn(message, err.getvalue())
 
+    def test_unsafe_target_name_is_rejected(self) -> None:
+        for target in ("../escape|o/e|Go|r", "a/b", "/abs/path", ".."):
+            with self.subTest(target=target):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(pl.Pipeline().parse_args([target]), 1)
+                self.assertIn("unsafe target name", err.getvalue())
+
+    def test_resume_rejects_an_unsafe_stored_target(self) -> None:
+        initial = pl.Pipeline()
+        self.assertIsNone(initial.parse_args(["t|g|l|r"]))
+        stored = {**initial._resume_configuration_document(), "targets": ["../escape|g|l|r"]}
+
+        resumed = pl.Pipeline()
+        self.assertIsNone(resumed.parse_args([]))
+        with self.assertRaisesRegex(resumelib.ResumeError, "unsafe stored target name"):
+            resumed._restore_resume_configuration(stored)
+
     def test_interactive_run_confirms_omitted_guidance(self) -> None:
         class TTYBuffer(io.StringIO):
             def isatty(self) -> bool:

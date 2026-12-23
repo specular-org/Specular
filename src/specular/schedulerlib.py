@@ -83,6 +83,7 @@ from specular import layout, quota, runtime
 from specular.adapters.utils.run_lock import inherited_run_lock_fds
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.agent_config import AgentConfigError, load_agent_routing
+from specular.output_index import is_safe_target_name
 
 SCRIPT_DIR = Path(__file__).resolve().parent  # src/specular
 SPECULAR_ROOT = SCRIPT_DIR.parent.parent
@@ -426,6 +427,10 @@ class Scheduler:
                 if flag in {"--run-id", "--isolate", "--no-isolate"} or flag.startswith("--run-id="):
                     self.log(f"Queue line {line_number}: scheduler-reserved flag {flag}")
                     raise SystemExit(1)
+            name = target.split("|")[0]
+            if not is_safe_target_name(name):
+                self.log(f"Queue line {line_number}: unsafe target name {name!r}")
+                raise SystemExit(1)
             self.task_targets.append(target)
             self.task_flags.append(flags)
         self.log(f"Loaded {len(self.task_targets)} tasks from {self.queue_file}")

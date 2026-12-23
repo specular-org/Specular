@@ -1491,6 +1491,10 @@ class Phase:
 
         ws = Workspace(targets, artifact=artifact, opts=extra)
         names = [self.target_name(t) for t in targets]
+        for name in names:
+            if not is_safe_target_name(name):
+                print(f"ERROR: unsafe target name: {name!r}")
+                return 1
         try:
             _activate_private_sources(ws, names)
         except SnapshotError as exc:
@@ -4298,6 +4302,10 @@ Output:
 
         ws = Workspace(targets)
         names = [_trim(t) for t in targets]
+        for name in names:
+            if not is_safe_target_name(name):
+                print(f"ERROR: unsafe target name: {name!r}")
+                return 1
         try:
             _activate_private_sources(ws, names)
         except SnapshotError as exc:
