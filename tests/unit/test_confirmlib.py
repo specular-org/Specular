@@ -3682,6 +3682,52 @@ class TestRepairScopedConfirmation(ConfirmCase):
         self.assertTrue((spec / "candidates.json").is_file())
         self.assertTrue((ws.work_dir(name) / "confirmation" / "MC-1" / "verdict.json").is_file())
 
+    def test_repair_keeps_a_newer_legacy_report_over_older_verdicts(self) -> None:
+        name = "T"
+        ws = Workspace([name])
+        code_review = {"id": "CR-1", "source": "code-review", "title": "review finding", "summary": "analysis"}
+        spec = ws.work_dir(name) / "spec"
+        spec.mkdir(parents=True, exist_ok=True)
+        (spec / "candidates.json").write_text(json.dumps({"findings": [code_review]}))
+        initial_cfg = self.cfg(ws, name)
+        finding = C.Finding(code_review, ws.work_dir(name) / "confirmation" / "CR-1")
+        older = C.Outcome(finding, "FALSE POSITIVE", True, 0, "OLDER PARALLEL EVIDENCE", bug_no=1)
+        C._save_verdict(older, initial_cfg)
+        C.aggregate(initial_cfg, [older])
+        C.aggregate(initial_cfg, [C.Outcome(finding, "NEEDS MORE INFO", True, 0, "NEWER LEGACY EVIDENCE", bug_no=1)])
+        C.drop_parallel_results(ws.work_dir(name))
+
+        cfg = self.commit(ws, name, [], [])
+        with mock.patch.object(C, "run_agent_blocking", _boom):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+
+        report = (ws.work_dir(name) / ".confirmed-bugs.md").read_text()
+        self.assertIn("| 1 | CR-1 | NEEDS MORE INFO |", report)
+        self.assertIn("NEWER LEGACY EVIDENCE", report)
+        self.assertNotIn("OLDER PARALLEL EVIDENCE", report)
+
+    def test_legacy_report_during_an_unfinished_repair_keeps_what_the_repair_needs(self) -> None:
+        name = "T"
+        ws = Workspace([name])
+        old_mc = self.mc(ws, name, "MC-1")
+        spec = ws.work_dir(name) / "spec"
+        (spec / "candidates.json").write_text(json.dumps({"findings": [old_mc]}))
+        rr = self.consume_pending(ws, name, old_mc)
+        cfg = self.commit(ws, name, [], [rr])
+        finding = self.finding(ws, name)
+        C.aggregate(self.cfg(ws, name), [C.Outcome(finding, "MASKED", True, 0, "NEWER LEGACY EVIDENCE", bug_no=1)])
+
+        # Phase 3 was interrupted before its commit, then after it.
+        commit, snapshot = spec / ".repair-phase3-commit.json", spec / ".repair-phase3-snapshot.json"
+        commit.rename(snapshot)
+        C.drop_parallel_results(ws.work_dir(name))
+        snapshot.rename(commit)
+        C.drop_parallel_results(ws.work_dir(name))
+
+        with mock.patch.object(C, "run_agent_blocking", _boom):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        self.assertIn("| 1 | MC-1 | FALSE POSITIVE |", (ws.work_dir(name) / ".confirmed-bugs.md").read_text())
+
 
 class TestDebateGate(ConfirmCase):
     def test_debate_off_is_a_solo(self) -> None:
