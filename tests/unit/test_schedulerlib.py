@@ -239,6 +239,18 @@ class TestLoadQueue(Base):
                 self.assertEqual(cm.exception.code, 1)
                 self.assertEqual(s.lines[-1], f"Queue line 3: scheduler-reserved flag {flag}")
 
+    def test_unsafe_target_name_rejected(self) -> None:
+        for name in ("../escape", "a/b", "/abs/path", ".."):
+            with self.subTest(name=name):
+                s = self.sched()
+                qf = self.tmp() / "tasks.queue"
+                qf.write_text(f"ok|g/h|Go|r\n{name}|g/h|Go|r\n")
+                s.queue_file = str(qf)
+                with self.assertRaises(SystemExit) as cm:
+                    s.load_queue()
+                self.assertEqual(cm.exception.code, 1)
+                self.assertEqual(s.lines[-1], f"Queue line 2: unsafe target name {name!r}")
+
     def test_similar_queue_flag_is_not_reserved(self) -> None:
         s = self.load("a|g/h|Go|r\t--run-id-suffix=shared\n")
         self.assertEqual(s.task_flags, ["--run-id-suffix=shared"])

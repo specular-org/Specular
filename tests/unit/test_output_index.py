@@ -441,6 +441,11 @@ class TestIndexSafety(OutputIndexCase):
             with self.subTest(invalid=invalid):
                 self.assertFalse(oi.is_safe_target_name(invalid))
 
+    def test_duplicate_target_name_ignores_case(self) -> None:
+        self.assertIsNone(oi.duplicate_target_name(["alpha", "beta", "alphabet"]))
+        self.assertEqual(oi.duplicate_target_name(["alpha", "beta", "alpha"]), "alpha")
+        self.assertEqual(oi.duplicate_target_name(["Alpha", "beta", "alpha"]), "alpha")
+
     def test_invalid_utf8_filename_does_not_block_index(self) -> None:
         work_dir = self.root / ".specular-output"
         self.write(work_dir, "confirmation/MC-1/investigation.md")
