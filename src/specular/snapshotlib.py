@@ -27,6 +27,8 @@ SNAPSHOT_MODE_ENV = "SPECULAR_SOURCE_SNAPSHOT"
 _SOURCE_MAP_VERSION = 4
 _LEGACY_SOURCE_MAP_VERSION = 3
 _BASELINE_REF = "refs/specular/baseline"
+# The baseline plus the ignored specs that the source already had.
+_ORIGINAL_SPECS_REF = "refs/specular/original-specs"
 _PATHSPEC = (
     ".",
     ":(exclude).git",
@@ -355,12 +357,12 @@ def _create_private_git(original: Path, destination: Path) -> None:
     _restore_sparse_checkout(original, destination)
 
 
-def _git_nul_paths(args: Sequence[str], *, cwd: Path | None = None) -> list[str]:
+def _git_nul_paths(args: Sequence[str], *, cwd: Path | None = None, env: Mapping[str, str] | None = None) -> list[str]:
     try:
         result = subprocess.run(
             ["git", *args],
             cwd=cwd,
-            env=_git_env(),
+            env=_git_env(env),
             check=True,
             capture_output=True,
         )
@@ -431,7 +433,7 @@ def _stage_review_tree(source: Path, *, is_git: bool, env: Mapping[str, str]) ->
     _force_add_paths(protected, cwd=source, env=env)
 
 
-def _create_baseline(control: Path, source: Path, index: Path, *, is_git: bool) -> str:
+def _create_baseline(control: Path, source: Path, index: Path, *, name: str, is_git: bool) -> str:
     _git(["init", "--quiet", "--bare", "--template=", str(control)])
     (control / "info").mkdir(exist_ok=True)
     (control / "info" / "attributes").write_text(_RAW_ATTRIBUTES)
@@ -442,6 +444,14 @@ def _create_baseline(control: Path, source: Path, index: Path, *, is_git: bool) 
         tree = _git(["write-tree"], cwd=source, env=env)
         baseline = _git(["commit-tree", tree, "-m", "Specular source baseline"], cwd=source, env=env)
         _git(["update-ref", _BASELINE_REF, baseline], cwd=source, env=env)
+        # The baseline holds every other file, so what is left here is ignored. An export can
+        # replace such a spec; keep the original, or the patch would add a file that exists.
+        others = _git_nul_paths(["ls-files", "--others", "-z", "--", "*.tla", "*.cfg"], cwd=source, env=env)
+        if specs := [path for path in others if _is_target_spec(Path(path), name)]:
+            _force_add_paths(specs, cwd=source, env=env)
+            tree = _git(["write-tree"], cwd=source, env=env)
+            originals = _git(["commit-tree", tree, "-m", "Specular original specs"], cwd=source, env=env)
+            _git(["update-ref", _ORIGINAL_SPECS_REF, originals], cwd=source, env=env)
         return baseline
     finally:
         index.unlink(missing_ok=True)
@@ -646,7 +656,7 @@ def prepare_sources(run_dir: Path, sources: Mapping[str, Path]) -> dict[str, Sou
                 _validate_source_tree(source)
                 _validate_private_git(source, is_git)
                 index = target / ".baseline-index"
-                baseline = _create_baseline(control_stage, source, index, is_git=is_git)
+                baseline = _create_baseline(control_stage, source, index, name=name, is_git=is_git)
                 control_stage.replace(control)
             finally:
                 _remove_snapshot_path(source_stage)
@@ -684,13 +694,17 @@ def record_spec_exports(source: Path, changed: dict[str, str]) -> None:
     _write_map(source.parent / ".exported-specs.json", {**_spec_exports(source), **changed})
 
 
+def _is_target_spec(path: Path, name: str) -> bool:
+    return path.parent.name == name and path.suffix in {".tla", ".cfg"}
+
+
 def _exported_spec_paths(source: Path, name: str) -> list[str]:
     paths = []
     for relative, digest in _spec_exports(source).items():
         rel = Path(relative)
         if rel.is_absolute() or ".." in rel.parts or ".git" in rel.parts:
             continue
-        if rel.parent.name != name or rel.suffix not in {".tla", ".cfg"}:
+        if not _is_target_spec(rel, name):
             continue
         path = source / rel
         try:
@@ -699,6 +713,26 @@ def _exported_spec_paths(source: Path, name: str) -> list[str]:
         except (OSError, ValueError, RuntimeError):
             continue
     return paths
+
+
+def _review_base(baseline: str, exports: Sequence[str], *, cwd: Path, env: Mapping[str, str]) -> str:
+    """The tree to compare with: the baseline plus the original of each ignored spec that an export replaced."""
+    if not exports or not _git(["for-each-ref", _ORIGINAL_SPECS_REF], cwd=cwd, env=env):
+        return baseline
+    entries = _git_nul_paths(
+        ["--literal-pathspecs", "ls-tree", "-z", _ORIGINAL_SPECS_REF, "--", *exports], cwd=cwd, env=env
+    )
+    if not entries:
+        return baseline
+    subprocess.run(
+        ["git", "update-index", "-z", "--index-info"],
+        cwd=cwd,
+        env=_git_env(env),
+        check=True,
+        input=b"".join(os.fsencode(entry) + b"\0" for entry in entries),
+        capture_output=True,
+    )
+    return _git(["write-tree"], cwd=cwd, env=env)
 
 
 def capture_changes(run_dir: Path) -> dict[str, bool]:
@@ -712,9 +746,12 @@ def capture_changes(run_dir: Path) -> dict[str, bool]:
         try:
             with os.fdopen(fd, "wb") as output:
                 _git(["read-tree", item.baseline], cwd=item.source, env=env)
+                base = item.baseline
                 if item.reviewable_diff:
+                    exports = _exported_spec_paths(item.source, name)
+                    base = _review_base(base, exports, cwd=item.source, env=env)
                     _stage_review_tree(item.source, is_git=item.is_git, env=env)
-                    _force_add_paths(_exported_spec_paths(item.source, name), cwd=item.source, env=env)
+                    _force_add_paths(exports, cwd=item.source, env=env)
                 else:
                     _git(["add", "--all", "--force", "--", *_PATHSPEC], cwd=item.source, env=env)
                 binary_option = [] if item.reviewable_diff else ["--binary"]
@@ -727,7 +764,7 @@ def capture_changes(run_dir: Path) -> dict[str, bool]:
                         "--full-index",
                         "--no-ext-diff",
                         "--no-textconv",
-                        item.baseline,
+                        base,
                         "--",
                     ],
                     cwd=item.source,

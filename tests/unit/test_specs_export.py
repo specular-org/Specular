@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from specular import confirmlib, resumelib, specs_export
 from specular.cli import VERSION
 from specular.phaselib import SpecGenerationPhase, SpecValidationPhase, Workspace, export_workspace_specs
 from specular.pipelinelib import Pipeline
-from specular.snapshotlib import capture_changes, prepare_sources
+from specular.snapshotlib import capture_changes, clean_git_environment, prepare_sources
 
 
 @pytest.fixture(autouse=True)
@@ -331,6 +332,36 @@ def test_private_patch_only_includes_changed_exports(tmp_path: Path) -> None:
     assert capture_changes(run) == {"raft": True}
     (private / ".specular/specs/raft/MC.cfg").write_text("unrelated edit\n")
     assert capture_changes(run) == {"raft": False}
+
+
+@pytest.mark.parametrize("name", ["raft", "raft [1]*"])
+@pytest.mark.parametrize("git", [True, False])
+def test_private_patch_applies_over_existing_ignored_specs(tmp_path: Path, name: str, git: bool) -> None:
+    repo, _ = _repo(tmp_path)
+    if not git:
+        shutil.rmtree(repo / ".git")
+    (repo / ".gitignore").write_text(".specular/\n")
+    (repo / "node.rs").write_text("before\n")
+    exported = repo / f".specular/specs/{name}"
+    _specs(exported, "---- MODULE base ----\nVARIABLE old\n====\n")
+    (exported / "unrelated.cfg").write_text("mine\n")
+    run = tmp_path / "run"
+    private = prepare_sources(run, {name: repo})[name].source
+    ws = _workspace(tmp_path, repo, name)
+    (ws.work_dir(name) / "spec/new.cfg").write_text("new\n")
+    (private / "node.rs").write_text("after\n")
+    (private / f".specular/specs/{name}/unrelated.cfg").write_text("edited in the private copy\n")
+
+    export_workspace_specs(ws, name)
+
+    assert capture_changes(run) == {name: True}
+    patch = run / name / "changes.patch"
+    assert "unrelated.cfg" not in patch.read_text()
+    subprocess.run(["git", "apply", str(patch)], cwd=repo, check=True, env=clean_git_environment())
+    assert (repo / "node.rs").read_text() == "after\n"
+    for spec in ("base.tla", "MC.tla", "MC.cfg", "new.cfg"):
+        assert (exported / spec).read_text() == (private / f".specular/specs/{name}" / spec).read_text()
+    assert (exported / "unrelated.cfg").read_text() == "mine\n"
 
 
 def test_private_copy_without_git_ignores_an_enclosing_repository(tmp_path: Path) -> None:
