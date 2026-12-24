@@ -55,6 +55,7 @@ from specular import (
     resumelib,
     rules,
     runtime,
+    specs_export,
 )
 from specular import quota as _quota
 from specular.adapters.utils.resume import SESSION_CHANGED_RC
@@ -1352,6 +1353,7 @@ class Pipeline:
             # is also how runs from before these features behave.
             **({"rules": True} if rules.enabled() else {}),
             **({"notes": True} if notes.enabled() else {}),
+            **({"specs_dir": specs_export.setting()} if specs_export.setting() else {}),
             # Single-session-only switches (the strict output contract, the
             # delegation guidance) have no effect on phased runs, so only
             # single-session runs record them.
@@ -1392,6 +1394,22 @@ class Pipeline:
                     "keeps the same instructions"
                 )
 
+    def _restore_specs_dir(self, raw: dict[str, Any], *, allow_overrides: bool) -> None:
+        """Keep copying specs to the folder this run was created with, or keep not copying them."""
+        stored, current = raw.get("specs_dir", ""), specs_export.setting()
+        if not isinstance(stored, str):
+            raise resumelib.ResumeError("invalid stored specs folder")
+        if current == stored or (allow_overrides and current):
+            return  # --fresh-context may choose another folder
+        if stored:
+            os.environ[specs_export.SPECS_DIR_ENV] = stored  # inherited by every child process
+        else:
+            os.environ.pop(specs_export.SPECS_DIR_ENV)
+        self.resume_notices.append(
+            f"{specs_export.SPECS_DIR_ENV}: this run was created with {stored or 'no folder'}; "
+            f"keeping that instead of the current {current or 'unset value'}"
+        )
+
     def _restore_orchestration(self, raw: dict[str, Any]) -> None:
         # Runs created before single-session orchestration have no field: phased.
         stored = raw.get("orchestration", "phased")
@@ -1419,6 +1437,7 @@ class Pipeline:
         self.checker = stored_checker
         self._restore_orchestration(raw)
         self._restore_prompt_toggles(raw, allow_overrides=allow_overrides)
+        self._restore_specs_dir(raw, allow_overrides=allow_overrides)
         stored_ci_init = raw.get("ci_init", False)
         if not isinstance(stored_ci_init, bool):
             raise resumelib.ResumeError("invalid stored CI initialization mode")

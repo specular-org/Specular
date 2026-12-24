@@ -49,6 +49,7 @@ from specular import (
     rename_check,
     resumelib,
     runtime,
+    specs_export,
     stop_gate,
     tlc_tasks,
 )
@@ -896,6 +897,22 @@ def _refresh_target_indexes(ws: Workspace, names: list[str]) -> None:
             print(f"WARNING: cannot update output index for {name}: {exc}", file=sys.stderr)
 
 
+def export_workspace_specs(ws: Workspace, name: str) -> None:
+    """Copy the specs when SPECULAR_SPECS_DIR is set. Best-effort: a failed copy never affects phase results."""
+    repo = ws.find_repo_dir(name)
+    if not repo or not is_safe_target_name(name):
+        return
+    try:
+        destination = specs_export.export_specs(
+            ws.work_dir(name) / "spec", Path(repo), name, private=ws.uses_private_source()
+        )
+    except (OSError, ValueError) as exc:
+        print(f"WARNING: cannot copy specs for {name} into its repository: {exc}", file=sys.stderr)
+        return
+    if destination is not None:
+        print(f"Specs for {name}: {destination}")
+
+
 def _pin_sandbox_config(env: MutableMapping[str, str], launch_cwd: Path) -> None:
     """Resolve sandbox configuration before an agent changes directory."""
     if not switch_on("SPECULAR_SANDBOX", env):
@@ -964,6 +981,9 @@ class Phase:
     _agent = "claude-code"
 
     # ── per-phase hooks ──
+    def export_target_specs(self, ws: Workspace, name: str) -> None:
+        """Copy an accepted target's specs into its repository, after the phases that write them."""
+
     def parse_flag(self, arg: str, extra: dict[str, str | bool]) -> bool:
         """Consume a phase-specific flag into `extra`; return True if handled.
         Override for extra flags (e.g. validation --repair, confirmation
@@ -1903,6 +1923,7 @@ class Phase:
                     continue
                 if name in started_names:
                     published_names.add(name)
+                self.export_target_specs(ws, name)
 
             for name in sorted(started_names - published_names):
                 try:
@@ -2971,6 +2992,9 @@ Prerequisites:
             print(line)
         return ok
 
+    def export_target_specs(self, ws: Workspace, name: str) -> None:
+        export_workspace_specs(ws, name)
+
     def agent_files(self, ws: Workspace, name: str) -> AgentFiles:
         wd = ws.work_dir(name)
         return {
@@ -3636,6 +3660,9 @@ Prerequisites:
             line += f"  traces OK ({n})" if n > 0 else "  traces WARN (0 ndjson files)"
             print(line)
         return ok
+
+    def export_target_specs(self, ws: Workspace, name: str) -> None:
+        export_workspace_specs(ws, name)
 
     def agent_files(self, ws: Workspace, name: str) -> AgentFiles:
         wd = ws.work_dir(name)

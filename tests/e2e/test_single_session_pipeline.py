@@ -138,6 +138,7 @@ class SingleSessionCLI(unittest.TestCase):
         self.assertIn("MAIN SESSION: analysis", result.stdout)
         self.assertIn("Orchestration: single-session", result.stdout)
         self.assertEqual(self.prompt(1).count("## Parallel Subagents"), 1)
+        self.assertFalse((self.source / ".specular").exists())
         self.assertIs(
             json.loads((run / ".specular-resume/config.json").read_text())["configuration"]["delegation"], True
         )
@@ -176,7 +177,8 @@ class SingleSessionCLI(unittest.TestCase):
     # ── repair back-edge ──
     def test_repair_resumes_the_same_session_and_confirms_only_current_violations(self) -> None:
         self.flag("repair")
-        result = self.run_cli("--agent=fake", "footest")
+        with mock.patch.dict(os.environ, SPECULAR_SPECS_DIR=".specular/specs"):
+            result = self.run_cli("--agent=fake", "footest")
         run = self.run_dir()
         self.assert_complete(result, run)
         work = run / "footest/.specular-output"
@@ -192,6 +194,8 @@ class SingleSessionCLI(unittest.TestCase):
         self.assertFalse((work / "spec/.repair-phase3-snapshot.json").exists())
         self.assertFalse((work / "spec/.repair-phase3-commit.json").exists())
         self.assertTrue((work / "confirmed-bugs-round-1.md").is_file())
+        exported = self.source / ".specular/specs/footest/base.tla"
+        self.assertTrue(exported.read_text().startswith("fixture repaired model\n"))
         loop = json.loads((run / "repair-loop.json").read_text())
         self.assertEqual((loop["round"], loop["pending"]), (1, []))
         self.assertEqual(self.request(run)["repair_round"], 1)

@@ -74,6 +74,7 @@ from specular.phaselib import (
     _resume_state_path,
     _trim,
     _wc_l,
+    export_workspace_specs,
 )
 from specular.prompts import render
 from specular.rules import RULES_ENV, with_rules
@@ -1090,6 +1091,7 @@ class SingleSessionRun:
             # Bound to this handoff; the next handoff writes a new request.
             request["validation_limits"] = limits
             save_request(work, request)
+        export_workspace_specs(ws, name)
         return None
 
     def _publish_validation_limits(self) -> None:

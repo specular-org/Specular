@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import io
+import urllib.error
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -83,6 +84,26 @@ def test_verified_download(tmp_path: Path) -> None:
             jars.install(tmp_path)
             assert smoke.call_count == 2
         assert fetch.call_count == 2
+
+
+def test_download_retries_a_network_failure(tmp_path: Path) -> None:
+    (tmp_path / jars.TLC).write_bytes(archive(jars.TLC))
+    timeout = urllib.error.URLError(TimeoutError("timed out"))
+    with (
+        patch("urllib.request.urlopen", side_effect=[timeout, timeout, Download(archive(jars.COMMUNITY))]),
+        patch("time.sleep"),
+        patch.object(jars, "smoke"),
+    ):
+        jars.install(tmp_path)
+    assert jars.valid(tmp_path / jars.COMMUNITY)
+    (tmp_path / jars.COMMUNITY).unlink()
+    with (
+        patch("urllib.request.urlopen", side_effect=timeout) as fetch,
+        patch("time.sleep"),
+        pytest.raises(ValueError, match="network connection"),
+    ):
+        jars.install(tmp_path)
+    assert fetch.call_count == 3
 
 
 def test_reject_incompatible_pair_without_replacing_original(tmp_path: Path) -> None:

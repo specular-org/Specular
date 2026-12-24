@@ -88,9 +88,8 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         python: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
-        include:
-          - {os: macos-26-intel, python: "3.10"}
-          - {os: macos-26-intel, python: "3.15"}
+        # Mac runners are scarce and sometimes hang, so check macOS only when publishing a release.
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[{"os":"macos-26-intel","python":"3.10"},{"os":"macos-26-intel","python":"3.15"}]' || '[]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
