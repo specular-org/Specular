@@ -225,13 +225,16 @@ class SingleSessionCLI(unittest.TestCase):
     def test_unconsumed_repair_is_rejected_then_resumed_with_the_reason(self) -> None:
         self.flag("repair")
         unconsumed = self.flag("unconsumed")
-        failed = self.run_cli("--agent=fake", "footest")
+        with mock.patch.dict(os.environ, SPECULAR_SPECS_DIR=".specular/specs"):
+            failed = self.run_cli("--agent=fake", "footest")
         self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
         run = self.run_dir()
         self.assertEqual(self.request(run)["status"], "rejected")
         state = self.state(run)
         self.assertEqual((state["stage"], state["repair_round"], state["auto_resumes"]), ("main", 1, 2))
         self.assertIn("RR-001=OPEN", state["rejection"])
+        exported = self.source / ".specular/specs/footest/base.tla"
+        self.assertTrue(exported.read_text().startswith("fixture base.tla\n"))
         self.assertTrue((run / "footest/.specular-output/spec/.repair-phase3-snapshot.json").is_file())
         self.assertIn("RR-001=OPEN", (self.adapters / "tool-refusal.txt").read_text())
         # The repair turn plus two automatic resumes with the reason, all in this run.
@@ -249,6 +252,7 @@ class SingleSessionCLI(unittest.TestCase):
         resumed = self.run_cli(f"--run-id={run.name}")
         self.assert_complete(resumed, run)
         manual = self.prompt(6)
+        self.assertTrue(exported.read_text().startswith("fixture repaired model\n"))
         self.assertTrue(manual.startswith(_MANUAL_SESSION_RESUME_PROMPT))
         self.assertIn("Confirmation Request Not Accepted", manual)
         self.assertIn("## Repair Round 1", manual)

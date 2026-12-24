@@ -1091,7 +1091,6 @@ class SingleSessionRun:
             # Bound to this handoff; the next handoff writes a new request.
             request["validation_limits"] = limits
             save_request(work, request)
-        export_workspace_specs(ws, name)
         return None
 
     def _publish_validation_limits(self) -> None:
@@ -1214,6 +1213,7 @@ class SingleSessionRun:
                 self._reject(name, reason)
                 rejected.append(name)
             else:
+                export_workspace_specs(Workspace(p.targets, artifact=p.artifact, run_dir=p.run_dir), name)
                 self._reset_auto_resumes(name)
         if any([not self._may_auto_resume(name) for name in rejected]):
             _log(

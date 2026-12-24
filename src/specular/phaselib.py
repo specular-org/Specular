@@ -980,7 +980,7 @@ class Phase:
     _agent = "claude-code"
 
     # ── per-phase hooks ──
-    def export_target_specs(self, ws: Workspace, name: str) -> None:
+    def export_target_specs(self, ws: Workspace, name: str, snapshot: Any = None) -> None:
         """Copy an accepted target's specs into its repository, after the phases that write them."""
 
     def parse_flag(self, arg: str, extra: dict[str, str | bool]) -> bool:
@@ -1921,7 +1921,7 @@ class Phase:
                     continue
                 if name in started_names:
                     published_names.add(name)
-                self.export_target_specs(ws, name)
+                    self.export_target_specs(ws, name, integrity_snapshot)
 
             for name in sorted(started_names - published_names):
                 try:
@@ -2975,7 +2975,7 @@ Prerequisites:
             print(line)
         return ok
 
-    def export_target_specs(self, ws: Workspace, name: str) -> None:
+    def export_target_specs(self, ws: Workspace, name: str, snapshot: Any = None) -> None:
         export_workspace_specs(ws, name)
 
     def agent_files(self, ws: Workspace, name: str) -> AgentFiles:
@@ -3644,7 +3644,26 @@ Prerequisites:
             print(line)
         return ok
 
-    def export_target_specs(self, ws: Workspace, name: str) -> None:
+    def capture_output_integrity(
+        self, ws: Workspace, names: list[str], *, adapter: Path, dry_run: bool
+    ) -> dict[str, list[Path]]:
+        if dry_run or not ws.opts.get("repair") or not specs_export.setting():
+            return {}
+        from specular.pipelinelib import rr_status
+
+        # Standalone validate --repair has no pipeline to track the original requests.
+        return {
+            name: [p for p in ws.work_dir(name).glob("spec/repair-requests/RR-*.md") if rr_status(p) == "OPEN"]
+            for name in names
+        }
+
+    def export_target_specs(self, ws: Workspace, name: str, snapshot: Any = None) -> None:
+        if ws.opts.get("repair"):
+            from specular.pipelinelib import rr_status
+
+            requests = snapshot.get(name) if snapshot else None
+            if not requests or any(rr_status(path) != "CONSUMED" for path in requests):
+                return
         export_workspace_specs(ws, name)
 
     def agent_files(self, ws: Workspace, name: str) -> AgentFiles:

@@ -168,6 +168,24 @@ def test_phases_that_write_specs_copy_them(tmp_path: Path, phase: SpecGeneration
     assert (repo / ".specular/specs/raft/base.tla").is_file()
 
 
+@pytest.mark.parametrize("status", ["OPEN", "deleted", "CONSUMED"])
+def test_standalone_repair_exports_only_after_consuming_requests(tmp_path: Path, status: str) -> None:
+    repo, _ = _repo(tmp_path)
+    ws = _workspace(tmp_path, repo)
+    ws.opts["repair"] = True
+    request = ws.work_dir("raft") / "spec/repair-requests/RR-1.md"
+    request.parent.mkdir()
+    request.write_text("status: OPEN\n")
+    phase = SpecValidationPhase()
+    inputs = phase.capture_output_integrity(ws, ["raft"], adapter=Path("/adapter"), dry_run=False)
+    if status == "deleted":
+        request.unlink()
+    else:
+        request.write_text(f"status: {status}\n")
+    phase.export_target_specs(ws, "raft", inputs)
+    assert (repo / ".specular/specs/raft/base.tla").exists() == (status == "CONSUMED")
+
+
 def test_rewriting_exported_specs_keeps_cached_verdicts(tmp_path: Path) -> None:
     repo, _ = _repo(tmp_path)
     ws = Workspace(["raft"], artifact=str(repo), run_dir=tmp_path / "run")

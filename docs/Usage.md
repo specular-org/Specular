@@ -417,7 +417,7 @@ With `--skip-classification`, Specular produces no new ratings. A change to the 
 
 ### Specs in Your Repository
 
-Set `SPECULAR_SPECS_DIR` to review and commit the specs next to the code. Spec generation and validation, including repairs, then also copy each target's `.tla` and `.cfg` files into its source repository. By default nothing is copied.
+Set `SPECULAR_SPECS_DIR` to review and commit the specs next to the code. Specular copies each target's `.tla` and `.cfg` files into its source repository after spec generation, validation, and accepted repairs. By default nothing is copied.
 
 ```bash
 SPECULAR_SPECS_DIR=.specular/specs specular run mysys --artifact=/path/to/repo

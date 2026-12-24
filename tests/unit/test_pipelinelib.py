@@ -2841,6 +2841,18 @@ class TestRepairLoop(RRDirCase):
                 self.assertEqual("--reconfirm-all" in launched[-1], reconfirm_all)
                 self.assertIn("REPAIR ROUND 1: PHASE 4 (2 current violation(s): MC-1, MC-2)", out.getvalue())
 
+    @mock.patch.dict(os.environ, SPECULAR_SPECS_DIR=".specular/specs")
+    def test_export_waits_for_repair_acceptance(self) -> None:
+        make_rr(self.rr_dir, "RR-1", "OPEN")
+        (self.rr_dir.parent / "base.tla").write_text("repaired")
+        exported = self.tmp / ".specular/specs/footest/base.tla"
+        self.configure(lambda _: None)
+        with self.assertRaisesRegex(RuntimeError, "without consuming"):
+            self.p.run_repair_loop()
+        self.assertFalse(exported.exists())
+        self.drive(self.resolve())
+        self.assertTrue(exported.read_text().startswith("repaired"))
+
     def test_success_without_consuming_is_failure_and_keeps_request_open(self) -> None:
         make_rr(self.rr_dir, "RR-1", "OPEN")
         rounds = self.configure(lambda r: None)
@@ -4389,6 +4401,15 @@ class TestRunLauncherExitCodes(TmpCwd):
             p._run_launcher("fake.sh", [])
         self.assertEqual(ctx.exception.code, pl.RATE_LIMIT_RC)
         self.assertEqual(runs.read_text(), "x")
+
+    @mock.patch.dict(os.environ, SPECULAR_SPECS_DIR="models")
+    def test_repair_launcher_leaves_export_to_the_pipeline(self) -> None:
+        captured = self.tmp / "folder"
+        p = self._pipeline(f'echo "$SPECULAR_SPECS_DIR" > "{captured}"\n')
+        p._run_launcher("launch_spec_validation.sh", ["--repair"])
+        self.assertEqual(captured.read_text().strip(), "")
+        p._run_launcher("launch_spec_validation.sh", [])
+        self.assertEqual(captured.read_text().strip(), "models")
 
     def test_phase_receives_rate_limit_contract(self) -> None:
         captured = self.tmp / "env"

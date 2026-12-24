@@ -93,6 +93,7 @@ from specular.phaselib import (
     _parse_silence_timeout,
     _parse_transient_resumes,
     _wc_l,
+    export_workspace_specs,
 )
 from specular.resource_summary import (
     RESOURCE_INVOCATION_ENV,
@@ -3877,6 +3878,9 @@ class Pipeline:
             env[RESOURCE_PHASE_ENV] = self._resource_phase_key
 
         phase = "repair" if "--repair" in args else LAUNCHER_PHASES.get(script, "")
+        if phase == "repair":
+            # The pipeline checks the repair requests after the launcher exits.
+            env.pop(specs_export.SPECS_DIR_ENV, None)
         time_limit = self.phase_time_limits.get(phase)
         time_limit_deadline = time.monotonic() + time_limit * 60 if time_limit else None
         time_limit_reached = False
@@ -4433,6 +4437,8 @@ class Pipeline:
                         "only that target was reset OPEN, with partial artifacts/history retained."
                     )
                     raise
+                if not self.dry_run and specs_export.setting():
+                    export_workspace_specs(Workspace(self.targets, artifact=self.artifact, run_dir=self.run_dir), name)
                 try:
                     self.clear_repair_phase3_snapshot(name)
                 except OSError as cleanup_exc:
