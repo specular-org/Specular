@@ -4311,6 +4311,10 @@ class Pipeline:
             doc = {"version": 1, "round": round_, "targets": self._repair_loop_targets, "pending": pending}
             self._atomic_replace_text(self.repair_loop_state_path(), json.dumps(doc) + "\n")
 
+    def export_repaired_specs(self, name: str) -> None:
+        if not self.dry_run and specs_export.setting():
+            export_workspace_specs(Workspace(self.targets, artifact=self.artifact, run_dir=self.run_dir), name)
+
     def run_repair_loop(self, prepared_commits: set[str] | None = None) -> set[str]:
         """Confirmation back-edge over current conformance violations only.
 
@@ -4356,6 +4360,8 @@ class Pipeline:
                 pending = self.names_with_open_repair_requests()
             pending = [name for name in pending if name not in recovered_commits]
             self.save_repair_loop_state(round_, pending)
+            for name in sorted(recovered_commits):
+                self.export_repaired_specs(name)  # the earlier run may have stopped before the copy
             try:
                 self.process_pending_repair_results(recovered_commits)
             except BaseException as exc:
@@ -4437,8 +4443,7 @@ class Pipeline:
                         "only that target was reset OPEN, with partial artifacts/history retained."
                     )
                     raise
-                if not self.dry_run and specs_export.setting():
-                    export_workspace_specs(Workspace(self.targets, artifact=self.artifact, run_dir=self.run_dir), name)
+                self.export_repaired_specs(name)
                 try:
                     self.clear_repair_phase3_snapshot(name)
                 except OSError as cleanup_exc:

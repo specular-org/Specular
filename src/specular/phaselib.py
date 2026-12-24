@@ -1926,7 +1926,8 @@ class Phase:
                     continue
                 if name in started_names:
                     published_names.add(name)
-                    self.export_target_specs(ws, name, integrity_snapshot)
+                # Also for a target accepted before a resume: that run may have stopped before the copy.
+                self.export_target_specs(ws, name, integrity_snapshot)
 
             for name in sorted(started_names - published_names):
                 try:

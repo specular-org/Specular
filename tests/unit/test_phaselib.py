@@ -2212,9 +2212,16 @@ class TestHandoffGate(PhaseCase):
             'printf "done\\n" > "$log"\n'
         )
         targets = ["accepted|g|Go|r", "active|g|Go|r", "pending|g|Go|r"]
+        exported: list[str] = []
+        self.patch_attr(
+            phaselib.CodeAnalysisPhase,
+            "export_target_specs",
+            lambda _phase, _ws, name, _snapshot=None: exported.append(name),
+        )
 
         first_rc, first_out = self.run_analysis(targets, options=["--max-parallel=1"])
         self.assertEqual(first_rc, quota.RATE_LIMIT_RC, first_out)
+        self.assertEqual(exported, ["accepted"])
         self.assertEqual((captures / "accepted-count").read_text(), "x")
         self.assertEqual((captures / "active-count").read_text(), "x")
         self.assertFalse((captures / "pending-count").exists())
@@ -2235,6 +2242,8 @@ class TestHandoffGate(PhaseCase):
         resumed_rc, resumed_out = self.run_analysis(targets, options=["--max-parallel=1"])
 
         self.assertEqual(resumed_rc, 0, resumed_out)
+        # The first run may have stopped between accepting a target and copying its specs.
+        self.assertEqual(exported, ["accepted", "accepted", "active", "pending"])
         self.assertEqual((captures / "accepted-count").read_text(), "x")
         self.assertEqual((captures / "active-count").read_text(), "xx")
         self.assertEqual((captures / "pending-count").read_text(), "x")
