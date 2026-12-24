@@ -337,6 +337,9 @@ def _policy_stop_note(ladder: Ladder) -> str:
 POLICY_TLC_WAIT_SECONDS: float = tlc_tasks.MAX_WAIT_SECONDS
 # Worker threads never see the main thread's Ctrl-C; this ends their waits instead.
 _POLICY_TLC_WAIT_CANCEL = threading.Event()
+# Blocking turns run in their own sessions, so an interrupt stops them explicitly.
+_BLOCKING_TURNS: set[subprocess.Popen[bytes]] = set()
+_BLOCKING_TURNS_LOCK = threading.Lock()
 
 
 class PolicyTlcWaitCancelled(BaseException):
@@ -345,7 +348,7 @@ class PolicyTlcWaitCancelled(BaseException):
 
 @contextlib.contextmanager
 def cancel_policy_tlc_waits_on_interrupt() -> Iterator[None]:
-    """End worker threads' policy TLC waits when the code joining them is interrupted.
+    """End worker threads' policy TLC waits and agent turns when the code joining them is interrupted.
 
     Enter it inside a thread pool's ``with`` so it runs before the pool joins.
     """
@@ -354,6 +357,9 @@ def cancel_policy_tlc_waits_on_interrupt() -> Iterator[None]:
         yield
     except (KeyboardInterrupt, SystemExit):
         _POLICY_TLC_WAIT_CANCEL.set()
+        with _BLOCKING_TURNS_LOCK:
+            running = list(_BLOCKING_TURNS)
+        Phase._terminate_processes(running, announce=False)
         raise
 
 
@@ -446,12 +452,7 @@ def _wait_blocking_turn(
 
 
 def _terminate_process_tree(proc: subprocess.Popen[bytes]) -> None:
-    """Stop a child of this process together with all its descendants.
-
-    A blocking turn shares the phase's process group, so signals sent to the
-    phase also reach it; it cannot be stopped alone with killpg the way a
-    background agent is (see Phase._terminate_processes).
-    """
+    """Stop a child of this process together with all its descendants."""
     parents = stop_gate._ps_ppid_map()
     pids = [proc.pid]
     for pid in pids:
@@ -1577,15 +1578,16 @@ class Phase:
         # A phase may take over its own per-target execution (e.g. parallel
         # per-finding bug confirmation) instead of the default single-agent
         # `_launch` loop below. None = fall through to the single-agent loop.
-        alt = self.run_alternate(
-            ws,
-            names,
-            adapter=adapter,
-            claude_alias=claude_alias,
-            max_parallel=max_parallel,
-            max_turns=max_turns,
-            dry_run=dry_run,
-        )
+        with _cleanup_on_signal():
+            alt = self.run_alternate(
+                ws,
+                names,
+                adapter=adapter,
+                claude_alias=claude_alias,
+                max_parallel=max_parallel,
+                max_turns=max_turns,
+                dry_run=dry_run,
+            )
         if alt is not None:
             if not dry_run:
                 _refresh_target_indexes(ws, names)
@@ -2675,15 +2677,30 @@ def run_agent_blocking(
                 try:
                     tlc_tasks.prepare_environment(env, log_file, SPECULAR_ROOT)
                     silence_since = _start_silence_clock(log_file, silence_timeout)
-                    with subprocess.Popen(
-                        run_cmd,
-                        env=env,
-                        cwd=run_cwd,
-                        pass_fds=resumelib.inherited_run_lock_fds(),
-                    ) as proc:
-                        rc = _wait_blocking_turn(
-                            proc, tlc_wait_name, log_file, work_dir, silence_since, silence_timeout
+                    with _BLOCKING_TURNS_LOCK:
+                        # An interrupted pool's workers must not start another turn.
+                        if (
+                            _POLICY_TLC_WAIT_CANCEL.is_set()
+                            and threading.current_thread() is not threading.main_thread()
+                        ):
+                            raise PolicyTlcWaitCancelled
+                        proc = subprocess.Popen(
+                            run_cmd,
+                            env=env,
+                            cwd=run_cwd,
+                            start_new_session=True,
+                            pass_fds=resumelib.inherited_run_lock_fds(),
                         )
+                        _BLOCKING_TURNS.add(proc)
+                    with proc:
+                        try:
+                            rc = _wait_blocking_turn(
+                                proc, tlc_wait_name, log_file, work_dir, silence_since, silence_timeout
+                            )
+                        finally:
+                            with _BLOCKING_TURNS_LOCK:
+                                _BLOCKING_TURNS.discard(proc)
+                            Phase._terminate_processes([proc], announce=False)
                     if receipt is not None:
                         if policy_recovery.compaction_completed(receipt):
                             _resource_note_policy(work_dir, "compaction")
