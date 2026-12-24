@@ -224,6 +224,23 @@ def _workspace(tmp_path: Path, repo: Path, name: str = "raft") -> Workspace:
     return ws
 
 
+@pytest.mark.parametrize("directory", [False, True])
+def test_export_preserves_supplied_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: bool) -> None:
+    repo, _ = _repo(tmp_path)
+    model = repo / ".specular/specs/raft/base.tla"
+    model.parent.mkdir(parents=True)
+    model.write_text("supplied model")
+    monkeypatch.setenv("SPECULAR_BYOM_PATH", str(model.parent if directory else model))
+    ws = _workspace(tmp_path, repo)
+    export_workspace_specs(ws, "raft")
+    assert model.read_text() == "supplied model"
+    assert not (model.parent / "MC.cfg").exists()
+
+    monkeypatch.setenv(specs_export.SPECS_DIR_ENV, "other")
+    export_workspace_specs(ws, "raft")
+    assert (repo / "other/raft/base.tla").exists()
+
+
 @pytest.mark.parametrize("setting", ["~no-such-user-373/specs", "../outside"])
 def test_unusable_setting_warns_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], setting: str

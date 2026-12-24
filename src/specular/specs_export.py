@@ -42,7 +42,9 @@ def _with_note(content: bytes, commit: str) -> bytes:
     return content + note.encode()
 
 
-def export_specs(spec_dir: Path, repo: Path, name: str, *, private: bool = False) -> Path | None:
+def export_specs(
+    spec_dir: Path, repo: Path, name: str, *, private: bool = False, byom: Path | None = None
+) -> Path | None:
     """Copy the ``.tla`` and ``.cfg`` files of *spec_dir* and return their new directory.
 
     Returns None when copying is off or there is nothing to copy. File names are
@@ -65,6 +67,12 @@ def export_specs(spec_dir: Path, repo: Path, name: str, *, private: bool = False
     # A link committed to the repository must not redirect a relative setting outside it.
     if not configured.is_absolute() and not destination.resolve().is_relative_to(repo.resolve()):
         raise ValueError(f"{destination} leads outside the repository; set {SPECS_DIR_ENV} to an absolute path")
+    if byom is not None:
+        supplied = byom.resolve()
+        if destination.resolve().is_relative_to(supplied) or any(
+            (destination / source.name).resolve() == supplied for source in sources
+        ):
+            raise ValueError(f"{destination} overlaps the supplied model; set {SPECS_DIR_ENV} to a different folder")
     destination.mkdir(parents=True, exist_ok=True)
     commit = _source_commit(repo, private)
     for source in sources:
