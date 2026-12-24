@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
 from pathlib import Path
 
 from specular.cli import VERSION
-from specular.snapshotlib import clean_git_environment
+from specular.snapshotlib import clean_git_environment, record_spec_exports
 
 SPECS_DIR_ENV = "SPECULAR_SPECS_DIR"
 SPEC_SUFFIXES = (".tla", ".cfg")
@@ -65,24 +66,33 @@ def export_specs(
     if str(configured).startswith("~"):
         raise ValueError(f"{SPECS_DIR_ENV} names an unknown home directory: {configured}")
     # A link committed to the repository must not redirect a relative setting outside it.
-    if not configured.is_absolute() and not destination.resolve().is_relative_to(repo.resolve()):
+    resolved = destination.resolve()
+    inside_repo = resolved.is_relative_to(repo.resolve())
+    if not configured.is_absolute() and not inside_repo:
         raise ValueError(f"{destination} leads outside the repository; set {SPECS_DIR_ENV} to an absolute path")
     if byom is not None:
         supplied = byom.resolve()
-        if destination.resolve().is_relative_to(supplied) or any(
+        if resolved.is_relative_to(supplied) or any(
             (destination / source.name).resolve() == supplied for source in sources
         ):
             raise ValueError(f"{destination} overlaps the supplied model; set {SPECS_DIR_ENV} to a different folder")
     destination.mkdir(parents=True, exist_ok=True)
     commit = _source_commit(repo, private)
+    changed = {}
+    private_dir = resolved.relative_to(repo.resolve()) if private and inside_repo else None
     for source in sources:
         content = source.read_bytes()
         if source.suffix == ".tla":
             content = _with_note(content, commit)
+        target = destination / source.name
+        if private_dir is not None and (target.is_symlink() or not target.is_file() or target.read_bytes() != content):
+            changed[str(private_dir / source.name)] = hashlib.sha256(content).hexdigest()
         temporary = destination / f".{source.name}.{os.getpid()}.tmp"
         try:
             temporary.write_bytes(content)
-            os.replace(temporary, destination / source.name)
+            os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)
+    if changed:
+        record_spec_exports(repo, changed)
     return destination

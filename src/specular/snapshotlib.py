@@ -9,6 +9,7 @@ binary payloads remain available in the private source without being inlined.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import shutil
@@ -667,6 +668,39 @@ def prepare_sources(run_dir: Path, sources: Mapping[str, Path]) -> dict[str, Sou
         raise
 
 
+def _spec_exports(source: Path) -> dict[str, str]:
+    path = source.parent / ".exported-specs.json"
+    if path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def record_spec_exports(source: Path, changed: dict[str, str]) -> None:
+    """Keep the exact exports across phases without changing the private Git index."""
+    _write_map(source.parent / ".exported-specs.json", {**_spec_exports(source), **changed})
+
+
+def _exported_spec_paths(source: Path, name: str) -> list[str]:
+    paths = []
+    for relative, digest in _spec_exports(source).items():
+        rel = Path(relative)
+        if rel.is_absolute() or ".." in rel.parts or ".git" in rel.parts:
+            continue
+        if rel.parent.name != name or rel.suffix not in {".tla", ".cfg"}:
+            continue
+        path = source / rel
+        try:
+            if path.resolve() == path and path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                paths.append(relative)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return paths
+
+
 def capture_changes(run_dir: Path) -> dict[str, bool]:
     """Write a source-focused Git-format review diff for every source."""
     changed: dict[str, bool] = {}
@@ -680,6 +714,7 @@ def capture_changes(run_dir: Path) -> dict[str, bool]:
                 _git(["read-tree", item.baseline], cwd=item.source, env=env)
                 if item.reviewable_diff:
                     _stage_review_tree(item.source, is_git=item.is_git, env=env)
+                    _force_add_paths(_exported_spec_paths(item.source, name), cwd=item.source, env=env)
                 else:
                     _git(["add", "--all", "--force", "--", *_PATHSPEC], cwd=item.source, env=env)
                 binary_option = [] if item.reviewable_diff else ["--binary"]

@@ -8,7 +8,7 @@ from specular import confirmlib, resumelib, specs_export
 from specular.cli import VERSION
 from specular.phaselib import SpecGenerationPhase, SpecValidationPhase, Workspace, export_workspace_specs
 from specular.pipelinelib import Pipeline
-from specular.snapshotlib import prepare_sources
+from specular.snapshotlib import capture_changes, prepare_sources
 
 
 @pytest.fixture(autouse=True)
@@ -298,6 +298,7 @@ def test_folder_that_cannot_be_written_only_warns(
 
 def test_private_copy_records_the_original_commit_and_leaves_the_checkout_alone(tmp_path: Path) -> None:
     repo, commit = _repo(tmp_path)
+    (repo / ".gitignore").write_text(".specular/\n")
     run_dir = tmp_path / "run"
     prepare_sources(run_dir, {"raft": repo})
     ws = _workspace(tmp_path, repo)
@@ -307,6 +308,29 @@ def test_private_copy_records_the_original_commit_and_leaves_the_checkout_alone(
     exported = run_dir / "raft/source/.specular/specs/raft/base.tla"
     assert exported.read_text().endswith(_note(commit))
     assert not (repo / ".specular").exists()
+    (exported.parent / "private.cfg").write_text("not an export")
+    capture_changes(run_dir)
+    patch = (run_dir / "raft/changes.patch").read_text()
+    assert ".specular/specs/raft/base.tla" in patch
+    assert ".specular/specs/raft/MC.cfg" in patch
+    assert "private.cfg" not in patch
+
+
+def test_private_patch_only_includes_changed_exports(tmp_path: Path) -> None:
+    repo, _ = _repo(tmp_path)
+    (repo / ".gitignore").write_text(".specular/\n")
+    specs_export.export_specs(_specs(tmp_path / "initial"), repo, "raft")
+    run = tmp_path / "run"
+    private = prepare_sources(run, {"raft": repo})["raft"].source
+    ws = _workspace(tmp_path, repo)
+    export_workspace_specs(ws, "raft")
+    assert capture_changes(run) == {"raft": False}
+
+    (ws.work_dir("raft") / "spec/MC.cfg").write_text("changed\n")
+    export_workspace_specs(ws, "raft")
+    assert capture_changes(run) == {"raft": True}
+    (private / ".specular/specs/raft/MC.cfg").write_text("unrelated edit\n")
+    assert capture_changes(run) == {"raft": False}
 
 
 def test_private_copy_without_git_ignores_an_enclosing_repository(tmp_path: Path) -> None:
