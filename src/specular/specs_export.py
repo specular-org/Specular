@@ -44,12 +44,19 @@ def _with_note(content: bytes, commit: str) -> bytes:
 
 
 def export_specs(
-    spec_dir: Path, repo: Path, name: str, *, private: bool = False, byom: Path | None = None
+    spec_dir: Path,
+    repo: Path,
+    name: str,
+    *,
+    private: bool = False,
+    byom: Path | None = None,
+    original: Path | None = None,
 ) -> Path | None:
     """Copy the ``.tla`` and ``.cfg`` files of *spec_dir* and return their new directory.
 
     Returns None when copying is off or there is nothing to copy. File names are
-    kept, because a TLA+ module must match its file name.
+    kept, because a TLA+ module must match its file name. *original* is the
+    checkout that *repo* is a private copy of; *byom* can name a path in it.
     """
     destination = target_specs_dir(repo, name)
     if destination is None:
@@ -72,8 +79,14 @@ def export_specs(
         raise ValueError(f"{destination} leads outside the repository; set {SPECS_DIR_ENV} to an absolute path")
     if byom is not None:
         supplied = byom.resolve()
-        if resolved.is_relative_to(supplied) or any(
-            (destination / source.name).resolve() == supplied for source in sources
+
+        def in_checkout(path: Path) -> Path:
+            """Where *path* ends up once the changes of a private copy are applied."""
+            path, root = path.resolve(), repo.resolve()
+            return original / path.relative_to(root) if original and path.is_relative_to(root) else path
+
+        if in_checkout(destination).is_relative_to(supplied) or any(
+            in_checkout(destination / source.name) == supplied for source in sources
         ):
             raise ValueError(f"{destination} overlaps the supplied model; set {SPECS_DIR_ENV} to a different folder")
     destination.mkdir(parents=True, exist_ok=True)

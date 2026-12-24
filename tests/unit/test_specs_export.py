@@ -260,6 +260,37 @@ def test_export_preserves_supplied_model(tmp_path: Path, monkeypatch: pytest.Mon
     assert (repo / "other/raft/base.tla").exists()
 
 
+@pytest.mark.parametrize("supplied", ["file", "folder", "source"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_private_export_preserves_supplied_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], supplied: str, absolute: bool
+) -> None:
+    repo, _ = _repo(tmp_path)
+    model = repo / ".specular/specs/raft/base.tla"
+    model.parent.mkdir(parents=True)
+    model.write_text("supplied model")
+    # --byom always names the original checkout, also when the run uses a private copy.
+    monkeypatch.setenv("SPECULAR_BYOM_PATH", str({"file": model, "folder": model.parent, "source": repo}[supplied]))
+    if absolute:
+        monkeypatch.setenv(specs_export.SPECS_DIR_ENV, str(repo / ".specular/specs"))
+    run = tmp_path / "run"
+    private = prepare_sources(run, {"raft": repo})["raft"].source
+    ws = _workspace(tmp_path, repo)
+
+    export_workspace_specs(ws, "raft")
+
+    assert "overlaps the supplied model" in capsys.readouterr().err
+    for root in (repo, private):
+        assert (root / ".specular/specs/raft/base.tla").read_text() == "supplied model"
+        assert not (root / ".specular/specs/raft/MC.cfg").exists()
+    assert capture_changes(run) == {"raft": False}
+
+    if supplied != "source":
+        monkeypatch.setenv(specs_export.SPECS_DIR_ENV, "other")
+        export_workspace_specs(ws, "raft")
+        assert (private / "other/raft/base.tla").exists()
+
+
 @pytest.mark.parametrize("setting", ["~no-such-user-373/specs", "../outside"])
 def test_unusable_setting_warns_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], setting: str

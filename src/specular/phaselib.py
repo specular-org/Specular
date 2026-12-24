@@ -901,9 +901,14 @@ def export_workspace_specs(ws: Workspace, name: str) -> None:
     repo = ws.find_repo_dir(name)
     if not repo or not is_safe_target_name(name):
         return
+    private, byom = ws.uses_private_source(), _byom_path()
     try:
+        original = None
+        if private and byom is not None and specs_export.setting():
+            assert ws.run_dir is not None
+            original = load_sources(ws.run_dir)[name].original
         destination = specs_export.export_specs(
-            ws.work_dir(name) / "spec", Path(repo), name, private=ws.uses_private_source(), byom=_byom_path()
+            ws.work_dir(name) / "spec", Path(repo), name, private=private, byom=byom, original=original
         )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"WARNING: cannot copy specs for {name} into its repository: {exc}", file=sys.stderr)
