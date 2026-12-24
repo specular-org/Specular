@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.request
 import zipfile
 import zlib
@@ -89,21 +90,29 @@ def _probe(work: Path, classpath: list[Path], args: list[str], *, expected: str 
 
 
 def _download(url: str, staged: Path, destination: Path) -> None:
-    try:
-        with urllib.request.urlopen(url, timeout=45) as response, staged.open("wb") as output:
-            if not response.geturl().startswith("https://"):
-                raise ValueError("The download did not use HTTPS.")
-            shutil.copyfileobj(response, output)
-    except (OSError, http.client.HTTPException) as exc:
-        hints = {
-            errno.ENOSPC: "Free space on the destination filesystem.",
-            errno.EDQUOT: "Free space or increase your disk quota.",
-            errno.EFBIG: "Check your file size limit.",
-            errno.EACCES: "Check write permissions on the destination directory.",
-            errno.EROFS: "Choose a writable directory.",
-        }
-        hint = hints.get(getattr(exc, "errno", 0) or 0, "Check the network connection and retry.")
-        raise ValueError(f"Could not download {destination}: {exc}. {hint}") from exc
+    hints = {
+        errno.ENOSPC: "Free space on the destination filesystem.",
+        errno.EDQUOT: "Free space or increase your disk quota.",
+        errno.EFBIG: "Check your file size limit.",
+        errno.EACCES: "Check write permissions on the destination directory.",
+        errno.EROFS: "Choose a writable directory.",
+    }
+    for attempt in (1, 2, 3):
+        try:
+            with urllib.request.urlopen(url, timeout=45) as response, staged.open("wb") as output:
+                if not response.geturl().startswith("https://"):
+                    raise ValueError("The download did not use HTTPS.")
+                shutil.copyfileobj(response, output)
+            return
+        except (OSError, http.client.HTTPException) as exc:
+            hint = hints.get(getattr(exc, "errno", 0) or 0)
+            if hint is None and attempt < 3:
+                # A brief network failure should not fail the whole setup.
+                print(f"Download failed: {exc}. Retrying.", flush=True)
+                time.sleep(5 * attempt)
+                continue
+            hint = hint or "Check the network connection and retry."
+            raise ValueError(f"Could not download {destination}: {exc}. {hint}") from exc
 
 
 def install(directory: Path, *, previous: list[Path] | None = None, refresh: set[str] | None = None) -> None:
