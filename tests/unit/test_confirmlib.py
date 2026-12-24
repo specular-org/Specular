@@ -4972,6 +4972,34 @@ class TestValidationContracts(ConfirmCase):
         with self.assertRaisesRegex(C.InvalidAgentOutput, "requires a non-empty"):
             C._validate_final_artifacts(self.cfg(ws, "T"), finding, "REPRODUCED")
 
+    def test_finding_does_not_own_the_repro_of_a_longer_id(self) -> None:
+        data = [{"id": fid, "source": "model-checking", "title": "t", "summary": "s"} for fid in ("MC-1", "MC-1_2")]
+        ws = self.seed("T", data)
+        cfg = self.cfg(ws, "T")
+        mc1, mc12 = C._findings_from_data(cfg, data)
+        repro = ws.work_dir("T") / "repro"
+
+        def turn(*_args: object, **kwargs: Any) -> tuple[int, str]:
+            repro.mkdir(exist_ok=True)
+            (repro / f"test_bug{kwargs['gate_work_dir'].name}_case.py").write_text("assert True\n")
+            return (0, _response("REPRODUCED"))
+
+        with mock.patch.object(C, "run_agent_blocking", turn):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        verdict = json.loads((mc1.fdir / "verdict.json").read_text())
+        self.assertEqual(list(verdict["artifacts"]["repro"]), ["test_bugMC-1_case.py"])
+
+        (mc1.fdir / "verdict.json").unlink()
+        rerun = _fake_turn_with_repro(ws, "T", "MC-1", _response("REPRODUCED"))
+        with mock.patch.object(C, "run_agent_blocking", rerun):
+            self.assertEqual(C.run_parallel_confirmation(cfg), 0)
+        self.assertTrue((repro / "test_bugMC-1_2_case.py").is_file())
+        self.assertIsNotNone(C._load_verdict(mc12, cfg))
+
+        (repro / "test_bugMC-1_2_case.py").write_text("assert 1\n")
+        self.assertIsNotNone(C._load_verdict(mc1, cfg))
+        self.assertIsNone(C._load_verdict(mc12, cfg))
+
     def test_rr_id_scans_deferred_and_never_overwrites(self) -> None:
         ws = self.seed("T", [])
         rr_dir = ws.work_dir("T") / "spec" / "repair-requests"

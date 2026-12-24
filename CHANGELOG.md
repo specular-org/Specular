@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A step now fails when its agent leaves a file the next step needs empty, such as `modeling-brief.md` or `spec/base.tla`. Before, the step passed and the next step started from an empty file.
 - `specular run` and the phase commands now stop with an error when two targets have the same name, including names that differ only in letter case. Before, both targets wrote to the same output folder and the run still passed.
 - `specular run`, `specular batch` and the phase commands now stop with an error when a target name is not a single folder name, such as `../name` or `/tmp/name`. Before, Specular wrote that target's outputs outside its run folder.
+- When one finding ID extends another with an underscore, such as `MC-1` and `MC-1_2`, each finding now keeps only its own reproduction tests. Before, confirming `MC-1` again could delete the test that proves `MC-1_2`, and a change to `MC-1_2`'s test could throw away `MC-1`'s result.
 - After `--legacy-confirm` replaces an earlier parallel confirmation, a repair round that starts afterwards now keeps the newer results. Before, it took each finding's older verdict instead, and could fail because a repair request no longer matched it.
 - When TLC does not stop at its time limit, for example because Java hangs, Specular now kills it 5 seconds later. Before, it kept running and held its memory reservation.
 
