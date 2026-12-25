@@ -14,6 +14,10 @@ from unittest.mock import patch
 import run
 
 
+def suite_files(spec):
+    return {p.name: p.read_text() for p in spec.iterdir()}
+
+
 class WorkflowTest(unittest.TestCase):
     def setUp(self):
         output = redirect_stdout(io.StringIO())
@@ -92,6 +96,57 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual((self.out / "model/spec/base.tla").read_text(), "updated")
         self.assertEqual((self.out / "properties/spec/base.tla").read_text(), "tested")
         self.assertFalse((self.out / "properties/new-source/probe_test.go").exists())
+
+    def test_action_handoff_preserves_deletions_and_renames(self):
+        (self.case / "spec/Helper.tla").write_text("helper")
+        (self.case / "spec/Old.cfg").write_text("config")
+        self.tested = "tested"
+
+        def repair(cmd, **kwargs):
+            work = kwargs["cwd"]
+            spec = work / "spec"
+            if work.name == "properties":
+                self.assertEqual(suite_files(spec), {"base.tla": "tested", "helper.tla": "helper"})
+            self.invoke(cmd, **kwargs)
+            if work.name.startswith("actions-"):
+                (spec / "Old.cfg").unlink()
+                (spec / "Helper.tla").rename(spec / "helper.tla")
+
+        with patch.object(run.subprocess, "run", side_effect=repair):
+            self.assertEqual(run.main([*self.start, "--config", str(self.config)]), 0)
+        self.assertEqual(self.calls[-1][0], "properties")
+        self.assertEqual(
+            suite_files(self.out / "model/spec"), {"base.tla": "updated", "Helper.tla": "helper", "Old.cfg": "config"}
+        )
+
+    def test_action_handoff_rejects_symlinks_and_miscased_base(self):
+        (self.case / "spec/Helper.tla").write_text("helper")
+        (self.case / "spec/Old.cfg").write_text("config")
+        expected = {"base.tla": "updated", "Helper.tla": "helper", "Old.cfg": "config"}
+        config = json.loads(self.config.read_text())
+        del config["properties"]
+        self.config.write_text(json.dumps(config))
+
+        def replace(cmd, **kwargs):
+            self.invoke(cmd, **kwargs)
+            work = kwargs["cwd"]
+            if work.name.startswith("actions-"):
+                path = work / "spec" / name
+                if name == "base.TLA":
+                    (work / "spec/base.tla").rename(path)
+                else:
+                    path.unlink()
+                    path.symlink_to(f"../old-spec/{name}")
+
+        with patch.object(run.subprocess, "run", side_effect=replace):
+            for index, name in enumerate((*expected, "base.TLA")):
+                with self.subTest(name=name):
+                    out = self.root / f"run-{index}"
+                    with self.assertRaises(SystemExit):
+                        run.main(["start", str(self.case), str(out), "--config", str(self.config)])
+                    self.assertEqual(json.loads((out / "run.json").read_text())["status"], "failed")
+                    self.assertEqual(suite_files(out / "model/spec"), expected)
+                    self.assertEqual(suite_files(out / "properties/spec"), expected)
 
     def test_handoff_and_repair(self):
         self.assertEqual(run.main(self.start), 0)
