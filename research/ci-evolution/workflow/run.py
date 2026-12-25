@@ -261,11 +261,14 @@ def check_candidate(run, state):
 
 
 def hand_back(run, work):
-    """Make the suite of a finished step the candidate."""
-    for name, content in snapshot(work).items():
+    """Make the finished step's suite the candidate and report whether it changed."""
+    before = snapshot(run / "properties")
+    after = snapshot(work)
+    for name, content in after.items():
         (run / "properties/spec" / name).write_bytes(content)
-    for name in snapshot(run / "properties").keys() - snapshot(work).keys():
+    for name in before.keys() - after.keys():
         (run / "properties/spec" / name).unlink()
+    return before != after
 
 
 def find_bugs(run, state):
@@ -275,9 +278,14 @@ def find_bugs(run, state):
     known = [f"# {role}\n\n{(run / path).read_text()}" for role, path in state["reports"].items() if role != "bugs"]
     (work / "known.md").write_text("\n".join(known))
     edit(run, state, "bugs", workspace=work)
-    hand_back(run, work)
+    changed = hand_back(run, work)
     shutil.copyfile(work / "report.md", run / "bugs.md")
     print("Bugs:", run / "bugs.md")
+    if changed and "round3" in state:
+        state["round3"]["review"].append(
+            "The bug step changed the suite after the TLC review. Use `check` to review the updated suite."
+        )
+        return True
     return (run / "bugs.md").read_text().splitlines()[0].strip("#* ") != "NO BUGS"
 
 

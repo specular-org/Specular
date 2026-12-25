@@ -37,11 +37,15 @@ Choose a fresh output directory outside the case. Add `--model NAME` to select t
 
 Read **`bugs.md`** in the run directory first. For each bug it says what goes wrong, where, whether this update brought it in, and whether the evidence is a run of the real code, a TLC trace or reading. The updated suite is in **`properties/spec/`**. For the next update, copy that suite into the next input case. Review notes with an `open` line first. The ones that ask for a comparison with the code are leads for [action testing](../action-testing/).
 
-The run directory also holds the exact prompts, session IDs, command events and check logs. Keep it private. Exit 0 means the workflow completed. It makes no claim of model equivalence. Exit 2 on a completed run with `needs_review` indicates a listed bug, a failed check or a finding of the TLC review. Inspect `run.json` and the corresponding log.
+The run directory also holds the exact prompts, session IDs, command events and check logs. Keep it private. Exit 0 means the workflow completed. It makes no claim of model equivalence. Exit 2 on a completed run with `needs_review` indicates a listed bug, a failed check, a TLC review finding or a change to the suite after TLC review. Inspect `run.json` and the corresponding log.
 
 ## Read the check, or run it again
 
-Read the latest `checking-NN/report.md`, `.runs/evidence.csv` and `.runs/report.json` inside the indicated directory. To check a finished run again, use the following command. The bug step follows if the config has one.
+Read the latest `checking-NN/report.md`, `.runs/evidence.csv` and `.runs/report.json` inside the indicated directory.
+
+If the bug hunt changes the suite after TLC review, the runner keeps the edits in `properties/spec/` and returns `needs_review` even if the agent reports `NO BUGS`. The review covered the previous version. The runner compares top-level `.tla` and `.cfg` files in `spec/`, excluding symlinks and generated traces. Experiments in `work/` do not trigger a new review.
+
+Use this command to check the saved suite again. The bug step follows if the config has one.
 
 ```sh
 python3 run.py check /path/to/existing-run
