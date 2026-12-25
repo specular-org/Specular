@@ -47,6 +47,8 @@ mypy_path = "src"
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+# CI passes file names explicitly, which skips the exclusions without this.
+force-exclude = true
 extend-exclude = [
     "case-studies",
     "tools/tlaplus",
@@ -59,6 +61,12 @@ extend-exclude = [
     "_build",
     "lib",
     ".specula-output",
+    # Records of finished experiments, including code written by agents.
+    "research/ci-evolution/action-testing/real-deviation-recall",
+    "research/ci-evolution/blind-incremental-bugs",
+    "research/ci-evolution/etcd-v0-v3",
+    "research/ci-evolution/inv-e2e",
+    "research/ci-evolution/spec-history",
 ]
 
 [tool.ruff.lint]
