@@ -450,13 +450,17 @@ class SingleSessionCLI(unittest.TestCase):
 
     def test_interrupted_confirmation_resumes_without_relaunching_main(self) -> None:
         self.flag("fail-confirm")
-        failed = self.run_cli("--agent=fake", "footest")
+        with mock.patch.dict(os.environ, SPECULAR_SPECS_DIR=".specular/specs"):
+            failed = self.run_cli("--agent=fake", "footest")
         self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
         run = self.run_dir()
         self.assertEqual(self.request(run)["status"], "confirming")
         self.assertEqual(self.state(run)["stage"], "confirm")
+        exported = self.source / ".specular/specs/footest/base.tla"
+        exported.write_text("edited after the run stopped\n")
         resumed = self.run_cli(f"--run-id={run.name}")
         self.assert_complete(resumed, run)
+        self.assertEqual(exported.read_text(), "edited after the run stopped\n")
         self.assertEqual(len(self.main_events()), 1)
         self.assertEqual(self.worker_starts("CR-1"), 2)
 

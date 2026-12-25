@@ -3659,16 +3659,28 @@ Prerequisites:
 
         # Standalone validate --repair has no pipeline to track the original requests.
         return {
-            name: [p for p in ws.work_dir(name).glob("spec/repair-requests/RR-*.md") if rr_status(p) == "OPEN"]
+            name: [
+                # Also IN_REPAIR: an earlier repair stopped before it finished that request.
+                p
+                for p in sorted(ws.work_dir(name).glob("spec/repair-requests/RR-*.md"))
+                if rr_status(p) != "CONSUMED"
+            ]
             for name in names
         }
 
     def export_target_specs(self, ws: Workspace, name: str, snapshot: Any = None) -> None:
-        if ws.opts.get("repair"):
+        if ws.opts.get("repair") and specs_export.setting():
             from specular.pipelinelib import rr_status
 
             requests = snapshot.get(name) if snapshot else None
-            if not requests or any(rr_status(path) != "CONSUMED" for path in requests):
+            unfinished = [
+                f"{path.name}={status or '<missing>'}"
+                for path in requests or []
+                if (status := rr_status(path)) != "CONSUMED"
+            ]
+            if unfinished or not requests:
+                reason = f"unfinished {', '.join(unfinished)}" if unfinished else "no repair request to process"
+                print(f"Specs for {name}: not copied, {reason}")
                 return
         export_workspace_specs(ws, name)
 

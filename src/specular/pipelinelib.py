@@ -986,6 +986,19 @@ class Pipeline:
             return "--byom requires isolated mode; remove --no-isolate (isolation is the default)"
         return None
 
+    def _byom_overlap_names(self) -> list[str]:
+        """Targets whose spec folder overlaps the BYOM input, so that their specs are never copied."""
+        assert self.byom_path is not None
+        workspace = Workspace(self.targets, artifact=self.artifact, run_dir=self.run_dir)
+        names = []
+        for name in self.extract_names():
+            repo = self._snapshot_sources.get(name) or workspace.find_original_repo_dir(name)
+            folder = specs_export.target_specs_dir(Path(repo), name) if repo else None
+            with contextlib.suppress(OSError, RuntimeError):  # the copy itself reports an unusable folder
+                if folder is not None and specs_export.overlaps_byom(folder, self.byom_path):
+                    names.append(name)
+        return names
+
     def _confirm_first_option_error(self) -> str | None:
         if self.confirm_first is None:
             return None
@@ -4810,6 +4823,12 @@ class Pipeline:
             print(f"Guidance:     {self.guidance_path}")
         if self.byom_path is not None:
             print(f"BYOM input:   {self.byom_path}")
+            if names := self._byom_overlap_names():
+                print(
+                    f"WARNING: specs for {', '.join(names)} will not be copied: "
+                    f"{specs_export.SPECS_DIR_ENV}={specs_export.setting()} overlaps the BYOM input. "
+                    "Start the run with a different folder to get the copies."
+                )
         if self.ci_init:
             print("CI mode:      initialization (registration does not imply verified coverage)")
         if self.confirm_first == "only":

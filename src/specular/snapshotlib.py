@@ -689,9 +689,9 @@ def _spec_exports(source: Path) -> dict[str, str]:
     return data if isinstance(data, dict) else {}
 
 
-def record_spec_exports(source: Path, changed: dict[str, str]) -> None:
+def record_spec_exports(source: Path, exports: dict[str, str]) -> None:
     """Keep the exact exports across phases without changing the private Git index."""
-    _write_map(source.parent / ".exported-specs.json", {**_spec_exports(source), **changed})
+    _write_map(source.parent / ".exported-specs.json", {**_spec_exports(source), **exports})
 
 
 def _is_target_spec(path: Path, name: str) -> bool:
