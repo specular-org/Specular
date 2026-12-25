@@ -45,7 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Trace validation no longer leaves TLC state files in `/tmp/tlc_validation`. It now puts them in `TLC_STATE_DIR` or `TMPDIR` and deletes them when TLC ends. Before, `run_trace_validation` ignored both variables, and `run_trace_validation_parallel` ignored `TLC_STATE_DIR`.
 - Stopping a TLC run started with `run_model_check.sh` or `start_background.sh` now kills TLC 5 seconds later if it ignores the stop signal, for example because Java hangs. Before, the wrapper waited on it forever and TLC kept its memory reservation.
 - When TLC does not stop at its time limit, for example because Java hangs, Specular now kills it 5 seconds later. Before, it kept running and held its memory reservation.
-- Processes that a bug-confirmation agent leaves running when its turn ends are now stopped with the turn, as they already were for other phase agents. Before, they kept running after the turn succeeded and could still change its output.
+- Processes that a bug-confirmation agent leaves running when its turn ends are now stopped with the turn, including commands that Claude Code ran in sessions of their own. Before, they kept running after the turn succeeded and could still change its output.
 
 ## [1.7.1] - 2026-12-19
 
