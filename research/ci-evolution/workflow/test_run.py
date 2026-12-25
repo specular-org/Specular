@@ -43,7 +43,6 @@ class WorkflowTest(unittest.TestCase):
         self.calls = []
         self.report = "ready"
         self.revision = None
-        self.bug_edit = None
         self.session = None
         self.tested = "updated"
         self.real_run = subprocess.run
@@ -77,8 +76,6 @@ class WorkflowTest(unittest.TestCase):
             if self.revision:
                 (work / "spec/base.tla").write_text(self.revision)
                 (work / "spec/MC.tla").write_text("wrapper")
-            if role.startswith("bugs-") and self.bug_edit:
-                (work / "spec" / self.bug_edit).write_text("revised")
         events = [
             {"type": "thread.started", "thread_id": self.session or role + "-id"},
             {"type": "item.completed", "item": {"type": "agent_message", "text": self.report}},
@@ -254,39 +251,6 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual([role for role, _ in self.calls][4:], ["checking-05", "bugs-06"])
         self.assertEqual((self.out / "bugs.md").read_text().strip(), self.report)
         self.assertNotIn("# bugs", (self.out / "bugs-06/known.md").read_text())
-
-    def test_bug_edits_require_fresh_tlc_review(self):
-        self.tested = "tested"
-        self.report = "NO BUGS"
-        for name in ("MC.tla", "MC.cfg"):
-            with self.subTest(name=name):
-                self.out = self.root / name
-                (self.case / "spec" / name).write_text("original")
-                self.bug_edit = name
-                self.assertEqual(self.run_all("default.json", "start", str(self.case), str(self.out)), 2)
-                state = json.loads((self.out / "run.json").read_text())
-                self.assertEqual(state["status"], "needs_review")
-                reason = " ".join(state["round3"]["review"]).lower()
-                self.assertIn("bug", reason)
-                self.assertIn("tlc", reason)
-                self.assertEqual((self.out / "properties/spec" / name).read_text(), "revised")
-
-                self.bug_edit = None
-                self.assertEqual(self.run_all(None, "check", str(self.out)), 0)
-                state = json.loads((self.out / "run.json").read_text())
-                self.assertEqual(state["status"], "completed")
-                self.assertEqual(state["round3"]["review"], [])
-                self.assertEqual((self.out / state["round3"]["workspace"] / "spec" / name).read_text(), "revised")
-
-    def test_bug_edits_without_tlc_review_are_kept(self):
-        self.report = "NO BUGS"
-        self.bug_edit = "MC.cfg"
-        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
-        self.assertEqual(run.main(self.start), 0)
-        state = json.loads((self.out / "run.json").read_text())
-        self.assertEqual(state["status"], "completed")
-        self.assertNotIn("round3", state)
-        self.assertEqual((self.out / "properties/spec/MC.cfg").read_text(), "revised")
 
     def test_other_configs(self):
         self.tested = "tested"

@@ -4,7 +4,7 @@ The model in spec/ and its properties were updated for the change from old-sourc
 
 Look first at the behavior that the update changes and at how it interacts with the parts that it left alone: failures, restarts, retries, late, lost or repeated messages, two operations at once. Write your own configurations and scenario modules in work/. Give TLC larger bounds, faults and long simulations. TLC time is cheap and your turns are not, so let long searches run and look at them when they end or find something.
 
-For every violation, find out from the code whether it is a bug. If the code cannot do it, or intends it, go on searching. If the model or a property in spec/ is wrong, correct it there and mention it in one line. Never change a guard, a bound or a property just to make a check pass. If the code does it, run the real code from a normal start where you can.
+For every violation, find out from the code whether it is a bug. If the code cannot do it, or intends it, go on searching. If the model or a property in spec/ is wrong, correct it there and mention it in one line. A correction is complete only when TLC has checked each affected property on the final spec/ in a run that reaches the relevant behavior and every violation is either fixed or listed as a bug. Never change a guard, a bound or a property just to make a check pass. If the code does it, run the real code from a normal start where you can.
 
 Put tests, probes, logs and TLC states in work/. old-spec/, model-scope.md, update.patch and known.md stay unchanged.
 
