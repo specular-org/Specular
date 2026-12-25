@@ -126,7 +126,7 @@ def test_accepts_conditions_that_only_resemble_a_placeholder(conditions: str) ->
     assert severity_report_issue(report, CONFIRMED, require_likelihood=True) is None
 
 
-def test_unlikely_bugs_come_last_and_keep_their_numbers(tmp_path: Path) -> None:
+def test_likelihood_orders_bugs_within_a_severity_and_keeps_their_numbers(tmp_path: Path) -> None:
     rated = (("CR-1", "Critical", "Low"), ("CR-2", "High", "High"), ("MC-3", "Critical", "High"), ("MC-4", "High", "—"))
     statuses = ("REPRODUCED", "REPRODUCED", "REPRODUCED", "MASKED")
     confirmed = "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n"
@@ -148,8 +148,8 @@ def test_unlikely_bugs_come_last_and_keep_their_numbers(tmp_path: Path) -> None:
     assert "| ID | Severity | Likelihood | Finding | Reproduction |" in summary
     assert [line.split("]")[0] for line in summary.splitlines() if line.startswith("| [Bug")] == [
         "| [Bug 3",
-        "| [Bug 2",
         "| [Bug 1",
+        "| [Bug 2",
     ]
     assert "| Critical | High | Effect 3 |" in summary
     assert "| Masked | High | Effect 4 |" in summary  # a masked finding has a severity only

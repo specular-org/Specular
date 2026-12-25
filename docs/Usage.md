@@ -399,7 +399,7 @@ Open `runs/latest/index.md` to select a target. Its `.specular-output/` director
 
 | Report | What to look for |
 |---|---|
-| `summary.md` | Start here. Reproduced bugs are grouped by prior reports and sorted by severity, then likelihood, within each group. Bugs with a `Low` likelihood come last in their group. Check the conditions and validation limits before applying a result. |
+| `summary.md` | Start here. Reproduced bugs are grouped by prior reports and sorted by severity, then likelihood, within each group. Check the conditions and validation limits before applying a result. |
 | `confirmed-bugs.md` | Compare confirmed bugs by severity, likelihood and impact. Follow a bug number for the trigger, root cause, evidence and suggested fix. |
 | `index.md` | Find models, validation records, per-finding tests, investigations, logs and discussions. |
 

@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - For a partially known bug, `confirmed-bugs.md` now says which part is already known and which part is new.
 
-- Each reproduced bug now has a likelihood (`High`, `Medium` or `Low`) next to its severity, with the conditions it needs. `summary.md` sorts bugs by severity, then likelihood, and puts bugs with a `Low` likelihood last. Severity still depends only on impact.
+- Each reproduced bug now has a likelihood (`High`, `Medium` or `Low`) next to its severity, with the conditions it needs. `summary.md` sorts bugs by severity, then likelihood. Severity still depends only on impact.
 
 - Bug confirmation rejects a finding as misuse or an intended failure only when the project's documentation, maintainers or code rule the use out and the system fails visibly, without lost data, a wrong result or a hang.
 

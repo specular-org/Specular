@@ -225,7 +225,7 @@ def test_likelihood_is_reported_and_sorted_without_changing_the_verdict(workspac
     assert ci_result.generate(work, source, "v2", old) == "FAIL"
     summary = resource_summary.render_summary(resource_summary.TargetState("demo", run_complete=True), work_dir=work)
     for page in (summary, (work / "ci-report.md").read_text()):
-        assert page.index("| High | High |") < page.index("| High | — |") < page.index("| High | Low |")
+        assert page.index("| High | High |") < page.index("| High | Low |") < page.index("| High | — |")
         assert "[Bug 2](confirmed-bugs.md#bug-2-" in page
     report = (work / "confirmed-bugs.md").read_text()
     assert "**Likelihood** · Low · Needs A | B and two simultaneous failures." in report

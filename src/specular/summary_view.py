@@ -952,12 +952,10 @@ def _text(value: object) -> str | None:
     return " ".join(value.split()) or None
 
 
-def _rank(finding: Finding) -> tuple[bool, int, int, int, int]:
-    """Bugs that a user is unlikely to hit come last, whatever their severity."""
+def _rank(finding: Finding) -> tuple[int, int, int, int]:
     severity = SEVERITIES.index(finding.severity) if finding.severity in SEVERITIES else len(SEVERITIES)
     likelihood = LIKELIHOODS.index(finding.likelihood) if finding.likelihood in LIKELIHOODS else len(LIKELIHOODS)
-    unlikely = finding.likelihood == "Low"
-    return unlikely, severity, likelihood, ("REPRODUCED", "ENV_LIMITED", "MASKED").index(finding.status), finding.entry
+    return severity, likelihood, ("REPRODUCED", "ENV_LIMITED", "MASKED").index(finding.status), finding.entry
 
 
 def _escape(text: str) -> str:
