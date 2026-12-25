@@ -4381,8 +4381,10 @@ class TestRunAgentBlocking(PhaseCase):
             )
 
         pid = int(cli_pid.read_text())
-        self.addCleanup(lambda: _is_running(pid) and os.kill(pid, signal.SIGKILL))
-        self.assertFalse(_is_running(pid))
+        running = _is_running(pid)
+        if running:
+            os.kill(pid, signal.SIGKILL)
+        self.assertFalse(running)
 
     def test_interrupt_stops_worker_turns_and_starts_no_new_one(self) -> None:
         root = self.tmp()
