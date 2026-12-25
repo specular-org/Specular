@@ -168,6 +168,31 @@ def test_likelihood_orders_bugs_within_a_severity_and_keeps_their_numbers(tmp_pa
     assert [f.entry for f in view.impact] == [1, 3, 2, 4]
 
 
+def test_ruled_out_findings_show_their_title_and_reason(tmp_path: Path) -> None:
+    confirmed = "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n"
+    confirmed += (
+        "| 1 | CR-1 | FALSE POSITIVE | No |\n| 2 | CR-2 | FALSE POSITIVE | No |\n| 3 | CR-3 | NEEDS MORE INFO | No |\n"
+    )
+    confirmed += (
+        "\n## Entry 1: Startup panics when the cache size is 0\n- **Status**: FALSE POSITIVE\n"
+        "- **Reason**: `Config::check` rejects 0 <on purpose> (`src/config.rs:40`), like CR-2.\n"
+        "\n```\n- **Reason**: printed by a test\n```\n"
+        "\n## Entry 2: Older report without a reason\n- **Status**: FALSE POSITIVE\n"
+        "\n## Entry 3: Unclear\n- **Reason**: Not shown for other results.\n"
+    )
+    view = summary_view.from_records(tmp_path, Path.read_text, confirmed)
+    assert view
+    summary = "\n".join(summary_view.render(view))
+    assert (
+        "- Ruled out:\n"
+        "  - [Finding 1](index.md#evidence-by-finding) — Startup panics when the cache size is 0 · "
+        "`Config::check` rejects 0 &lt;on purpose> (`src/config.rs:40`), like Finding 2.\n"
+        "  - [Finding 2](index.md#evidence-by-finding) — Older report without a reason\n"
+    ) in summary
+    assert "- Unresolved (needs more information) — [Finding 3](index.md#evidence-by-finding)\n" in summary
+    assert "printed by a test" not in summary and "Not shown" not in summary
+
+
 def test_likelihood_keeps_an_escaped_pipe(tmp_path: Path) -> None:
     view = summary_view.from_records(tmp_path, Path.read_text, CONFIRMED, RATED)
     assert view

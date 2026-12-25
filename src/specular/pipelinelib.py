@@ -93,6 +93,7 @@ from specular.phaselib import (
     _parse_silence_timeout,
     _parse_transient_resumes,
     _wc_l,
+    export_workspace_specs,
 )
 from specular.resource_summary import (
     RESOURCE_INVOCATION_ENV,
@@ -984,6 +985,19 @@ class Pipeline:
         if not self.isolate:
             return "--byom requires isolated mode; remove --no-isolate (isolation is the default)"
         return None
+
+    def _byom_overlap_names(self) -> list[str]:
+        """Targets whose spec folder overlaps the BYOM input, so that their specs are never copied."""
+        assert self.byom_path is not None
+        workspace = Workspace(self.targets, artifact=self.artifact, run_dir=self.run_dir)
+        names = []
+        for name in self.extract_names():
+            repo = self._snapshot_sources.get(name) or workspace.find_original_repo_dir(name)
+            folder = specs_export.target_specs_dir(Path(repo), name) if repo else None
+            with contextlib.suppress(OSError, RuntimeError):  # the copy itself reports an unusable folder
+                if folder is not None and specs_export.overlaps_byom(folder, self.byom_path):
+                    names.append(name)
+        return names
 
     def _confirm_first_option_error(self) -> str | None:
         if self.confirm_first is None:
@@ -3877,6 +3891,9 @@ class Pipeline:
             env[RESOURCE_PHASE_ENV] = self._resource_phase_key
 
         phase = "repair" if "--repair" in args else LAUNCHER_PHASES.get(script, "")
+        if phase == "repair":
+            # The pipeline checks the repair requests after the launcher exits.
+            env.pop(specs_export.SPECS_DIR_ENV, None)
         time_limit = self.phase_time_limits.get(phase)
         time_limit_deadline = time.monotonic() + time_limit * 60 if time_limit else None
         time_limit_reached = False
@@ -4307,6 +4324,10 @@ class Pipeline:
             doc = {"version": 1, "round": round_, "targets": self._repair_loop_targets, "pending": pending}
             self._atomic_replace_text(self.repair_loop_state_path(), json.dumps(doc) + "\n")
 
+    def export_repaired_specs(self, name: str) -> None:
+        if not self.dry_run and specs_export.setting():
+            export_workspace_specs(Workspace(self.targets, artifact=self.artifact, run_dir=self.run_dir), name)
+
     def run_repair_loop(self, prepared_commits: set[str] | None = None) -> set[str]:
         """Confirmation back-edge over current conformance violations only.
 
@@ -4352,6 +4373,8 @@ class Pipeline:
                 pending = self.names_with_open_repair_requests()
             pending = [name for name in pending if name not in recovered_commits]
             self.save_repair_loop_state(round_, pending)
+            for name in sorted(recovered_commits):
+                self.export_repaired_specs(name)  # the earlier run may have stopped before the copy
             try:
                 self.process_pending_repair_results(recovered_commits)
             except BaseException as exc:
@@ -4433,6 +4456,7 @@ class Pipeline:
                         "only that target was reset OPEN, with partial artifacts/history retained."
                     )
                     raise
+                self.export_repaired_specs(name)
                 try:
                     self.clear_repair_phase3_snapshot(name)
                 except OSError as cleanup_exc:
@@ -4799,6 +4823,12 @@ class Pipeline:
             print(f"Guidance:     {self.guidance_path}")
         if self.byom_path is not None:
             print(f"BYOM input:   {self.byom_path}")
+            if names := self._byom_overlap_names():
+                print(
+                    f"WARNING: specs for {', '.join(names)} will not be copied: "
+                    f"{specs_export.SPECS_DIR_ENV}={specs_export.setting()} overlaps the BYOM input. "
+                    "Start the run with a different folder to get the copies."
+                )
         if self.ci_init:
             print("CI mode:      initialization (registration does not imply verified coverage)")
         if self.confirm_first == "only":

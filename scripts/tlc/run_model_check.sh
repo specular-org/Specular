@@ -555,7 +555,7 @@ CHECK_STARTED=$SECONDS
 if [ "$TIMEOUT_SECONDS" -gt 0 ]; then
     "${SPECULAR_PYTHON:-python3}" "$RESOURCE_GUARD" watchdog \
         --pid "$TLC_PID" \
-        --seconds "$TIMEOUT_SECONDS" \
+        --seconds "$((TIMEOUT_SECONDS + ${WATCHDOG_GRACE_SECONDS:-0}))" \
         --status-file "$WATCHDOG_STATUS" &
     WATCHDOG_PID=$!
     WATCHDOG_READY=false
@@ -735,6 +735,8 @@ if [ $EXIT_CODE -eq 0 ]; then
     fi
 elif [ $EXIT_CODE -eq 124 ]; then
     echo -e "${YELLOW}⚠ Timed out${NC}"
+elif [ $EXIT_CODE -eq 125 ] && [ "$BACKEND" = manyan ]; then
+    echo -e "${YELLOW}⚠ Memory limit reached (-m plus -M)${NC}"
 elif [ $EXIT_CODE -eq 12 ]; then
     echo -e "${YELLOW}⚠ $VIOLATION_MESSAGE${NC}"
     echo -e "${YELLOW}Please check log: $LOG_FILE${NC}"

@@ -34,7 +34,7 @@ Search what the developers themselves know and believe about this behavior — a
 3. **Comments / docs.** Comments near the code (TODO, FIXME, "known issue", "by design"), plus design docs / RFCs.
 4. **Tests.** What existing tests assert — a test that sets up this exact scenario and asserts the current behavior is evidence the developers consider it correct.
 
-Record what you find, verbatim, with cites. **Do NOT classify it bug/not-bug here.** Developer intent is one input the verdict weighs later; it is admissible only as *evidence about whether a consequence exists* (e.g. "downstream is built to tolerate this" is evidence of no consequence). A reachable behavior with a real consequence is a bug regardless of intent; a consequence-free inconsistency is not, regardless of how wrong it looks. WIP status / an open TODO is not evidence either way. Just record.
+Record what you find, verbatim, with cites. **Do NOT classify it bug/not-bug here.** Developer intent is one input the verdict weighs later; it is admissible only as *evidence about whether a consequence exists* (e.g. "downstream is built to tolerate this" is evidence of no consequence). A reachable behavior with a real consequence is a bug regardless of intent, unless the guide's misuse rule applies; a consequence-free inconsistency is not, regardless of how wrong it looks. WIP status / an open TODO is not evidence either way. Just record.
 
 ## Step 3: Known-status / precedent — the ONE allowed drop
 

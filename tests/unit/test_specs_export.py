@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from specular import confirmlib, resumelib, specs_export
 from specular.cli import VERSION
 from specular.phaselib import SpecGenerationPhase, SpecValidationPhase, Workspace, export_workspace_specs
 from specular.pipelinelib import Pipeline
-from specular.snapshotlib import prepare_sources
+from specular.snapshotlib import capture_changes, clean_git_environment, prepare_sources
 
 
 @pytest.fixture(autouse=True)
@@ -168,6 +169,77 @@ def test_phases_that_write_specs_copy_them(tmp_path: Path, phase: SpecGeneration
     assert (repo / ".specular/specs/raft/base.tla").is_file()
 
 
+def test_repeated_export_keeps_edited_specs_until_the_run_changes_them(tmp_path: Path) -> None:
+    repo, _ = _repo(tmp_path)
+    ws = _workspace(tmp_path, repo)
+    export_workspace_specs(ws, "raft")
+    exported = repo / ".specular/specs/raft"
+    (exported / "base.tla").write_text("my edit")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "--quiet", "-m", "specs")
+
+    export_workspace_specs(ws, "raft")
+    assert (exported / "base.tla").read_text() == "my edit"
+
+    (ws.work_dir("raft") / "spec/MC.cfg").write_text("repaired\n")
+    export_workspace_specs(ws, "raft")
+    assert (exported / "MC.cfg").read_text() == "repaired\n"
+    assert (exported / "base.tla").read_text().startswith("---- MODULE base ----")
+
+
+def test_repeated_export_completes_a_missing_or_failed_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, _ = _repo(tmp_path)
+    ws = _workspace(tmp_path, repo)
+    exported = repo / ".specular/specs/raft"
+    with monkeypatch.context() as patch:
+        _stop_at_replace(patch, 2)
+        export_workspace_specs(ws, "raft")
+    assert len(list(exported.iterdir())) == 1
+    export_workspace_specs(ws, "raft")
+    assert sorted(path.name for path in exported.iterdir()) == ["MC.cfg", "MC.tla", "base.tla"]
+
+    (exported / "MC.tla").unlink()
+    export_workspace_specs(ws, "raft")
+    assert (exported / "MC.tla").is_file()
+
+
+def _stop_at_replace(monkeypatch: pytest.MonkeyPatch, call: int) -> None:
+    """Fail the copy at its *call*-th spec."""
+    replace, calls = os.replace, 0
+
+    def stop(source: Path, target: Path) -> None:
+        nonlocal calls
+        calls += Path(target).suffix in specs_export.SPEC_SUFFIXES
+        if calls == call:
+            raise OSError("no space left")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", stop)
+
+
+@pytest.mark.parametrize("before", ["OPEN", "IN_REPAIR"])
+@pytest.mark.parametrize("status", ["OPEN", "deleted", "CONSUMED"])
+def test_standalone_repair_exports_only_after_consuming_requests(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], before: str, status: str
+) -> None:
+    repo, _ = _repo(tmp_path)
+    ws = _workspace(tmp_path, repo)
+    ws.opts["repair"] = True
+    request = ws.work_dir("raft") / "spec/repair-requests/RR-1.md"
+    request.parent.mkdir()
+    request.write_text(f"status: {before}\n")
+    phase = SpecValidationPhase()
+    inputs = phase.capture_output_integrity(ws, ["raft"], adapter=Path("/adapter"), dry_run=False)
+    if status == "deleted":
+        request.unlink()
+    else:
+        request.write_text(f"status: {status}\n")
+    phase.export_target_specs(ws, "raft", inputs)
+    assert (repo / ".specular/specs/raft/base.tla").exists() == (status == "CONSUMED")
+    shown = {"OPEN": "not copied, unfinished RR-1.md=OPEN", "deleted": "not copied, unfinished RR-1.md=<missing>"}
+    assert shown.get(status, str(repo / ".specular/specs/raft")) in capsys.readouterr().out
+
+
 def test_rewriting_exported_specs_keeps_cached_verdicts(tmp_path: Path) -> None:
     repo, _ = _repo(tmp_path)
     ws = Workspace(["raft"], artifact=str(repo), run_dir=tmp_path / "run")
@@ -224,6 +296,97 @@ def _workspace(tmp_path: Path, repo: Path, name: str = "raft") -> Workspace:
     return ws
 
 
+@pytest.mark.parametrize("directory", [False, True])
+def test_export_preserves_supplied_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: bool) -> None:
+    repo, _ = _repo(tmp_path)
+    model = repo / ".specular/specs/raft/base.tla"
+    model.parent.mkdir(parents=True)
+    model.write_text("supplied model")
+    monkeypatch.setenv("SPECULAR_BYOM_PATH", str(model.parent if directory else model))
+    ws = _workspace(tmp_path, repo)
+    export_workspace_specs(ws, "raft")
+    assert model.read_text() == "supplied model"
+    assert not (model.parent / "MC.cfg").exists()
+
+    monkeypatch.setenv(specs_export.SPECS_DIR_ENV, "other")
+    export_workspace_specs(ws, "raft")
+    assert (repo / "other/raft/base.tla").exists()
+
+
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize("linked", [False, True])
+def test_export_keeps_out_of_the_folder_of_a_supplied_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], private: bool, linked: bool
+) -> None:
+    repo, _ = _repo(tmp_path)
+    folder = repo / ".specular/specs/raft"
+    folder.mkdir(parents=True)
+    model = (repo if linked else folder) / "Raft.tla"  # not a name that Specular generates
+    model.write_text("supplied model")
+    if linked:
+        (folder / "Raft.tla").symlink_to("../../../Raft.tla")
+    (folder / "base.tla").write_text("module of the supplied model")
+    pipeline = _pipeline(f"--byom={model}", f"--artifact={repo}")
+    pipeline.print_run_header()
+    assert "WARNING: specs for raft will not be copied" in capsys.readouterr().out
+
+    monkeypatch.setenv("SPECULAR_BYOM_PATH", str(model))
+    if private:
+        prepare_sources(tmp_path / "run", {"raft": repo})
+    export_workspace_specs(_workspace(tmp_path, repo), "raft")
+
+    assert "overlaps the supplied model" in capsys.readouterr().err
+    assert sorted(path.name for path in folder.iterdir()) == ["Raft.tla", "base.tla"]
+    assert (folder / "base.tla").read_text() == "module of the supplied model"
+
+
+@pytest.mark.parametrize("setting", ["", ".specular/specs", "other", "~no-such-user-373/specs"])
+def test_run_header_names_only_targets_that_overlap_the_byom_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], setting: str
+) -> None:
+    repo, _ = _repo(tmp_path)
+    supplied = _specs(repo / ".specular/specs/raft")
+    monkeypatch.setenv(specs_export.SPECS_DIR_ENV, setting)
+    pipeline = _pipeline(f"--byom={supplied}", f"--artifact={repo}", "zab|g|l|r")
+
+    pipeline.print_run_header()
+
+    out = capsys.readouterr().out
+    assert ("specs for raft will not be copied" in out) == (setting == ".specular/specs")
+    assert "zab will not" not in out
+
+
+@pytest.mark.parametrize("supplied", ["file", "folder", "source"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_private_export_preserves_supplied_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], supplied: str, absolute: bool
+) -> None:
+    repo, _ = _repo(tmp_path)
+    model = repo / ".specular/specs/raft/base.tla"
+    model.parent.mkdir(parents=True)
+    model.write_text("supplied model")
+    # --byom always names the original checkout, also when the run uses a private copy.
+    monkeypatch.setenv("SPECULAR_BYOM_PATH", str({"file": model, "folder": model.parent, "source": repo}[supplied]))
+    if absolute:
+        monkeypatch.setenv(specs_export.SPECS_DIR_ENV, str(repo / ".specular/specs"))
+    run = tmp_path / "run"
+    private = prepare_sources(run, {"raft": repo})["raft"].source
+    ws = _workspace(tmp_path, repo)
+
+    export_workspace_specs(ws, "raft")
+
+    assert "overlaps the supplied model" in capsys.readouterr().err
+    for root in (repo, private):
+        assert (root / ".specular/specs/raft/base.tla").read_text() == "supplied model"
+        assert not (root / ".specular/specs/raft/MC.cfg").exists()
+    assert capture_changes(run) == {"raft": False}
+
+    if supplied != "source":
+        monkeypatch.setenv(specs_export.SPECS_DIR_ENV, "other")
+        export_workspace_specs(ws, "raft")
+        assert (private / "other/raft/base.tla").exists()
+
+
 @pytest.mark.parametrize("setting", ["~no-such-user-373/specs", "../outside"])
 def test_unusable_setting_warns_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], setting: str
@@ -263,6 +426,7 @@ def test_folder_that_cannot_be_written_only_warns(
 
 def test_private_copy_records_the_original_commit_and_leaves_the_checkout_alone(tmp_path: Path) -> None:
     repo, commit = _repo(tmp_path)
+    (repo / ".gitignore").write_text(".specular/\n")
     run_dir = tmp_path / "run"
     prepare_sources(run_dir, {"raft": repo})
     ws = _workspace(tmp_path, repo)
@@ -272,6 +436,87 @@ def test_private_copy_records_the_original_commit_and_leaves_the_checkout_alone(
     exported = run_dir / "raft/source/.specular/specs/raft/base.tla"
     assert exported.read_text().endswith(_note(commit))
     assert not (repo / ".specular").exists()
+    (exported.parent / "private.cfg").write_text("not an export")
+    capture_changes(run_dir)
+    patch = (run_dir / "raft/changes.patch").read_text()
+    assert ".specular/specs/raft/base.tla" in patch
+    assert ".specular/specs/raft/MC.cfg" in patch
+    assert "private.cfg" not in patch
+
+
+def test_private_patch_only_includes_changed_exports(tmp_path: Path) -> None:
+    repo, _ = _repo(tmp_path)
+    (repo / ".gitignore").write_text(".specular/\n")
+    specs_export.export_specs(_specs(tmp_path / "initial"), repo, "raft")
+    run = tmp_path / "run"
+    private = prepare_sources(run, {"raft": repo})["raft"].source
+    ws = _workspace(tmp_path, repo)
+    export_workspace_specs(ws, "raft")
+    assert capture_changes(run) == {"raft": False}
+
+    (ws.work_dir("raft") / "spec/MC.cfg").write_text("changed\n")
+    export_workspace_specs(ws, "raft")
+    assert capture_changes(run) == {"raft": True}
+    (private / ".specular/specs/raft/MC.cfg").write_text("unrelated edit\n")
+    assert capture_changes(run) == {"raft": False}
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_private_patch_has_the_files_of_a_copy_that_stopped_halfway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    repo, _ = _repo(tmp_path)
+    (repo / ".gitignore").write_text(".specular/\n")
+    if existing:
+        _specs(repo / ".specular/specs/raft", "---- MODULE base ----\nVARIABLE old\n====\n")
+    run = tmp_path / "run"
+    prepare_sources(run, {"raft": repo})
+    ws = _workspace(tmp_path, repo)
+    with monkeypatch.context() as patch:
+        _stop_at_replace(patch, 3)
+        export_workspace_specs(ws, "raft")
+    assert capture_changes(run) == {"raft": True}
+    patch_file = run / "raft/changes.patch"
+    assert "specs/raft/MC.tla" in patch_file.read_text()
+    assert "specs/raft/base.tla" not in patch_file.read_text()
+
+    export_workspace_specs(ws, "raft")
+
+    capture_changes(run)
+    subprocess.run(["git", "apply", str(patch_file)], cwd=repo, check=True, env=clean_git_environment())
+    for spec in ("base.tla", "MC.tla", "MC.cfg"):
+        relative = Path(".specular/specs/raft") / spec
+        assert (repo / relative).read_text() == (run / "raft/source" / relative).read_text()
+
+
+@pytest.mark.parametrize("name", ["raft", "raft [1]*"])
+@pytest.mark.parametrize("git", [True, False])
+def test_private_patch_applies_over_existing_ignored_specs(tmp_path: Path, name: str, git: bool) -> None:
+    repo, _ = _repo(tmp_path)
+    if not git:
+        shutil.rmtree(repo / ".git")
+    (repo / ".gitignore").write_text(".specular/\n")
+    (repo / "node.rs").write_text("before\n")
+    exported = repo / f".specular/specs/{name}"
+    _specs(exported, "---- MODULE base ----\nVARIABLE old\n====\n")
+    (exported / "unrelated.cfg").write_text("mine\n")
+    run = tmp_path / "run"
+    private = prepare_sources(run, {name: repo})[name].source
+    ws = _workspace(tmp_path, repo, name)
+    (ws.work_dir(name) / "spec/new.cfg").write_text("new\n")
+    (private / "node.rs").write_text("after\n")
+    (private / f".specular/specs/{name}/unrelated.cfg").write_text("edited in the private copy\n")
+
+    export_workspace_specs(ws, name)
+
+    assert capture_changes(run) == {name: True}
+    patch = run / name / "changes.patch"
+    assert "unrelated.cfg" not in patch.read_text()
+    subprocess.run(["git", "apply", str(patch)], cwd=repo, check=True, env=clean_git_environment())
+    assert (repo / "node.rs").read_text() == "after\n"
+    for spec in ("base.tla", "MC.tla", "MC.cfg", "new.cfg"):
+        assert (exported / spec).read_text() == (private / f".specular/specs/{name}" / spec).read_text()
+    assert (exported / "unrelated.cfg").read_text() == "mine\n"
 
 
 def test_private_copy_without_git_ignores_an_enclosing_repository(tmp_path: Path) -> None:

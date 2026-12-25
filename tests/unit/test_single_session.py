@@ -1413,6 +1413,32 @@ def test_a_handoff_without_traces_is_accepted_with_a_recorded_limit(
     assert request is not None and request["validation_limits"] == []
 
 
+@pytest.mark.parametrize("path", ["confirming", "dangling"])
+def test_resumed_repair_retries_a_missed_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    monkeypatch.setenv("SPECULAR_SPECS_DIR", ".specular/specs")
+    run, work = handoff_run(tmp_path, monkeypatch)
+    exported = tmp_path / "source/.specular/specs/t/base.tla"
+    copied: list[bool] = []
+    # The run stopped after the repair was accepted, before its specs were copied.
+    with contextlib.redirect_stdout(io.StringIO()):
+        if path == "confirming":
+            state = single_session.MainState(stage="confirm", repair_round=1, session_id="s")
+            single_session.save_state(work, "t", state, "yield")
+            control.write_json(
+                work / control.CONFIRMATION_REQUEST, {"session_id": "s", "status": "confirming", "kind": "scoped"}
+            )
+            monkeypatch.setattr(run, "_dispatch_scoped", lambda _name: copied.append(exported.is_file()))
+            monkeypatch.setattr(run.p, "snapshot_confirmed_bugs", lambda _round: None)
+            run._dispatch(["t"], {"t": state})
+        else:
+            monkeypatch.setattr(
+                run.p, "process_pending_repair_results", lambda _names: copied.append(exported.is_file())
+            )
+            run._finish_committed_repairs({"t"}, "a committed repair result")
+    assert copied == [True]
+    assert exported.read_text().startswith("fixture spec/base.tla\n")
+
+
 def test_missing_sany_stops_before_any_handoff_is_accepted_or_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

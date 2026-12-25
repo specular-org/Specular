@@ -417,7 +417,7 @@ With `--skip-classification`, Specular produces no new ratings. A change to the 
 
 ### Specs in Your Repository
 
-Set `SPECULAR_SPECS_DIR` to review and commit the specs next to the code. Spec generation and validation, including repairs, then also copy each target's `.tla` and `.cfg` files into its source repository. By default nothing is copied.
+Set `SPECULAR_SPECS_DIR` to review and commit the specs next to the code. Specular copies each target's `.tla` and `.cfg` files into its source repository after spec generation, validation, and accepted repairs. By default nothing is copied.
 
 ```bash
 SPECULAR_SPECS_DIR=.specular/specs specular run mysys --artifact=/path/to/repo
@@ -436,7 +436,7 @@ SPECULAR_SPECS_DIR=.specular/specs specular run mysys --artifact=/path/to/repo
 
 A relative path starts at the source repository (the `--artifact` directory) and must stay inside it; an absolute path is used as is. Each target gets its own `<name>/` below it. A resumed run keeps the setting it was created with.
 
-Every copy overwrites files with the same name, including specs you wrote or edited yourself, so choose a folder without your own specs and commit changes you want to keep. It does not delete files that Specular no longer generates. Agents in a later run on the same checkout can read the copied specs; delete them first if you want an analysis that starts from the code alone.
+Every copy overwrites files with the same name, including specs you wrote or edited yourself, so choose a folder without your own specs and commit changes you want to keep. A resumed run copies again only if its specs changed or a copied file is missing. If the destination is inside your `--byom` input folder or contains the supplied model file, Specular warns when the run starts and does not copy the specs. It does not delete files that Specular no longer generates. Agents in a later run on the same checkout can read the copied specs; delete them first if you want an analysis that starts from the code alone.
 
 Each `.tla` file ends with the Specular version and the commit that was checked out when it was copied; uncommitted changes are not recorded, and the commit is `unknown` without Git. The run directory keeps its own copy, which is the one that later steps read.
 
@@ -473,11 +473,11 @@ The budget covers TLC heap and direct memory only, so leave headroom for the OS 
 specular run mysys --artifact=/path/to/repo --checker=manyan
 ```
 
-To use another build, put `manyan` in `lib/` under the [tool directory](#tool-and-data-directories). Specular checks `lib/` first, then its own Python environment, then `PATH`.
+To use another build (0.35.1 or later), put `manyan` in `lib/` under the [tool directory](#tool-and-data-directories). Specular checks `lib/` first, then its own Python environment, then `PATH`.
 
 The run uses `manyan` for model checks and simulation, including those launched through the TLC task tools. Resuming a run keeps its checker. Start a new run to switch checkers. Implementation trace validation still uses TLC. If Manyan is missing or rejects a check, Specular reports the error without switching engines.
 
-`-m` and `-M` reserve their sum against the shared budget (1G each by default). They do not cap native memory use, so increase the reservation for larger models before running checks concurrently. Checkpoints default to off, and `-C` cannot be combined with checkpointing (`-k 0`). The `-A` flag requires TLC. Specular passes `-allow-io` and the CommunityModules jar to Manyan, as it does to TLC.
+`-m` and `-M` reserve their sum against the shared budget (1G each by default), and Manyan stops with exit 125, no verdict, when it and its workers hold that much. Increase the reservation for larger models. The time limit `-t` is passed to Manyan too, which stops with exit 124 and its counts so far. Checkpoints default to off, and `-C` cannot be combined with checkpointing (`-k 0`). The `-A` flag requires TLC. Specular passes `-allow-io` and the CommunityModules jar to Manyan, as it does to TLC.
 
 ### Apalache
 

@@ -870,6 +870,8 @@ class SingleSessionRun:
                 "resume once without that flag so its exact findings can be reconciled"
             )
         _log(f"Finishing {what}")
+        for name in sorted(recovered):
+            self._export_specs(name)  # the earlier run may have stopped before the copy
         with p.resource_phase("phase4a", self.names), _confirmation_environment():
             p.process_pending_repair_results(recovered)
         p.regenerate_ledger()
@@ -1091,7 +1093,6 @@ class SingleSessionRun:
             # Bound to this handoff; the next handoff writes a new request.
             request["validation_limits"] = limits
             save_request(work, request)
-        export_workspace_specs(ws, name)
         return None
 
     def _publish_validation_limits(self) -> None:
@@ -1190,6 +1191,10 @@ class SingleSessionRun:
             pending.remove(name)
             p.save_repair_loop_state(round_, pending)
 
+    def _export_specs(self, name: str) -> None:
+        p = self.p
+        export_workspace_specs(Workspace(p.targets, artifact=p.artifact, run_dir=p.run_dir), name)
+
     def _dispatch(self, names: list[str], states: dict[str, MainState]) -> None:
         p = self.p
         full: list[str] = []
@@ -1201,6 +1206,7 @@ class SingleSessionRun:
             request = load_request(self.work(name))
             assert request is not None
             if request["status"] == "confirming":
+                self._export_specs(name)  # the earlier run may have stopped before the copy
                 (scoped if request.get("kind") == "scoped" else full).append(name)
                 continue
             reason = self._handoff_error(name, states[name])
@@ -1214,6 +1220,7 @@ class SingleSessionRun:
                 self._reject(name, reason)
                 rejected.append(name)
             else:
+                self._export_specs(name)
                 self._reset_auto_resumes(name)
         if any([not self._may_auto_resume(name) for name in rejected]):
             _log(
