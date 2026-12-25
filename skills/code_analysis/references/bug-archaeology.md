@@ -66,8 +66,6 @@ Classify each issue:
 | **User error** | Reported as bug but actually misconfiguration |
 | **Uncertain** | Insufficient evidence to determine |
 
-When maintainers closed a report as expected behavior or misuse, note what they ruled out, with the link, for § 3.4 of the Modeling Brief.
-
 For confirmed bugs, also determine:
 - Is it fixed? What commit/PR fixed it?
 - If unfixed, how long has it been open?

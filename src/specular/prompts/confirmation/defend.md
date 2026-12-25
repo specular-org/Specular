@@ -19,9 +19,6 @@ The debate index is the file `{{debate}}`. **Read it first** — it lists every 
   - Does a **real consumer/caller** experience a wrong outcome — or is the
     consequence masked by a safeguard, discarded, borrowed from a *separate* bug,
     or only a transient state a downstream mechanism later resolves?
-- If the Challenger calls it misuse or intended failure, concede only when they cite
-  what rules the use out AND the system fails visibly without lost data, a wrong
-  result or a hang.
 - If it IS sound and the Challenger is wrong, HOLD — and strengthen the case: a
   cleaner public-API trigger, a different reachable angle, a higher escalation
   level with a documented delay, or a sharper consumer-harm demonstration. Modify

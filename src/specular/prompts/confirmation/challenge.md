@@ -33,12 +33,6 @@ You cannot rule this finding out on your own — it is only removed if **A agree
    Also check permanence: a state a downstream mechanism later fixes is transient,
    not a reproduced bug.
 
-**Misuse or intended failure.** You may argue that the caller misused the system, or
-that it fails here on purpose, only under the guide's rule: cite the documentation,
-maintainer statement or explicit check that rules the use out, and show that the
-system fails visibly without lost data, a wrong result or a hang. Rare timing, an
-unusual input or missing documentation does not defeat a finding.
-
 Judge the finding **as a whole**: if its headline claim fails a bar, it does not
 survive just because a downscoped fragment reproduces — do not accept "the X half
 is intended but the Y half survives" unless the Y half itself clears both bars.

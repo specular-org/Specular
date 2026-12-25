@@ -19,7 +19,7 @@ The three steps are: code audit → developer-knowledge search → known-status 
 Read the source to establish what the code does — not whether it is a bug.
 
 1. **Locate the relevant code.** Find the specific functions and lines the finding cites. Read them in full, in context.
-2. **Trace the call chain.** From public APIs / entry points, trace the path to the cited code, and record whether that path is reachable during normal usage and what shows it: documentation, an example, a test, or an ordinary task that leads there. That the code accepts an input, or that nothing forbids it, shows nothing either way. If you find no such evidence, record that.
+2. **Trace the call chain.** From public APIs / entry points, trace the path to the cited code, and record whether that path is reachable during normal usage.
 3. **Construct a trigger scenario.** Describe a concrete sequence of events that could naturally occur and would reach the code. Note any caller-side safeguards (precondition checks, lock guards, downstream sync/resend) that might prevent or mask it — **record them; do not dismiss on a spotted safeguard, Phase 2 proves whether it fires.** If you cannot construct a trigger after genuine effort, record that (it may still be real but hard to reach; Phase 2 will surface it).
 
 Record: cited `file:line`(s), the call chain, the reachability assessment, safeguards encountered, and the trigger scenario.
@@ -31,10 +31,10 @@ Search what the developers themselves know and believe about this behavior — a
 
 1. **Issue tracker.** Prior reports of this defect in any state: open issues, open (unmerged) PRs, merged fixes, and issues closed without a fix (stale, not planned, won't fix). A report may name the affected file or function, or only the symptom a user sees, and may be filed against another component or integration that exposes the same defect. Look for all of these.
 2. **Commits / blame.** `git log` / `git blame` on the site; read messages and linked PRs for stated intent ("trade-off", "we accept this", "should be safe even if…").
-3. **Comments / docs.** Comments near the code (TODO, FIXME, "known issue", "by design"), plus design docs / RFCs. If there is a Modeling Brief, its § 3.4 may list uses that the project rules out. Check the cited source before you rely on it.
+3. **Comments / docs.** Comments near the code (TODO, FIXME, "known issue", "by design"), plus design docs / RFCs.
 4. **Tests.** What existing tests assert — a test that sets up this exact scenario and asserts the current behavior is evidence the developers consider it correct.
 
-Record what you find, verbatim, with cites. **Do NOT classify it bug/not-bug here.** Developer intent is one input the verdict weighs later. It is evidence about whether a consequence exists (e.g. "downstream is built to tolerate this" is evidence of no consequence), and about whether the project rules out this use or fails on purpose here (the guide's rule on misuse and intended failure). It never excuses lost data, a wrong result or a hang. A consequence-free inconsistency is not a bug, regardless of how wrong it looks. WIP status / an open TODO is not evidence either way. Just record.
+Record what you find, verbatim, with cites. **Do NOT classify it bug/not-bug here.** Developer intent is one input the verdict weighs later; it is admissible only as *evidence about whether a consequence exists* (e.g. "downstream is built to tolerate this" is evidence of no consequence). A reachable behavior with a real consequence is a bug regardless of intent, unless the guide's misuse rule applies; a consequence-free inconsistency is not, regardless of how wrong it looks. WIP status / an open TODO is not evidence either way. Just record.
 
 ## Step 3: Known-status / precedent — the ONE allowed drop
 

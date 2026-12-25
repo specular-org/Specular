@@ -95,9 +95,8 @@ What the system takes for granted and does not defend against, as the project it
 
 - **About the environment or callers** (at most a minority of nodes fail; storage does not lose acknowledged writes; one producer thread): the model does not inject behavior that breaks them.
 - **About another part of the system** (the caller holds the lock; a handler runs only on the event loop): not a premise. Check that the other part upholds it, and record a place where it does not as a finding in § 6.
-- **About supported use** (the documentation forbids a call order; a bad setting makes the system panic on purpose; maintainers closed a report as expected behavior): cite the source of each. Bug Confirmation reads them before it treats a finding as misuse. Still record a suspected defect that needs such a use in § 6.2.
 
-Do not add an assumption of your own to rule out a behavior the project does not rule out. Silence is not support either: that the code accepts an input, or that nothing forbids it, does not show that the project supports the use.
+Do not add an assumption of your own to rule out a behavior the project does not rule out.
 
 ### 4. Proposed Extensions
 
@@ -151,7 +150,7 @@ Record every concrete suspected defect in § 6.2 as well, including the ones a �
 
 #### 6.2 Defect Ledger
 
-Every concrete suspected defect found during Code Analysis, one row each, whether or not it will be modeled. This is the list Bug Confirmation works through: each row is confirmed on its own (rows a model-checking counterexample reproduces are confirmed with it). Include low-level defects that model checking will not cover — missing null or bounds checks, leaks, integer handling, error paths, wrong use of an API by the project's own code — with verification `CR`. Not modeling a defect is not a reason to leave it out. A row states a defect, not an area to review: give the location, how it is triggered, and what goes wrong.
+Every concrete suspected defect found during Code Analysis, one row each, whether or not it will be modeled. This is the list Bug Confirmation works through: each row is confirmed on its own (rows a model-checking counterexample reproduces are confirmed with it). Include low-level defects that model checking will not cover — missing null or bounds checks, leaks, integer handling, error paths, API misuse — with verification `CR`. Not modeling a defect is not a reason to leave it out. A row states a defect, not an area to review: give the location, how it is triggered, and what goes wrong.
 
 ```markdown
 | ID | Location | Trigger | Wrong behavior | Evidence | Category | Verification | Scenario | Known |
@@ -160,7 +159,6 @@ Every concrete suspected defect found during Code Analysis, one row each, whethe
 ```
 
 - **ID**: `D-<n>`, unique in the brief and its companion documents.
-- **Trigger**: what has to happen, and the documentation, example, test or ordinary task that leads there. If you found none, say so. That is not a reason to leave the row out.
 - **Category**: `protocol`, `concurrency`, or `low-level`.
 - **Verification**: `MC` when a Scenario models the defect, otherwise `CR` (confirmed by code review and tests in Bug Confirmation).
 - **Scenario**: the Scenario that models it for `MC` rows; `—` otherwise.

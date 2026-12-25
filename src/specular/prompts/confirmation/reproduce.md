@@ -25,8 +25,6 @@ State each answer explicitly (it will be checked against your captured output):
 
 If you cannot honestly answer these in the bug's favour, do NOT manufacture a pass. Route by source:
 
-Reject a finding as misuse or intended failure only under the guide's rule: cite what rules the use out, and show that the system fails visibly without lost data, a wrong result or a hang. If either is missing, keep the finding. Rare timing, an unusual input or missing documentation is not enough.
-
 | Source | Other valid outcomes | Never use |
 |---|---|---|
 | MC | `MASKED`, `ENV_LIMITED`, `PENDING REPAIR`, `NEEDS MORE INFO` | `FALSE POSITIVE`, `DROPPED` |

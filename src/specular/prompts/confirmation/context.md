@@ -6,7 +6,6 @@
 ## Paths
 - Source repo (build/run here): {{repo}}
 - Spec dir (counterexamples, bug-report): {{spec_dir}}
-- Modeling Brief, if there is one: {{spec_dir}}/../modeling-brief.md (§ 3.4 lists uses that the project rules out)
 - Reproduction test → write to: {{repro_dir}}/test_bug{{finding_id}}_<name>.<ext>
 - Your finding work dir (notes): {{fdir}}
 
