@@ -22,6 +22,8 @@ For every bug, you MUST:
 
 "Code audit only" is NOT a permitted status. Every finding's entry in `confirmed-bugs.md` must show evidence of a reproduction attempt (the test file in `repro/` and the recorded output).
 
+**Clean up service data.** Services that a reproduction starts can leave large data directories behind. Before you finish the confirmation, delete the ones that are clearly no longer needed.
+
 ## Core principle
 
 **Simulate a real-world trigger, not bypass normal flows to poke the bug directly.**

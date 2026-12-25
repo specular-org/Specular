@@ -21,6 +21,7 @@ import unittest
 from pathlib import Path
 
 from specular import stop_gate as sg
+from specular.tlc_resources import parse_memory_size
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -751,7 +752,7 @@ sys.exit(12)
         modules = self.root / "lib/CommunityModules-deps.jar"
         modules.touch()
         env = self.env(SPECULAR_TLC_BACKEND="manyan")
-        result = self.run_wrapper(env, "manyan.log", "-C", "-j", "trace.json")
+        result = self.run_wrapper(env, "manyan.log", "-C", "-j", "trace.json", "-t", "2")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("this request: 2 GiB", result.stdout)
         argv = self.java_log.read_text().splitlines()
@@ -760,9 +761,78 @@ sys.exit(12)
         self.assertNotIn("-checkpoint", argv)
         self.assertEqual(argv[argv.index("-dumpTrace") + 1 :][:2], ["json", "trace.json"])
         self.assertIn(f"-DTLA-Library={modules}", argv)
+        # The reservation (-m 1G plus -M 1G) and the timeout (-t 2 minutes) go to Manyan.
+        self.assertEqual(argv[argv.index("-memory") + 1], str(2 * 1024**3))
+        self.assertEqual(argv[argv.index("-timeout") + 1], str(2 * 60))
         rejected = self.run_wrapper(env, "checkpoint.log", "-C", "-k", "10")
         self.assertEqual(rejected.returncode, 1)
         self.assertIn("-k 0", rejected.stdout)
+
+    def manyan_argv(
+        self, *options: str, exit_code: int = 0, **settings: str
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        """Run the wrapper with a fake manyan that records its arguments."""
+        (self.root / "lib/tla2tools.jar").unlink(missing_ok=True)
+        shutil.copy2(self.bin / "java", self.bin / "manyan")
+        env = self.env(
+            SPECULAR_TLC_BACKEND="manyan",
+            SPECULAR_TLC_MEMORY_LIMIT="64G",
+            FAKE_JAVA_EXIT=str(exit_code),
+            **settings,
+        )
+        self.java_log.unlink(missing_ok=True)
+        result = self.run_wrapper(env, "manyan.log", *options)
+        argv = self.java_log.read_text().splitlines() if self.java_log.exists() else []
+        return result, argv
+
+    def test_manyan_memory_is_the_sum_of_m_and_big_m_in_bytes(self) -> None:
+        for m, big_m in (("1G", "1G"), ("1 G", "1G"), ("512m", "1536M"), ("3", "4")):
+            with self.subTest(m=m, big_m=big_m):
+                result, argv = self.manyan_argv("-m", m, "-M", big_m)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                expected = parse_memory_size(m) + parse_memory_size(big_m)
+                self.assertEqual(argv.count("-memory"), 1)
+                self.assertEqual(argv[argv.index("-memory") + 1], str(expected))
+
+    def test_manyan_rejects_what_parse_memory_size_rejects_before_it_starts(self) -> None:
+        for m in ("lots", "08G", "0", "-1G"):
+            with self.subTest(m=m):
+                with self.assertRaises(ValueError):
+                    parse_memory_size(m)
+                result, argv = self.manyan_argv("-m", m)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(argv, [])
+
+    def test_manyan_timeout_is_minutes_in_seconds_and_absent_at_zero(self) -> None:
+        for minutes, seconds in (("1", "60"), ("90", "5400")):
+            with self.subTest(minutes=minutes):
+                result, argv = self.manyan_argv("-t", minutes)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(argv[argv.index("-timeout") + 1], seconds)
+        result, argv = self.manyan_argv("-t", "0")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("-timeout", argv)
+
+    def test_manyan_gets_allow_io_and_the_community_modules_jar(self) -> None:
+        modules = self.root / "lib/CommunityModules-deps.jar"
+        result, argv = self.manyan_argv()
+        self.assertEqual(argv[0], "-allow-io")
+        self.assertFalse([a for a in argv if a.startswith("-DTLA-Library=")])
+        modules.touch()
+        result, argv = self.manyan_argv()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(argv[0], "-allow-io")
+        self.assertIn(f"-DTLA-Library={modules}", argv)
+
+    def test_manyan_exit_124_and_125_are_the_time_and_memory_limits(self) -> None:
+        result, _ = self.manyan_argv("-t", "1", exit_code=124)
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertIn("Timed out", result.stdout)
+        self.assertNotIn("Memory limit reached", result.stdout)
+        result, _ = self.manyan_argv(exit_code=125)
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+        self.assertIn("Memory limit reached", result.stdout)
+        self.assertNotIn("Timed out", result.stdout)
 
     def test_unknown_backend_fails_before_starting_tlc(self) -> None:
         for name in ("invalid", "../run_model_check"):

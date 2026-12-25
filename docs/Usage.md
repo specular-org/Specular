@@ -473,11 +473,11 @@ The budget covers TLC heap and direct memory only, so leave headroom for the OS 
 specular run mysys --artifact=/path/to/repo --checker=manyan
 ```
 
-To use another build, put `manyan` in `lib/` under the [tool directory](#tool-and-data-directories). Specular checks `lib/` first, then its own Python environment, then `PATH`.
+To use another build (0.35.1 or later), put `manyan` in `lib/` under the [tool directory](#tool-and-data-directories). Specular checks `lib/` first, then its own Python environment, then `PATH`.
 
 The run uses `manyan` for model checks and simulation, including those launched through the TLC task tools. Resuming a run keeps its checker. Start a new run to switch checkers. Implementation trace validation still uses TLC. If Manyan is missing or rejects a check, Specular reports the error without switching engines.
 
-`-m` and `-M` reserve their sum against the shared budget (1G each by default). They do not cap native memory use, so increase the reservation for larger models before running checks concurrently. Checkpoints default to off, and `-C` cannot be combined with checkpointing (`-k 0`). The `-A` flag requires TLC. Specular passes `-allow-io` and the CommunityModules jar to Manyan, as it does to TLC.
+`-m` and `-M` reserve their sum against the shared budget (1G each by default), and Manyan stops with exit 125, no verdict, when it and its workers hold that much. Increase the reservation for larger models. The time limit `-t` is passed to Manyan too, which stops with exit 124 and its counts so far. Checkpoints default to off, and `-C` cannot be combined with checkpointing (`-k 0`). The `-A` flag requires TLC. Specular passes `-allow-io` and the CommunityModules jar to Manyan, as it does to TLC.
 
 ### Apalache
 
