@@ -193,7 +193,10 @@ def edit(run, state, role, feedback="", workspace=None):
         raise ValueError(f"Unexpected session for {turn}")
     if protected(work) != before:
         raise ValueError(f"{turn} changed its inputs")
-    if not (work / "spec/base.tla").read_text().strip():
+    base = work / "spec/base.tla"
+    if base.is_symlink():
+        raise ValueError(f"{turn} left a symlink at spec/base.tla")
+    if not base.read_text().strip():
         raise ValueError(f"{turn} left an empty model")
     state["sessions"][role] = sid
     output = work / "report.md" if workspace else run / f"{role}.md"
@@ -203,11 +206,11 @@ def edit(run, state, role, feedback="", workspace=None):
 
 
 def test_actions(run, state):
-    """Compare the model with the real code in a fresh workspace. Return the repaired suite."""
+    """Compare the model with the real code in a fresh workspace and hand back the repaired suite."""
     work = run / f"actions-{len(state['turns']) + 1:02}"
     fill(run, work, run / "model/spec")
     edit(run, state, "actions", workspace=work)
-    return snapshot(work)
+    hand_back(run, work)
 
 
 def validate(run, state):
@@ -262,10 +265,19 @@ def check_candidate(run, state):
 
 def hand_back(run, work):
     """Make the suite of a finished step the candidate."""
-    for name, content in snapshot(work).items():
-        (run / "properties/spec" / name).write_bytes(content)
-    for name in snapshot(run / "properties").keys() - snapshot(work).keys():
+    before = snapshot(run / "properties")
+    after = snapshot(work)
+    if "base.tla" not in after:
+        raise ValueError(f"{work.name} must include a regular file named spec/base.tla")
+    removed = before.keys() - after.keys()
+    for name in removed:
+        if (work / "spec" / name).is_symlink():
+            raise ValueError(f"{work.name} replaced spec/{name} with a symlink")
+    # Remove old names first so case-only renames work on case-insensitive filesystems.
+    for name in removed:
         (run / "properties/spec" / name).unlink()
+    for name, content in after.items():
+        (run / "properties/spec" / name).write_bytes(content)
 
 
 def find_bugs(run, state):
@@ -332,8 +344,7 @@ def main(argv=None):
                     target.rename(run / f"previous-spec-{len(state['turns']):02}")
                 copy_suite(run / "model/spec", target)
                 if "actions" in state["config"]:
-                    for name, content in test_actions(run, state).items():
-                        (target / name).write_bytes(content)
+                    test_actions(run, state)
                 feedback = (
                     "The behavior model was revised. Review the fresh copy and reapply all justified property edits."
                 )
