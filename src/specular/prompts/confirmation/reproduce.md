@@ -10,6 +10,7 @@ Confirm finding **{{finding_id}}** by following the bug-confirmation skill (`gui
   - `- **Source**: MC` (real counterexample) or `Code Review` (no-violation / code-review)
   - `- **Novelty**: NEW`, `PARTIALLY KNOWN (cite: <URL/dataset-id/file:line>; known: <what is already reported>; new: <what is not>)`, or `KNOWN (cite: <URL/dataset-id>; fix-status: unfixed|fixed)` (`fixed` only when a fix is merged) — set from evidence after the prior-report search the skill describes (Phase 1 Steps 2–3), not by default; follow the skill’s known-status policy. `NEW` means you looked and found nothing that reports this defect or any part of it, not that you skipped looking. (Search the upstream tracker, git history, and source only — do NOT open `bug-report.md` or other findings, per the "Do NOT" list below.)
   - `- **Location**: file:line`
+  - `- **Reason**: <one sentence with its source>`, only for `FALSE POSITIVE`
 - Follow the guide's maintainer report format. For defects use `## Impact`, `## Trigger scenario`, `## Root cause`, `## Reproduction`, `## Suggested fix` and `## Supporting evidence`, in that order. Include the guide's Method / Reproduced table for successful reproductions, the exact command and decisive verbatim output lines. Put the developer-intent investigation, prior-report search, checklist answers and links to full logs under Supporting evidence. Keep all evidence required by the guide. Keep discovery methods and internal IDs out of the public narrative. Preserve literal commands, paths and captured output.
 - If you write `{{fdir}}/issue.json`: `title` is at most 160 characters and every dependency `start`/`end` is a single exact line from that file; in a configured run, run `specular findings --work {{work_dir}} validate --input {{fdir}}/issue.json` before finishing.
 - End your ENTIRE response with one line: `VERDICT: <one of: {{canon}}>`.
@@ -23,6 +24,8 @@ State each answer explicitly (it will be checked against your captured output):
 4. Is the bad state **permanent**, or does a downstream mechanism (sync / loopback / resend / a caller guard) later **resolve or mask** it? A transient snapshot the system afterwards fixes is NOT a reproduced bug; a real defect a safeguard currently masks → `VERDICT: MASKED` (a finding), naming the mechanism — not `REPRODUCED`, not `FALSE POSITIVE`.
 
 If you cannot honestly answer these in the bug's favour, do NOT manufacture a pass. Route by source:
+
+Reject a finding as misuse or intended failure only under the guide's rule: cite what rules the use out, and show that the system fails visibly without lost data, a wrong result or a hang. If either is missing, keep the finding. Rare timing, an unusual input or missing documentation is not enough.
 
 | Source | Other valid outcomes | Never use |
 |---|---|---|

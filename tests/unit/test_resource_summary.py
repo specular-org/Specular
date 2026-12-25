@@ -1616,7 +1616,8 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertNotIn("MC-1.log", text)
         self.assertNotIn("Two leaders", text)
         self.assertIn(
-            "## Other results\n\n- Ruled out — [Finding 1](confirmed-bugs.md#entry-3-heartbeat-looks-late)\n",
+            "## Other results\n\n- Ruled out:\n"
+            "  - [Finding 1](confirmed-bugs.md#entry-3-heartbeat-looks-late) — Heartbeat looks late\n",
             text,
         )
         self.assertIn("## Validation limits\n\n- Single machine only.", text)
@@ -1648,7 +1649,7 @@ class TestUsageParsingAndRendering(ResourceSummaryCase):
         self.assertIn(
             "## Other results\n\n"
             "- Already reported upstream, so not re-tested — [Finding 1](confirmed-bugs.md#entry-2-known-race)\n"
-            "- Ruled out — [Finding 2](confirmed-bugs.md#entry-3-not-a-race)\n",
+            "- Ruled out:\n  - [Finding 2](confirmed-bugs.md#entry-3-not-a-race) — Not a race\n",
             text,
         )
         row = next(line for line in text.splitlines() if line.startswith("| [Bug 1]"))

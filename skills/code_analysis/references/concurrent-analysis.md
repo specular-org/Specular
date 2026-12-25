@@ -183,7 +183,7 @@ These are situational. Use them when the target's actual code exposes the mechan
 - **5.4 CAS spurious failure** — `compare_exchange_weak`-style retry loops survive failures that aren't caused by an actual value change.
 - **5.5 Memory ordering / visibility bridges** — cross-variable visibility assumptions that the implementation's actual `Ordering::*` labels may or may not justify.
 - **5.6 ABA / pointer reuse** — slot or generation reuse while another thread holds a stale snapshot.
-- **5.7 Caller misuse / adversarial client** — legal-but-stressful call sequences (double-init, concurrent iter+modify, drop-while-borrowed, lock-ordering across calls).
+- **5.7 Stressful but legal call sequences** — what a caller may do that puts pressure on the implementation (double-init, concurrent iter+modify, drop-while-borrowed, lock-ordering across calls).
 - **5.8 Spurious / lost wakeup** — `wait` returns without `notify`, or `notify` reaches no waiter, or wakeup goes to the wrong waiter.
 
 If your target's most realistic failure mode isn't named above (JIT barrier reorder, kernel preemption in a critical section, NIC packet reorder, signal during RMW, etc.), describe it directly. The vocabulary is not a closed list.

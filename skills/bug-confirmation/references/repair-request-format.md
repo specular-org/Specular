@@ -76,7 +76,8 @@ One line: why this counterexample is judged an artifact, naming the target categ
 - The exact CE step that cannot be reproduced / has no consequence.
 - Predicted state (from the CE) vs realized state (from the repro run).
 - The code citation that grounds the judgment:
-  - SPEC_REPAIR  -> the guard/branch the model is missing (file:line)
+  - SPEC_REPAIR  -> the guard/branch the model is missing (file:line), or what
+                    rules out the caller's step (doc / issue / check in the code)
   - FAULT_MODEL  -> evidence the injected fault is outside the failure model,
                     or is modeled with the wrong semantics (file:line / issue / doc)
   - INVARIANT    -> developer-intent evidence that the implementation does not

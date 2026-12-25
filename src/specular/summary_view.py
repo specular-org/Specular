@@ -58,6 +58,7 @@ _OTHER_STATUS = {
     "INCOMPLETE": "unresolved (confirmation incomplete, retry on rerun)",
     "FIXED": "fixed",
 }
+_REASON_RE = re.compile(r"(?m)^[ \t]*[-*+][ \t]+\*\*Reason\*\*:[ \t]*(\S.*)$")
 _ENTRY_RE = re.compile(r"(?m)^##[ \t]+(?:Bug|Entry)[ \t]+(\d+)[ \t]*:[ \t]*(.*)$")
 _FRAGMENT_ITEM_RE = re.compile(
     r"^[-*+]\s+\*\*`?(?P<id>[A-Za-z0-9._-]+?)`?(?:(?:\s*[—–:]\s*|\s+-+\s+|\s+)(?P<title>.*?))?\*\*"
@@ -108,6 +109,7 @@ class Finding:
     reasoning: str | None = None
     likelihood: str | None = None  # reproduced bugs only
     conditions: str | None = None  # what the bug needs, for its likelihood
+    reason: str | None = None  # why confirmation ruled it out
     tests: tuple[str, ...] = ()
     reproduction: str | None = None
 
@@ -202,6 +204,7 @@ def from_records(
         record = _issue_record(read, work_dir, finding_id) if read and status in IMPACT_STATUSES else {}
         short, caveat = items.get(finding_id, (None, None))
         rating = rated.get(finding_id, Rating())
+        reason = _REASON_RE.search(block)
         findings.append(
             Finding(
                 entry=number,
@@ -215,6 +218,7 @@ def from_records(
                 reasoning=_references(rating.reasoning, labels) if rating.reasoning else None,
                 likelihood=rating.likelihood if status == "REPRODUCED" else None,
                 conditions=_references(rating.conditions, labels) if rating.conditions else None,
+                reason=_references(reason[1], labels) if status == "FALSE POSITIVE" and reason else None,
                 label=label,
                 legacy=legacy,
                 ci_detail=label in ci_labels,
@@ -393,6 +397,10 @@ def render(view: FindingsView) -> list[str]:
         for finding in view.others:
             groups.setdefault(_OTHER_STATUS.get(finding.status, finding.status.lower()), []).append(finding)
         for label, members in groups.items():
+            if label == _OTHER_STATUS["FALSE POSITIVE"]:
+                # Nobody reviews a rejection again, so show enough to spot a wrong one.
+                lines += [f"- {label.capitalize()}:", *(f"  - {_ruled_out(finding)}" for finding in members)]
+                continue
             lines.append(f"- {label.capitalize()} — " + ", ".join(entry_link(finding) for finding in members))
         lines.append("")
 
@@ -401,6 +409,12 @@ def render(view: FindingsView) -> list[str]:
         lines += [f"- {_inline(limit)}" for limit in view.limits]
         lines.append("")
     return lines
+
+
+def _ruled_out(finding: Finding) -> str:
+    title = "" if finding.title == finding.label else f" — {_inline(finding.title)}"
+    reason = f" · {_inline_prose(finding.reason)}" if finding.reason else ""
+    return entry_link(finding) + title + reason
 
 
 def _tier_count(bugs: list[Finding], tier: str) -> str:
@@ -938,10 +952,12 @@ def _text(value: object) -> str | None:
     return " ".join(value.split()) or None
 
 
-def _rank(finding: Finding) -> tuple[int, int, int, int]:
+def _rank(finding: Finding) -> tuple[bool, int, int, int, int]:
+    """Bugs that a user is unlikely to hit come last, whatever their severity."""
     severity = SEVERITIES.index(finding.severity) if finding.severity in SEVERITIES else len(SEVERITIES)
     likelihood = LIKELIHOODS.index(finding.likelihood) if finding.likelihood in LIKELIHOODS else len(LIKELIHOODS)
-    return severity, likelihood, ("REPRODUCED", "ENV_LIMITED", "MASKED").index(finding.status), finding.entry
+    unlikely = finding.likelihood == "Low"
+    return unlikely, severity, likelihood, ("REPRODUCED", "ENV_LIMITED", "MASKED").index(finding.status), finding.entry
 
 
 def _escape(text: str) -> str:
