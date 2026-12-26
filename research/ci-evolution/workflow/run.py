@@ -538,7 +538,7 @@ def needs_review(run, state):
 def publish_ci(run, state):
     failed = {name for name, status in state["checks"].items() if status == "failed"}
     optional = failed.intersection(state["config"]["checks"])
-    result = bug_records.publish(
+    return bug_records.publish(
         run,
         state["ci"],
         state["ci_report"],
@@ -547,9 +547,6 @@ def publish_ci(run, state):
         tlc_incomplete=state.get("round3", {}).get("incomplete", False),
         failed_checks=sorted(optional),
     )
-    state["reports"]["bugs"] = "bugs.md"
-    del state["ci_report"]
-    return result["verdict"] != "PASS"
 
 
 def main(argv=None):
@@ -633,25 +630,36 @@ def main(argv=None):
         if args.action in ("start", "repair"):
             state["checks"] = {}
             state.pop("round3", None)
-        if state.get("ci") and args.action in ("check", "repair"):
+        recovered = None
+        if state.get("ci") and args.action != "start":
             try:
-                bug_records.begin(run, state["ci"], recheck=True)
-                state["checks"] = {}
-                save(run, state)
+                if args.action == "resume":
+                    recovered = bug_records.resume(run, state["ci"])
+                else:
+                    bug_records.begin(run, state["ci"], recheck=True)
+                    state["checks"] = {}
+                    save(run, state)
             except (OSError, ValueError, sqlite3.Error) as error:
                 parser.error(str(error))
         if jar := os.getenv("TLA2TOOLS"):
             state["tla2tools"] = str(Path(jar).resolve())
-        if state.get("round3_enabled") and not Path(state.get("tla2tools") or "").is_file():
+        if not recovered and state.get("round3_enabled") and not Path(state.get("tla2tools") or "").is_file():
             parser.error("The TLC review requires TLA2TOOLS pointing to a local jar")
-        return execute(run, state, args.action == "resume" and args.fresh_context)
+        return execute(run, state, args.action == "resume" and args.fresh_context, recovered)
 
 
-def execute(run, state, fresh_context=False):
+def execute(run, state, fresh_context=False, recovered=None):
     try:
-        reopen(run, state, fresh_context)
-        run_steps(run, state)
-        review = publish_ci(run, state) if state.get("ci") else needs_review(run, state)
+        if not recovered:
+            reopen(run, state, fresh_context)
+            run_steps(run, state)
+        if state.get("ci"):
+            result = recovered or publish_ci(run, state)
+            state["reports"]["bugs"] = "bugs.md"
+            state.pop("ci_report", None)
+            review = result["verdict"] != "PASS"
+        else:
+            review = needs_review(run, state)
         state["status"] = "needs_review" if review else "completed"
     except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as error:
         state["status"] = "failed"

@@ -128,6 +128,13 @@ def _stage(folder, result, text):
     (folder / "ci-bugs.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
+def _stage_report(folder, result, report):
+    text = markdown({**report, "bugs": result["bugs"]})
+    if result["verdict"] == "INCOMPLETE":
+        text = "INCOMPLETE\n" + (text if result["bugs"] else "")
+    _stage(folder, result, text + "".join(f"\nWarning: {w}\n" for w in result.get("warnings", [])))
+
+
 def _publish_files(folder, run):
     # The machine-readable verdict is the last file to become visible.
     for name in ("bugs.md", "ci-bugs.json"):
@@ -189,6 +196,22 @@ def begin(run, ci, *, db=None, recheck=False):
         _stage(Path(folder), _result(run, ci, "INCOMPLETE", []), "INCOMPLETE\n")
         _publish_files(Path(folder), run)
     ci["attempt"] = attempt
+
+
+def resume(run, ci):
+    """Reject superseded attempts and recover files if publication stopped after the commit."""
+    with starting(ci) as db:
+        current = _load(db, f"last:{ci['pr']}")
+        if not _identity(run, ci).items() <= current.items():
+            raise ValueError("Cannot resume an outdated CI run")
+        if "check" not in current:
+            return None
+        row = db.execute("SELECT result, report FROM checks WHERE rowid = ?", (current["check"],)).fetchone()
+        result, report = map(json.loads, row)
+        with TemporaryDirectory(dir=run) as folder:
+            _stage_report(Path(folder), result, report)
+            _publish_files(Path(folder), run)
+        return result
 
 
 def _finding(key, title, origin, detail, fail=False):
@@ -624,10 +647,7 @@ def publish(run, ci, report, *, review, incomplete=False, tlc_incomplete=False, 
         result = _result(run, ci, verdict, bugs)
         if warnings:
             result["warnings"] = warnings
-        text = markdown({**report, "bugs": bugs})
-        if verdict == "INCOMPLETE":
-            text = "INCOMPLETE\n" + (text if bugs else "")
-        _stage(Path(folder), result, text + "".join(f"\nWarning: {warning}\n" for warning in warnings))
+        _stage_report(Path(folder), result, report)
         check = db.execute("INSERT INTO checks VALUES (?, ?, ?)", (run.name, json.dumps(result), json.dumps(report)))
         _record(db, ci, history, complete, check.lastrowid)
         current.update(check=check.lastrowid, complete=complete)

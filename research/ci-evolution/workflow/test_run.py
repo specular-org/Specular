@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -304,6 +304,41 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_all(None, "check", str(self.out))
         self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
+        self.report = '{"bugs":[]}'
+        self.assertEqual(self.run_all(None, "resume", str(self.out)), 2)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "WARNING")
+        self.assertEqual([role for role, _ in self.calls[6:]], ["bugs-07"])
+
+    def test_resume_ci_after_the_bug_step(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        self.report = json.dumps({"bugs": [bug("PRE_EXISTING", "both")]})
+        args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        with patch.object(run, "validate", side_effect=KeyboardInterrupt):
+            self.assertEqual(run.main(args), 130)
+        resume = ["resume", str(self.out)]
+        # Stop again after the database commit but before either report is visible.
+        with patch.object(run.bug_records, "_publish_files", side_effect=KeyboardInterrupt):
+            self.assertEqual(run.main(resume), 130)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
+        self.assertEqual(run.main(resume), 2)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "FAIL")
+        self.assertIn("PRE_EXISTING: 1", (self.out / "bugs.md").read_text())
+        self.assertEqual(len(self.calls), 2)
+        with closing(run.bug_records._connect({"directory": self.root / "ci"})) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM checks").fetchone()[0], 1)
+
+    def test_superseded_ci_run_cannot_resume(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        ci = ["--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        with patch.object(run, "find_bugs", side_effect=KeyboardInterrupt):
+            self.assertEqual(run.main([*self.start, *ci]), 130)
+        self.report = '{"bugs":[]}'
+        self.assertEqual(run.main([*self.start[:2], str(self.root / "newer"), *self.start[3:], *ci]), 0)
+        self.calls.clear()
+        with patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit):
+            run.main(["resume", str(self.out)])
+        self.assertIn("outdated CI run", err.getvalue())
+        self.assertEqual(self.calls, [])
 
     def test_pr_merge_records_evidence_without_an_agent_run(self):
         self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
