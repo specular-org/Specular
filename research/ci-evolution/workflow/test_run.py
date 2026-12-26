@@ -235,6 +235,34 @@ class WorkflowTest(unittest.TestCase):
         ):
             return run.main([*(extra or self.start[:3]), *(["--config", str(run.HERE / config)] if config else [])])
 
+    def test_bug_origin_in_assembled_prompts(self):
+        for config in ("default.json", "three-steps.json", "separate-properties.json"):
+            out = self.root / config
+            with self.subTest(config=config), patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")):
+                run.prepare(self.case, out, run.HERE / config, None)
+                checking = (out / "checking.prompt.md").read_text()
+                self.assertIn("preliminary", checking.lower())
+                prompts = [checking]
+                if config == "default.json":
+                    bugs = (out / "bugs.prompt.md").read_text()
+                    self.assertIn("reassess", bugs.lower())
+                    prompts.append(bugs)
+                for prompt in prompts:
+                    self.assertEqual(prompt.count("name: bug-origin"), 1)
+                    self.assertIn("counts", prompt.lower())
+                    for label in ("INTRODUCED", "NEWLY_EXPOSED", "PRE_EXISTING", "UNKNOWN"):
+                        self.assertIn(f"`{label}`", prompt)
+
+    def test_empty_skill_lists_do_not_request_origin_counts(self):
+        config = self.root / "no-skills.json"
+        config.write_text(json.dumps({"model": [], "checking": [], "bugs": [], "checks": {}}))
+        with patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")):
+            run.prepare(self.case, self.out, config, None)
+        for role in ("checking", "bugs"):
+            prompt = (self.out / f"{role}.prompt.md").read_text()
+            self.assertNotIn("four origins", prompt)
+            self.assertNotIn("NEWLY_EXPOSED", prompt)
+
     def test_default_hunts_bugs_last_and_collects_all_reports(self):
         self.tested = "tested"
         self.report = "NO BUGS"
@@ -246,7 +274,10 @@ class WorkflowTest(unittest.TestCase):
         merged = (self.out / "checking.prompt.md").read_text()
         self.assertIn("Update the properties and check the model", merged)
         self.assertIn("name: property-update", merged)
-        self.report = "BUGS\n\n1. A retry applies an entry twice."
+        self.report = (
+            "BUGS\n\nINTRODUCED: 0 | NEWLY_EXPOSED: 0 | PRE_EXISTING: 1 | UNKNOWN: 0\n\n"
+            "1. PRE_EXISTING: A retry applies an entry twice in both revisions."
+        )
         self.assertEqual(self.run_all(None, "check", str(self.out)), 2)
         self.assertEqual([role for role, _ in self.calls][4:], ["checking-05", "bugs-06"])
         self.assertEqual((self.out / "bugs.md").read_text().strip(), self.report)
