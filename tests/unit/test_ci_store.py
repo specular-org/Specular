@@ -56,6 +56,26 @@ class StoreTests(unittest.TestCase):
         (self.work / "spec/base.tla").write_text("working edit\n")
         self.assertEqual((current / "model/spec/base.tla").read_text(), "model\n")
 
+    def test_history_has_one_commit_per_publication_oldest_first(self) -> None:
+        self.store.publish(self.run_dir, self.work, self.inputs)
+        first = self.store.current_token()
+        (self.work / "spec/base.tla").write_text("model v2\n")
+        # Agents copy source trees into harness/, with their own .gitignore.
+        (self.work / "harness/.gitignore").write_text("*.log\n")
+        (self.work / "harness/run.log").write_text("log\n")
+        (self.work / "harness/.gitattributes").write_text("*.sh text eol=crlf\n")
+        second_run = self.root / "runs/second"
+        second_run.mkdir()
+        second = self.store.publish(second_run, self.work, {**self.inputs, "previous": first}, advance=False)
+        history = second_run / "ci-history"
+        self.store.export_history(second.relative_to(self.root).as_posix(), history)
+        self.assertEqual(git(history, "log", "--format=%s").splitlines(), ["second", "first"])
+        self.assertEqual(git(history, "show", "HEAD~1:spec/base.tla"), "model")
+        self.assertEqual(git(history, "show", "HEAD:spec/base.tla"), "model v2")
+        self.assertEqual(git(history, "show", "HEAD:harness/run.log"), "log")
+        self.assertEqual((history / "harness/run.sh").read_bytes(), (self.work / "harness/run.sh").read_bytes())
+        self.assertEqual(git(history, "status", "--porcelain"), "")
+
     def test_stale_publication_does_not_replace_current(self) -> None:
         self.store.publish(self.run_dir, self.work, self.inputs)
         current = self.store.current_token()
