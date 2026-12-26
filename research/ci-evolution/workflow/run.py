@@ -5,12 +5,14 @@ import difflib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import shlex
 import shutil
 import subprocess
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from tempfile import TemporaryFile
 
 import checking
 import cost
@@ -19,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 ROLES = ("model", "properties")
 STEPS = ("model", "actions", "properties", "checking", "bugs")
 INPUTS = ("old-spec", "model-scope.md", "update.patch")
+POLL_SECONDS = 5
 REVISED = "The behavior model was revised. Review the fresh copy and reapply all justified property edits."
 INTERRUPTED = (
     "The last turn of this session stopped before it was finished. Keep the work that is done, stop commands of that "
@@ -229,14 +232,11 @@ def edit(run, state, role, feedback="", workspace=None):
         log = agent_file(run, state, turn)
         try:
             with cost.record(run, state, turn, prior), locked(log) as stream:
-                subprocess.run(
-                    [*command, "-"],
-                    input=prompt,
-                    text=True,
-                    cwd=work,
-                    stdout=stream,
-                    check=True,
-                )
+                command.append("-")
+                if cost.left(state) is None:
+                    subprocess.run(command, input=prompt, text=True, cwd=work, stdout=stream, check=True)
+                else:
+                    limited_turn(run, state, turn, command, work, prompt, stream)
         except subprocess.CalledProcessError as error:
             if reason := failure(log):
                 raise ValueError(f"{turn} failed: {reason}") from error
@@ -280,6 +280,30 @@ def failure(log):
     return None
 
 
+def limited_turn(run, state, turn, command, work, prompt, stream):
+    """Run a Codex turn and stop it at the cost limit."""
+    with TemporaryFile("w+") as stdin:
+        stdin.write(prompt)
+        stdin.seek(0)
+        with subprocess.Popen(command, cwd=work, stdin=stdin, stdout=stream) as process:
+            try:
+                while True:
+                    try:
+                        process.wait(timeout=POLL_SECONDS)
+                        break
+                    except subprocess.TimeoutExpired:
+                        cost.watch(run, state, turn, state["step"]["session"])
+            except cost.LimitReached:
+                process.terminate()
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=10)
+                raise
+            finally:
+                process.kill()
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+
+
 def adapter_turn(run, state, resume_name, turn, work, prompt):
     """Run one turn through Specular's adapter for the agent. Its files stay in the run directory.
 
@@ -300,6 +324,7 @@ def adapter_turn(run, state, resume_name, turn, work, prompt):
     ]
     if state.get("claude_alias"):
         command.append(f"--claude-alias={state['claude_alias']}")
+    # No --max-budget: Claude Code tells the model what is left, and the model then skips checks.
     with locked(prompt_file) as stream:
         subprocess.run(command, cwd=work, stdin=stream, check=True)
     answer = run / f"{turn}.last-message.txt"
@@ -485,6 +510,8 @@ def run_steps(run, state):
         "validate": validate,
     }
     while state["todo"]:
+        if state["todo"][0] != "validate" and not state.get("step", {}).get("done"):
+            cost.enforce(state)
         steps[state["todo"][0]](run, state)
         del state["todo"][0]
         state.pop("step", None)
@@ -497,6 +524,15 @@ def needs_review(run, state):
         or "failed" in state["checks"].values()
         or ("bugs" in state["config"] and (run / "bugs.md").read_text().splitlines()[0].strip("#* ") != "NO BUGS")
     )
+
+
+def dollars(text):
+    if text == "none":
+        return None
+    value = float(text)
+    if not 0.01 <= value < math.inf:
+        raise ValueError
+    return value
 
 
 def main(argv=None):
@@ -517,9 +553,17 @@ def main(argv=None):
     repair.add_argument("run", type=Path)
     repair.add_argument("role", choices=ROLES)
     repair.add_argument("feedback")
-    resume = commands.add_parser("resume", help="Continue an interrupted or failed run")
+    resume = commands.add_parser("resume", help="Continue an interrupted, failed or incomplete run")
     resume.add_argument("run", type=Path)
     resume.add_argument("--fresh-context", action="store_true", help="Begin the interrupted step again")
+    for command in commands.choices.values():
+        command.add_argument(
+            "--cost-limit",
+            type=dollars,
+            default=argparse.SUPPRESS,
+            metavar="USD",
+            help="Stop when the whole run has cost this much, at least 0.01, or none for no limit",
+        )
     args = parser.parse_args(argv)
     run = args.run.resolve()
     if args.action == "start":
@@ -550,6 +594,13 @@ def main(argv=None):
                 parser.error("The run was started before runs could be resumed")
             if args.action != "resume" and not finished:
                 parser.error("Check or repair requires a finished run. Use resume to finish it")
+        if "cost_limit" in args:
+            state["cost_limit_usd"] = args.cost_limit
+        if args.action in ("check", "repair"):
+            try:
+                cost.enforce(state)
+            except cost.LimitReached as error:
+                parser.error(str(error))
         if args.action == "start":
             plan(state, "model")
         elif args.action == "check":
@@ -569,6 +620,10 @@ def main(argv=None):
         return execute(run, state, args.action == "resume" and args.fresh_context)
 
 
+def resume_command(run, *options):
+    return shlex.join(["python3", str(HERE / "run.py"), "resume", str(run), *options])
+
+
 def execute(run, state, fresh_context=False):
     try:
         reopen(run, state, fresh_context)
@@ -581,9 +636,12 @@ def execute(run, state, fresh_context=False):
         raise SystemExit(f"{error} (see {run}). Use resume to continue the run") from error
     except KeyboardInterrupt:
         state["status"] = "interrupted"
-        command = shlex.join(["python3", str(HERE / "run.py"), "resume", str(run)])
-        print(f"\nInterrupted. Continue the run with:\n{command}")
+        print(f"\nInterrupted. Continue the run with:\n{resume_command(run)}")
         return 130
+    except cost.LimitReached as error:
+        state["status"] = "incomplete"
+        print(f"Incomplete run: {error}:\n{resume_command(run, '--cost-limit', error.limit)}")
+        return 3
     finally:
         save(run, state)
         print(cost.describe(cost.total(state)))
