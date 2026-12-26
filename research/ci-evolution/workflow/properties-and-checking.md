@@ -25,7 +25,7 @@ Just below the status, give preliminary counts for all four origins of suspected
 Compare old-source/ and new-source/, using update.patch if present. Label each code bug once:
 
 - `PRE_EXISTING`: the same failure was possible before. Note if it became more likely.
-- `NEWLY_EXPOSED`: only the path to an unchanged faulty operation is new, for example when a guard no longer blocks the trigger.
+- `NEWLY_EXPOSED`: the update opened the first path to an unchanged faulty operation, for example by relaxing a guard.
 - `INTRODUCED`: the update added the faulty operation or broke a required caller obligation, such as a documented precondition.
 - `UNKNOWN`: the evidence does not distinguish these cases.
 

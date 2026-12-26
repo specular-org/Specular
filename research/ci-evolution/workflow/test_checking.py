@@ -130,8 +130,10 @@ class PipelineTest(unittest.TestCase):
 
     def test_existing_run_can_be_checked_again(self):
         self.assertEqual(self.run_case(self.opts[:-1]), 0)
+        counts = "Preliminary: INTRODUCED: 0 | NEWLY_EXPOSED: 0 | PRE_EXISTING: 0 | UNKNOWN: 0"
+        self.third = f"CHECKED\n{counts}"
         self.assertEqual(self.run_case(["check", str(self.out)]), 0)
-        self.third = "NEEDS_REVIEW\nLimited coverage"
+        self.third = f"NEEDS_REVIEW\n{counts}\nLimited coverage"
         self.assertEqual(self.run_case(["check", str(self.out)]), 2)
         self.assertEqual(self.invocations[-2:], ["checking-03", "checking-04"])
 

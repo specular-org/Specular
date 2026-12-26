@@ -244,7 +244,9 @@ class WorkflowTest(unittest.TestCase):
                 self.assertIn("preliminary", checking.lower())
                 prompts = [checking]
                 if config == "default.json":
-                    prompts.append((out / "bugs.prompt.md").read_text())
+                    bugs = (out / "bugs.prompt.md").read_text()
+                    self.assertIn("reassess", bugs.lower())
+                    prompts.append(bugs)
                 for prompt in prompts:
                     self.assertIn("counts", prompt.lower())
                     for label in ("INTRODUCED", "NEWLY_EXPOSED", "PRE_EXISTING", "UNKNOWN"):
