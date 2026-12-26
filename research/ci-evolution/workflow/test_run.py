@@ -248,9 +248,20 @@ class WorkflowTest(unittest.TestCase):
                     self.assertIn("reassess", bugs.lower())
                     prompts.append(bugs)
                 for prompt in prompts:
+                    self.assertEqual(prompt.count("name: bug-origin"), 1)
                     self.assertIn("counts", prompt.lower())
                     for label in ("INTRODUCED", "NEWLY_EXPOSED", "PRE_EXISTING", "UNKNOWN"):
                         self.assertIn(f"`{label}`", prompt)
+
+    def test_empty_skill_lists_do_not_request_origin_counts(self):
+        config = self.root / "no-skills.json"
+        config.write_text(json.dumps({"model": [], "checking": [], "bugs": [], "checks": {}}))
+        with patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")):
+            run.prepare(self.case, self.out, config, None)
+        for role in ("checking", "bugs"):
+            prompt = (self.out / f"{role}.prompt.md").read_text()
+            self.assertNotIn("four origins", prompt)
+            self.assertNotIn("NEWLY_EXPOSED", prompt)
 
     def test_default_hunts_bugs_last_and_collects_all_reports(self):
         self.tested = "tested"
