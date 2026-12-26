@@ -112,7 +112,7 @@ The run returns `needs_review` when the final suite does not parse, or when the 
 
 ## Cost
 
-The runner prints the estimated cost of the run at the end. `run.json` holds the total under `cost`, and the time, tokens and cost of every turn under `usage`, including failed turns and repairs. The time is missing if the runner itself was killed.
+The runner prints the estimated cost of the run at the end. `run.json` holds the total under `cost`, and the start, time, tokens and cost of every turn under `usage`, including failed turns and repairs. The time is missing if the runner itself was killed.
 
 - Codex reports no cost. The runner prices each request in the session files under `CODEX_HOME`, including those of subagents, at [OpenAI list prices](../../../docs/agents/codex.md#pricing-updates). It assumes the default lifetime for cache writes.
 - With `--agent claude-code`, the runner takes the estimate of Claude Code from the adapter's usage file. For a stopped turn, it reads what Claude Code saved in the session.
@@ -134,6 +134,18 @@ A run that reaches its limit ends as `incomplete`, keeps its work and prints the
 - With `--agent claude-code`, the runner checks the limit before each step. A step that has started is finished, so the final cost can be higher by up to one step. The budget option of Claude Code is not used, because it tells the model how much is left, and the model then skips checks to save money.
 - The limit uses the same estimates as above. It cannot count a Claude Code turn that was killed before it saved its cost. If the price of a model is unknown, the run stops as `incomplete`.
 - If the last agent step just reaches the limit but finishes, the run completes as usual.
+
+### Statistics
+
+Summarize the runs, time and cost of a period:
+
+```sh
+python3 stats.py /path/to/runs --since 2026-12-01 --until 2026-12-31
+```
+
+Give it runs or folders that contain runs at any depth. Both days are included, in the time zone of the machine. Without them, all runs count.
+
+Each turn counts on the day it started, so a run that was resumed, checked or repaired later can belong to several periods. The time is the time of the agent turns. The status is the current one of the run. Totals are marked `incomplete` as above, or when the time of a turn is missing. Turns from before the start was recorded are left out of a period, and the command says how many.
 
 ## Resume
 

@@ -45,13 +45,13 @@ def record(run, state, turn, session):
 
 def recover(run, state, turn, session):
     """Find a cost that is still missing. The time stays unknown if the runner was killed."""
-    if "started" in (usage := state["usage"][turn]):
+    if "saved" in (usage := state["usage"][turn]):
         finish(run, state, turn, session, usage.get("seconds"))
 
 
 def finish(run, state, turn, session, seconds):
     begun = state["usage"][turn]
-    entry = {"seconds": seconds, "cost_usd": None, "complete": False}
+    entry = {"started": begun["started"], "seconds": seconds, "cost_usd": None, "complete": False}
     try:
         if state.get("agent"):
             entry.update(claude_usage(run, state, turn, session, begun["saved"]))
@@ -60,8 +60,10 @@ def finish(run, state, turn, session, seconds):
     except Exception as error:  # A missing cost must not lose the work of the turn.
         entry["unpriced"] = True
         print(f"{turn}: cost unknown ({error!r})", flush=True)
-    # An interrupted Claude Code may save its cost a moment later. Keep what recover needs.
-    state["usage"][turn] = entry if entry["cost_usd"] is not None else {**begun, **entry}
+    if entry["cost_usd"] is None:
+        # An interrupted Claude Code may save its cost a moment later. Keep what recover needs.
+        entry["saved"] = begun["saved"]
+    state["usage"][turn] = entry
     state["cost"] = total(state)
 
 
@@ -98,8 +100,16 @@ def watch(run, state, turn, session):
     enforce(state, usage)
 
 
+def turns(state):
+    """The usage of every turn, empty for a turn from before it was recorded."""
+    return [state.get("usage", {}).get(turn) or {} for turn in state["turns"]]
+
+
 def total(state):
-    turns = [state.get("usage", {}).get(turn) or {} for turn in state["turns"]]
+    return add(turns(state))
+
+
+def add(turns):
     costs = [turn["cost_usd"] for turn in turns if turn.get("cost_usd") is not None]
     return {"usd": math.fsum(costs) if costs else None, "complete": all(turn.get("complete") for turn in turns)}
 

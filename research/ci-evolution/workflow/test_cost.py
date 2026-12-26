@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import cost
 import run
+import stats
 
 # Two requests of 200,000 tokens. Together they pass the size at which one request costs more.
 LARGE = {"input_tokens": 200_000, "cached_input_tokens": 100_000, "output_tokens": 1000}
@@ -365,11 +366,12 @@ class RunnerTest(Fixture):
         self.assertEqual([entry["cost_usd"] for entry in state["usage"].values()], [0.5, 0.5])
         self.assertIsNone(state["usage"]["01-model"]["seconds"])
         self.assertIn("Cost: $1.00\n", output)
-        self.failure = KeyboardInterrupt()
+        self.usd, self.failure = 0.75, KeyboardInterrupt()
         self.main("repair", str(self.out), "model", "again")
         self.failure = None
         _, _, state = self.main("resume", str(self.out))
         self.assertIsNotNone(state["usage"]["03-model"]["seconds"])
+        self.assertEqual(state["usage"]["03-model"]["cost_usd"], 0.25)
 
     def test_resume_finds_a_cost_that_was_saved_late(self):
         self.failure = KeyboardInterrupt()
@@ -379,7 +381,18 @@ class RunnerTest(Fixture):
         _, _, state = self.main("resume", str(self.out))
         self.assertEqual([entry["cost_usd"] for entry in state["usage"].values()], [0.5, 0.5])
         self.assertIsNotNone(state["usage"]["01-model"]["seconds"])
-        self.assertNotIn("started", state["usage"]["01-model"])
+        self.assertNotIn("saved", state["usage"]["01-model"])
+
+    def test_turns_keep_their_start(self):
+        with patch.object(cost, "finish", side_effect=KeyboardInterrupt):
+            _, _, state = self.main(*self.start)
+        first = state["usage"]["01-model"]["started"]
+        self.main("resume", str(self.out))
+        _, _, state = self.main("repair", str(self.out), "model", "again")
+        starts = [entry["started"] for entry in state["usage"].values()]
+        self.assertEqual((starts[0], len(starts)), (first, 3))
+        self.assertEqual(starts, sorted(starts))
+        self.assertEqual(stats.summarize([state], datetime.fromtimestamp(first).date())["cost"], state["cost"])
 
     def test_an_accounting_error_does_not_lose_the_turn(self):
         with patch.object(cost, "claude_usage", side_effect=KeyError("tokens")):

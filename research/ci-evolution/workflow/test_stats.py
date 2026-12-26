@@ -1,0 +1,136 @@
+"""Offline checks for the summary of a period."""
+
+import io
+import json
+import os
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import stats
+
+
+def turn(start, usd=1.0, seconds=60.0, **extra):
+    """A turn that started at a local time."""
+    started = datetime.strptime(start, "%Y-%m-%d %H:%M").timestamp()
+    return {"started": started, "seconds": seconds, "cost_usd": usd, "complete": usd is not None, **extra}
+
+
+class StatsTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.zone("UTC")
+
+    def zone(self, name):
+        patcher = patch.dict(os.environ, TZ=name)
+        patcher.start()
+        time.tzset()
+        self.addCleanup(time.tzset)
+        self.addCleanup(patcher.stop)
+
+    def write(self, name, *usage, status="completed", **extra):
+        turns = [f"{index:02}-model" for index in range(1, len(usage) + 1)]
+        recorded = {name: entry for name, entry in zip(turns, usage, strict=True) if entry is not None}
+        state = {"status": status, "sessions": {}, "turns": turns, "usage": recorded, **extra}
+        (self.root / name).mkdir(parents=True)
+        (self.root / name / "run.json").write_text(json.dumps(state))
+
+    def main(self, *argv, folders=("",)):
+        self.errors = io.StringIO()
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(self.errors):
+            stats.main([*(str(self.root / folder) for folder in folders), *argv])
+        return output.getvalue().splitlines()
+
+    def refuse(self, message, *argv, folders=("",)):
+        with self.assertRaises(SystemExit) as stop:
+            self.main(*argv, folders=folders)
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn(message, self.errors.getvalue())
+
+    def test_all_runs(self):
+        self.write("a", turn("2026-12-01 10:00", 1.25, 3000), turn("2026-12-01 11:00", 0.5, 1500))
+        self.write("b", turn("2026-11-01 10:00", 2.0, 2700), status="needs_review")
+        self.write("c", turn("2026-10-01 10:00", 0.25, 0), status="completed")
+        self.assertEqual(self.main(), ["Runs: 3 (2 completed, 1 needs_review)", "Time: 2h 00m", "Cost: $4.00"])
+
+    def test_both_days_belong_to_the_period(self):
+        for zone in ("UTC", "Asia/Dhaka", "America/New_York"):
+            with self.subTest(zone=zone):
+                self.zone(zone)
+                for index, start in enumerate(
+                    ("2026-11-30 23:59", "2026-12-01 00:00", "2026-12-31 23:59", "2027-01-01 00:00")
+                ):
+                    self.write(f"{zone}/{index}", turn(start, 10**index))
+                for argv, cost in (
+                    (("--since", "2026-12-01", "--until", "2026-12-31"), 110),
+                    (("--since", "2026-12-01"), 1110),
+                    (("--until", "2026-12-31"), 111),
+                    (("--since", "2026-12-31", "--until", "2026-12-31"), 100),
+                    (("--since", "0001-01-01", "--until", "9999-12-31"), 1111),
+                ):
+                    self.assertEqual(self.main(*argv, folders=[zone])[2], f"Cost: ${cost}.00")
+
+    def test_a_run_repaired_later_belongs_to_both_periods(self):
+        self.write("a", turn("2026-11-30 10:00", 3, 600), turn("2026-12-02 10:00", 4, 1200))
+        november = self.main("--until", "2026-11-30")
+        december = self.main("--since", "2026-12-01")
+        self.assertEqual(november, ["Runs: 1 (1 completed)", "Time: 0h 10m", "Cost: $3.00"])
+        self.assertEqual(december, ["Runs: 1 (1 completed)", "Time: 0h 20m", "Cost: $4.00"])
+
+    def test_missing_values_are_marked(self):
+        self.write("a", turn("2026-12-01 10:00"), turn("2026-12-01 11:00", None, None), status="running 02-model")
+        expected = ["Runs: 1 (1 running)", "Time: 0h 01m (incomplete)", "Cost: $1.00 (incomplete)"]
+        self.assertEqual(self.main(), expected)
+        self.write("b", turn("2026-10-01 10:00", None))
+        self.assertEqual(self.main("--until", "2026-10-31")[1:], ["Time: 0h 01m", "Cost: unknown"])
+        self.write("c", turn("2026-09-01 10:00", 0.5, complete=False))
+        self.assertEqual(self.main("--until", "2026-09-30")[1:], ["Time: 0h 01m", "Cost: $0.50 (incomplete)"])
+
+    def test_turns_from_before_the_start_was_recorded(self):
+        old = {"seconds": 60, "cost_usd": 1.0, "complete": True}
+        self.write("a", None, old, turn("2026-12-01 10:00"))
+        self.assertEqual(
+            self.main(), ["Runs: 1 (1 completed)", "Time: 0h 02m (incomplete)", "Cost: $2.00 (incomplete)"]
+        )
+        expected = ["Runs: 1 (1 completed)", "Time: 0h 01m", "Cost: $1.00"]
+        self.assertEqual(self.main("--since", "2026-12-01"), [*expected, "Turns without a start date, not counted: 2"])
+
+    def test_nothing_in_the_period(self):
+        self.write("a", turn("2026-12-01 10:00"))
+        self.write("b", status="failed")
+        self.assertEqual(self.main("--since", "2027-01-01"), ["Runs: 0", "Time: 0h 00m", "Cost: $0.00"])
+        self.assertEqual(self.main()[0], "Runs: 1 (1 completed)")
+
+    def test_find_each_run_once(self):
+        self.write("ci/runs/1/workflow", turn("2026-12-01 10:00"))
+        self.write("ci/runs/1/workflow/inputs/copy", turn("2026-12-01 10:00"))
+        self.write("ci/runs/2/workflow", turn("2026-12-01 10:00"))
+        (self.root / "link").symlink_to(self.root / "ci")
+        for folders in (["ci"], ["ci/runs/1/workflow", "ci/runs/2"], ["", "ci", "link", "ci/runs/1"]):
+            self.assertEqual(self.main(folders=folders)[0], "Runs: 2 (2 completed)")
+
+    def test_other_files_named_run_json(self):
+        self.write("tool/runs/1", turn("2026-12-01 10:00"))
+        for name, text in (("tool", '{"turns": 3, "status": "ok"}'), ("list", "[]"), ("cut", '{"turns": [')):
+            (self.root / name).mkdir(exist_ok=True)
+            (self.root / name / "run.json").write_text(text)
+        self.assertEqual(self.main()[0], "Runs: 1 (1 completed)")
+        self.assertRegex(self.errors.getvalue(), r"^Skipped: \S+/cut/run\.json: [^\n]+\n$")
+
+    def test_refusals(self):
+        self.refuse("No runs found")
+        self.refuse("No folder", folders=["missing"])
+        self.write("a", turn("2026-12-01 10:00"))
+        self.refuse("--since is after --until", "--since", "2026-12-02", "--until", "2026-12-01")
+        for text in ("yesterday", "2026-13-01", "2026-12-01T10:00", "20261201", ""):
+            self.refuse("invalid day", f"--since={text}")
+
+
+if __name__ == "__main__":
+    unittest.main()
