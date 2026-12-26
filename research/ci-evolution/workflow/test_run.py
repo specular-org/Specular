@@ -289,6 +289,65 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Unexpected session"):
             run.main(self.start)
 
+    def adapt(self, cmd, **kwargs):
+        """A stand-in for the Claude Code adapter that edits the workspace like the Codex stand-in."""
+        if not cmd[0].endswith("/claude-code.sh"):
+            return self.real_run(cmd, **kwargs)
+        flags = dict(arg[2:].split("=", 1) for arg in cmd[1:])
+        self.adapter_calls.append(flags)
+        self.invoke(["codex"], cwd=kwargs["cwd"], stdout=io.StringIO())
+        resume = Path(flags["resume-state"])
+        if not resume.exists():
+            resume.write_text(json.dumps({"session_id": kwargs["cwd"].name + "-id"}))
+        Path(flags["log"].removesuffix(".log") + ".last-message.txt").write_text(self.report)
+
+    def test_adapter_runs_every_turn_and_resumes_the_role_session(self):
+        self.adapter_calls = []
+        self.tested = "tested"
+        start = [*self.start, "--config", str(self.config), "--agent", "claude-code", "--claude-alias", "wf"]
+        with patch.object(run.subprocess, "run", side_effect=self.adapt):
+            self.assertEqual(run.main(start), 0)
+            self.assertEqual(run.main(["repair", str(self.out), "model", "refine state"]), 0)
+            self.assertEqual(run.main(["repair", str(self.out), "properties", "check timing"]), 0)
+        resumes = [Path(c["resume-state"]).name for c in self.adapter_calls]
+        self.assertEqual(
+            resumes,
+            ["model.resume.json", "02-actions.resume.json", "properties.resume.json"]
+            + ["model.resume.json", "05-actions.resume.json", "properties.resume.json"]
+            + ["properties.resume.json"],
+        )
+        self.assertTrue(all(c["effort"] == "high" and c["claude-alias"] == "wf" for c in self.adapter_calls))
+        self.assertIn("refine state", Path(self.adapter_calls[3]["prompt-file"]).read_text())
+        state = json.loads((self.out / "run.json").read_text())
+        self.assertEqual(state["sessions"]["model"], "model-id")
+        self.assertEqual(state["agent"], "claude-code")
+
+    def test_adapter_failure_fails_the_run(self):
+        def fail(cmd, **kwargs):
+            if not cmd[0].endswith("/claude-code.sh"):
+                return self.real_run(cmd, **kwargs)
+            raise subprocess.CalledProcessError(75, cmd)
+
+        with patch.object(run.subprocess, "run", side_effect=fail), self.assertRaises(SystemExit):
+            run.main([*self.start, "--agent", "claude-code"])
+        self.assertEqual(json.loads((self.out / "run.json").read_text())["status"], "failed")
+
+    def test_adapter_without_answer_fails_the_run(self):
+        def silent(cmd, **kwargs):
+            self.adapter_calls = []
+            self.adapt(cmd, **kwargs)
+            if cmd[0].endswith("/claude-code.sh"):
+                Path(cmd[2].removeprefix("--log=").removesuffix(".log") + ".last-message.txt").unlink()
+
+        with patch.object(run.subprocess, "run", side_effect=silent), self.assertRaisesRegex(SystemExit, "Incomplete"):
+            run.main([*self.start, "--agent", "claude-code"])
+        self.assertEqual(json.loads((self.out / "run.json").read_text())["status"], "failed")
+
+    def test_codex_runs_without_agent(self):
+        self.assertEqual(run.main(self.start), 0)
+        self.assertTrue(all(cmd[0] == "codex" for _, cmd in self.calls))
+        self.assertNotIn("agent", json.loads((self.out / "run.json").read_text()))
+
 
 if __name__ == "__main__":
     unittest.main()
