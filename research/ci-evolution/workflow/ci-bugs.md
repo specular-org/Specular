@@ -1,6 +1,6 @@
 ## Final report
 
 Return only JSON: {"bugs":[{"key":"module.op:cause","title":"...","origin":"INTRODUCED","detail":"..."}],"fixed":{},"notes":""}
-Reassess known.md and your findings. One key per reachable unintended code defect (lowercase letters, digits, _.:/-). Reuse prior keys and exact test inputs. Include location, trigger, impact and evidence. Explain exclusions in notes. For no bugs, return {"bugs":[]} and include any applicable fixes and notes in the same object.
+Reassess known.md and your findings. One key per reachable code bug (a-z0-9_.:/-). Reuse matching keys and exact inputs. Add "match":"uncertain" if unsure or "match":"easier" if now much easier to trigger. Give location, trigger, impact and evidence. Explain exclusions in notes. No bugs: {"bugs":[]} plus any fixes and notes.
 
-Only for reliable real-code comparisons, add "test":{"name":"test(input)","old":"pass","new":"reproduced"}. Old: pass for the same test without the failure, absent for a missing feature, reproduced for PRE_EXISTING. Omit test for inference, TLC or errors. List distinct failing inputs separately under the same key. For verified fixes use "fixed":{"key":[{"name":"test(input)","new":"pass"}]}; absent only for confirmed removal. No extra runs.
+For each real-code reproduction add "test":{"name":"test(input)","old":"unknown","new":"reproduced"}. Old: pass, absent (missing feature), reproduced or unknown (not verified). Omit test for inference, TLC or errors. Repeat the key for distinct inputs. Verified fixes: "fixed":{"key":[{"name":"test(input)","new":"pass"}]}; absent only for confirmed removal. No extra runs.

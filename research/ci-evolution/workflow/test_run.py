@@ -56,7 +56,7 @@ class WorkflowTest(unittest.TestCase):
 
     def invoke(self, cmd, **kwargs):
         if cmd[0] != "codex":
-            self.assertEqual(cmd[0], sys.executable, "Only a configured check may really run")
+            self.assertIn(cmd[0], (sys.executable, str(self.root / "missing")), "Only a test check may really run")
             return self.real_run(cmd, **kwargs)
         work = kwargs["cwd"]
         role = work.name
@@ -305,6 +305,28 @@ class WorkflowTest(unittest.TestCase):
             self.run_all(None, "check", str(self.out))
         self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
 
+    def test_pr_merge_records_evidence_without_an_agent_run(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        self.adapter_calls = []
+        ci = ["--ci-dir", str(self.root / "ci")]
+        self.report = json.dumps({"bugs": [bug("PRE_EXISTING", "both")]})
+        checked = [*ci, "--base", "a", "--revision", "b", "--pr", "7"]
+        with patch.object(run.subprocess, "run", side_effect=self.adapt):
+            self.assertEqual(run.main([*self.start, *checked, "--pr-base", "a", "--agent", "claude-code"]), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual(result["bugs"][0]["origin"], "PRE_EXISTING")
+        self.assertEqual(len(self.adapter_calls), 2)
+        with patch.object(run.subprocess, "run", side_effect=AssertionError("unexpected process")):
+            self.assertEqual(run.main(["record-merge", *checked]), 0)
+        after = self.root / "after"
+        args = ["start", str(self.case), str(after), *self.start[3:], *ci, "--base", "b", "--revision", "c"]
+        self.assertEqual(run.main(args), 2)
+        known = json.loads((after / "ci-bugs.json").read_text())
+        self.assertEqual(known["verdict"], "WARNING")
+        self.assertEqual(known["bugs"][0]["id"], result["bugs"][0]["id"])
+        self.assertEqual(known["bugs"][0]["origin"], "PRE_EXISTING")
+
     def test_recheck_retains_review_status_and_invalidates_stale_results(self):
         self.tested = "tested"
         self.report = json.dumps(
@@ -363,7 +385,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(start("fixed", [], FIXED), "PASS")
         self.assertEqual(start("returned", [bug()]), "FAIL")
         self.assert_stale_run_rejected(self.root / "fixed", "outdated PR")
-        self.assertEqual(start("quiet", []), "WARNING")
+        self.assertEqual(start("quiet", []), "FAIL")
 
         # A different PR does not make this PR's latest run stale.
         self.assertEqual(start("other", [], pr="2"), "PASS")
@@ -379,7 +401,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.run_all(None, "check", str(self.out)), 0)
 
     def test_failed_optional_check_does_not_hide_real_regression(self):
-        cfg = {"model": [], "bugs": [], "checks": {"custom": ["false"]}}
+        cfg = {"model": [], "bugs": [], "checks": {"custom": [sys.executable, "-c", "raise SystemExit(1)"]}}
         self.editors.write_text(json.dumps(cfg))
         args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
         self.report = '{"bugs":[]}'
@@ -404,7 +426,17 @@ class WorkflowTest(unittest.TestCase):
         result = json.loads((self.out / "ci-bugs.json").read_text())
         self.assertEqual(result["verdict"], "FAIL")
         self.assertIn("custom", result["warnings"][0])
-        with patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")):
+
+        def fail_sany(cmd, **kwargs):
+            if cmd[0] == "java":
+                self.assertIn("tla2sany.SANY", cmd)
+                return subprocess.CompletedProcess(cmd, 1)
+            return self.invoke(cmd, **kwargs)
+
+        with (
+            patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")),
+            patch.object(run.subprocess, "run", side_effect=fail_sany),
+        ):
             self.assertEqual(run.main(["repair", str(self.out), "model", "fix"]), 2)
         self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
 

@@ -578,7 +578,18 @@ def main(argv=None):
     resume = commands.add_parser("resume", help="Continue an interrupted or failed run")
     resume.add_argument("run", type=Path)
     resume.add_argument("--fresh-context", action="store_true", help="Begin the interrupted step again")
+    merge = commands.add_parser("record-merge", help="Record a verified PR merge without running the workflow")
+    merge.add_argument("--ci-dir", type=Path, required=True)
+    merge.add_argument("--pr", type=int, required=True)
+    merge.add_argument("--base", required=True, help="Target revision immediately before the merge")
+    merge.add_argument("--revision", required=True, help="Merged revision, identical to the checked PR source")
     args = parser.parse_args(argv)
+    if args.action == "record-merge":
+        try:
+            bug_records.record_merge(args.ci_dir, args.pr, args.base, args.revision)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            parser.error(str(error))
+        return 0
     run = args.run.resolve()
     if args.action == "start":
         if args.agent:

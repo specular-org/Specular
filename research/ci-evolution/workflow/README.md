@@ -67,12 +67,23 @@ Use consistent, immutable IDs for the old source, new source and actual PR targe
 
 Read [`ci-bugs.json`](ci-bugs.schema.json) from the finished run. Verify the run, PR and revision IDs. The exit code signals whether the workflow needs review; it is not the verdict.
 
-- `FAIL`: an actual test reproduced a bug on the new code. The same input passed on the old code, or the feature did not exist there.
-- `WARNING`: older or uncertain findings remain, the tested base differs from the PR target, or a check needs review.
+- `FAIL`: a real test reproduced a previously unreported bug. This includes a bug that already existed in the old code. Pushing to the same PR does not clear a failure.
+- `WARNING`: only previously reported bugs or unverified findings remain, the tested base differs from the PR target, or a check needs review.
 - `PASS`: no unresolved findings or review flags.
 - `INCOMPLETE`: the run did not finish or the model failed to parse. Treat missing or invalid results as incomplete too. A TLC timeout cannot clear a finding or hide a reproduced regression.
 
-The final agent reports once. Python renders `bugs.md` and saves the evidence separately from the model in `bugs.sqlite3`. A PR finding stays with that PR and code revision even if it never merges. Only reproduction on the base can establish a bug there. A missing mention does not close a bug: each known failing input needs a matching pass or verified feature removal.
+The final agent reports once. Python renders `bugs.md` and saves the evidence separately from the model in `bugs.sqlite3`. In `ci-bugs.json`, `reported_before` distinguishes a known bug from an unverified first report, which can both produce warnings. The `origin` label explains where the bug came from. It does not decide the verdict.
+
+A reproduction counts as known only if a target-branch check or a merged PR already reported the same open bug key and test input. Treat an uncertain match, a much easier trigger or a recurrence after a fix as new. Checking the old code is optional. A missing mention does not close a bug: each failing input needs a matching pass or verified feature removal.
+
+Unmerged PR reports stay private to that PR, even for identical code. When reusing a PR check, the trusted caller must verify the merge and record it before the next check:
+
+```sh
+python3 run.py record-merge --ci-dir /data/my-project/main \
+  --pr 17 --base "$TARGET" --revision "$NEW"
+```
+
+This records the latest complete PR result without running an agent. Use the same immutable source IDs as in the check (for example, Git tree IDs). If the base or merged source differs, run a branch check instead. This command does not query GitHub. Keep pre-change prototype journals for reference and start a fresh history: those journals mixed unmerged findings with branch reports.
 
 ## Read the check, or run it again
 

@@ -47,7 +47,7 @@ class BugRecordsTest(unittest.TestCase):
         records.publish(run, context, report, review=review, incomplete=incomplete)
         return json.loads((run / "ci-bugs.json").read_text())
 
-    def test_only_reproduced_regressions_block(self):
+    def test_first_reproduction_blocks_regardless_of_origin(self):
         for pr, (origin, proof, expected) in enumerate(
             [
                 ("INTRODUCED", "new_only", "FAIL"),
@@ -55,7 +55,7 @@ class BugRecordsTest(unittest.TestCase):
                 ("INTRODUCED", "new_feature", "FAIL"),
                 ("INTRODUCED", "unverified", "WARNING"),
                 ("UNKNOWN", "unverified", "WARNING"),
-                ("PRE_EXISTING", "both", "WARNING"),
+                ("PRE_EXISTING", "both", "FAIL"),
                 ("NEWLY_EXPOSED", "new_feature", "FAIL"),
             ],
             1,
@@ -65,6 +65,128 @@ class BugRecordsTest(unittest.TestCase):
                 result = self.publish([bug(origin, proof)], pr=pr, revision=f"head-{pr}", base=base, target=base)
                 self.assertEqual(result["verdict"], expected)
 
+    def test_pr_failures_stay_private_even_for_identical_revisions(self):
+        old = bug("PRE_EXISTING", "both")
+        for pr in (1, 2):
+            self.assertEqual(self.publish([], pr=pr, target="a")["verdict"], "PASS")
+            first = self.publish([old], pr=pr, target="a")
+            self.assertEqual(first["verdict"], "FAIL")
+            self.assertEqual(first["bugs"][0]["origin"], "PRE_EXISTING")
+            self.assertEqual(self.publish([], pr=pr, target="a", revision="push")["verdict"], "FAIL")
+        self.assertEqual(self.publish([], pr=1, target="a", revision="fix", fixed=FIXED)["verdict"], "PASS")
+        self.assertEqual(self.publish([], pr=2, target="a", revision="fix")["verdict"], "FAIL")
+        self.assertEqual(self.publish([old])["verdict"], "FAIL")
+
+    def test_target_report_then_recurrence(self):
+        old = bug("PRE_EXISTING", "both")
+        first = self.publish([old])
+        self.assertEqual(first["verdict"], "FAIL")
+        for pr in (1, None):
+            result = self.publish([old], base="b", revision="c", pr=pr, target="b" if pr else None)
+            self.assertEqual(result["verdict"], "WARNING")
+            self.assertEqual(result["bugs"][0]["id"], first["bugs"][0]["id"])
+        self.assertEqual(self.publish([], base="c", revision="d", fixed=FIXED)["verdict"], "PASS")
+        self.assertEqual(self.publish([old], base="d", revision="e")["verdict"], "FAIL")
+
+    def test_reusing_an_affected_revision_after_an_unrelated_update_is_not_a_recurrence(self):
+        old = bug("PRE_EXISTING", "both")
+        self.assertEqual(self.publish([old])["verdict"], "FAIL")
+        self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "WARNING")
+        self.assertEqual(self.publish([old], base="c", revision="b")["verdict"], "WARNING")
+
+    def test_known_bug_and_unverified_first_report_are_distinct_warnings(self):
+        old = bug("PRE_EXISTING", "both")
+        first = self.publish([old])
+        self.assertFalse(first["bugs"][0]["reported_before"])
+        suspected = bug("UNKNOWN", "unverified", key="other")
+        result = self.publish([old, suspected], base="b", revision="next", pr=2, target="b")
+        self.assertEqual(result["verdict"], "WARNING")
+        by_id = {row["id"]: row for row in result["bugs"]}
+        self.assertTrue(by_id.pop(first["bugs"][0]["id"])["reported_before"])
+        self.assertFalse(by_id.popitem()[1]["reported_before"])
+
+    def test_changed_risk_and_uncertain_matches_count_as_new(self):
+        old = bug("PRE_EXISTING", "both")
+        self.publish([old])
+        for pr, match in enumerate(("easier", "uncertain"), 1):
+            opts = dict(pr=pr, base="b", target="b")
+            result = self.publish([dict(old, match=match)], revision="c", **opts)
+            self.assertEqual(result["verdict"], "FAIL")
+            self.assertFalse(result["bugs"][0]["reported_before"])
+            self.assertEqual(self.publish([old], revision="d", **opts)["verdict"], "FAIL")
+        self.assertEqual(self.publish([old], base="b", revision="c", pr=3, target="b")["verdict"], "WARNING")
+
+    def test_uncertain_inference_is_new_but_does_not_fail(self):
+        self.publish([bug()])
+        suspected = dict(bug("UNKNOWN", "unverified"), match="uncertain")
+        result = self.publish([suspected], base="b", revision="c", pr=4, target="b")
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertFalse(result["bugs"][0]["reported_before"])
+
+    def test_known_trigger_fixed_on_a_pr_and_then_reintroduced(self):
+        self.publish([bug()], base="z", revision="a")
+        opts = {"pr": 1, "target": "a"}
+        self.assertEqual(self.publish([], fixed=FIXED, **opts)["verdict"], "PASS")
+        self.publish([], revision="intermediate", **opts)
+        result = self.publish([bug("PRE_EXISTING", "both")], revision="back", **opts)
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertFalse(result["bugs"][0]["reported_before"])
+        self.assertEqual(self.publish([], revision="again", **opts)["verdict"], "FAIL")
+
+    def test_only_new_code_needs_a_real_reproduction(self):
+        finding = bug("UNKNOWN")
+        finding["test"]["old"] = "unknown"
+        self.assertEqual(self.publish([finding])["verdict"], "FAIL")
+        self.assertEqual(self.publish([finding], base="b", revision="c")["verdict"], "WARNING")
+
+    def test_merge_requires_the_latest_checked_pr_and_matching_base(self):
+        first = self.publish([bug()], pr=1, target="a")
+        self.publish([], pr=1, target="a", revision="push")
+        for pr, base, head in [(2, "a", "push"), (1, "a", "b"), (1, "other", "push")]:
+            with self.assertRaises(ValueError):
+                records.record_merge(self.ci, pr, base, head)
+        self.assertEqual(self.publish([], base="push", revision="c", pr=2, target="push")["verdict"], "PASS")
+        records.record_merge(self.ci, 1, "a", "push")
+        result = self.publish([bug("PRE_EXISTING", "both")], base="push", revision="d", pr=3, target="push")
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["bugs"][0]["id"], first["bugs"][0]["id"])
+        self.assertEqual(self.publish([], base="docs", revision="e")["verdict"], "WARNING")
+
+    def test_do_not_promote_incomplete_or_stale_results(self):
+        self.publish([bug()], pr=1, target="a", incomplete=True)
+        with self.assertRaises(ValueError):
+            records.record_merge(self.ci, 1, "a", "b")
+        self.publish([bug()], pr=1, target="a")
+        self.publish([bug(key="other")], revision="newer")
+        with self.assertRaises(ValueError):
+            records.record_merge(self.ci, 1, "a", "b")
+
+    def test_merge_cannot_replace_a_newer_report_or_reopen_a_fix(self):
+        self.publish([bug()], base="z", revision="a")
+        self.publish([], pr=1, target="a", fixed=FIXED)
+        self.publish([bug(key="unrelated")], pr=2, target="a", revision="other")
+        records.record_merge(self.ci, 1, "a", "b")
+        with self.assertRaises(ValueError):
+            records.record_merge(self.ci, 2, "a", "other")
+        self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "PASS")
+        self.assertEqual(self.publish([bug()], base="c", revision="d")["verdict"], "FAIL")
+
+    def test_a_previous_warning_on_a_reused_head_cannot_clear_a_later_failure(self):
+        self.publish([bug()], base="z", revision="a")
+        old = bug("PRE_EXISTING", "both")
+        opts = {"pr": 1, "target": "a"}
+        self.assertEqual(self.publish([old], **opts)["verdict"], "WARNING")
+        self.assertEqual(self.publish([dict(old, match="easier")], revision="c", **opts)["verdict"], "FAIL")
+        self.assertEqual(self.publish([], **opts)["verdict"], "FAIL")
+
+    def test_checked_branch_snapshot_cannot_be_overwritten_by_a_stale_pr(self):
+        self.publish([], base="z", revision="a")
+        self.publish([bug()], base="a", revision="newer")
+        self.publish([], base="a", revision="head", pr=1, target="a")
+        with self.assertRaises(ValueError):
+            records.record_merge(self.ci, 1, "a", "head")
+        self.assertEqual(self.publish([], base="docs", revision="next")["verdict"], "WARNING")
+
     def test_unmerged_bug_retained_but_not_inherited_by_unrelated_pr(self):
         first = self.publish([bug()], pr=1, target="a")
         self.assertEqual(self.publish([], pr=2, revision="other", target="a")["verdict"], "PASS")
@@ -73,8 +195,8 @@ class BugRecordsTest(unittest.TestCase):
             row = db.execute("SELECT result FROM checks WHERE run_id = ?", (first["run_id"],)).fetchone()
         self.assertEqual(json.loads(row[0]), first)
 
-    def test_pr_can_discover_baseline_bug_but_cannot_close_it_for_main(self):
-        first = self.publish([bug("PRE_EXISTING", "both")], pr=1, target="a")
+    def test_pr_cannot_close_a_reported_bug_for_main(self):
+        first = self.publish([bug("PRE_EXISTING", "both")], base="z", revision="a")
         fixed = FIXED
         self.assertEqual(self.publish([], pr=2, revision="fixed", target="a", fixed=fixed)["verdict"], "PASS")
         carried = self.publish([], revision="c")
@@ -87,7 +209,7 @@ class BugRecordsTest(unittest.TestCase):
     def test_wrong_base_cannot_blame_pr(self):
         self.assertEqual(self.publish([], pr=3, target="newer")["verdict"], "WARNING")
         result = self.publish([bug()], pr=3, target="newer")
-        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "FAIL")
         self.assertEqual(result["bugs"][0]["origin"], "UNKNOWN")
 
     def test_mixed_and_unfinished(self):
@@ -103,19 +225,20 @@ class BugRecordsTest(unittest.TestCase):
         self.assertTrue(result["warnings"])
         self.assertEqual(len(result["bugs"]), 1)
 
-    def test_conflicting_results_for_the_same_trigger_warn_in_either_order(self):
+    def test_disagreement_about_old_code_only_affects_origin(self):
         for revision, first, second in [
             ("d", bug(), bug("PRE_EXISTING", "both")),
             ("f", bug("PRE_EXISTING", "both"), bug()),
         ]:
+            self.ci = self.root / revision
             self.publish([first], revision=revision)
             result = self.publish([second], revision=revision)
-            self.assertEqual(result["verdict"], "WARNING")
+            self.assertEqual(result["verdict"], "FAIL")
             self.assertEqual(result["bugs"][0]["origin"], "UNKNOWN")
-            self.assertEqual(self.publish([bug()], revision=revision)["verdict"], "WARNING")
-            self.assertEqual(self.publish([], revision=revision)["verdict"], "WARNING")
+            self.assertEqual(self.publish([bug()], revision=revision)["verdict"], "FAIL")
+            self.assertEqual(self.publish([], revision=revision)["verdict"], "FAIL")
 
-    def test_same_revision_keeps_failure_and_new_push_keeps_warning(self):
+    def test_rechecks_and_new_pushes_keep_failure(self):
         for opts in ({"pr": 1, "target": "a"}, {}):
             with self.subTest(opts=opts):
                 first = self.publish([bug()], **opts)
@@ -123,7 +246,7 @@ class BugRecordsTest(unittest.TestCase):
                 self.assertEqual(self.publish([bug("UNKNOWN", "unverified")], **opts)["verdict"], "FAIL")
                 if opts:
                     later = self.publish([], revision="c", **opts)
-                    self.assertEqual(later["verdict"], "WARNING")
+                    self.assertEqual(later["verdict"], "FAIL")
                     self.assertEqual(later["bugs"][0]["id"], first["bugs"][0]["id"])
 
     def test_pr_history_tracks_the_actual_base(self):
@@ -131,11 +254,14 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual(self.publish([], pr=2, revision="other", target="a")["verdict"], "PASS")
         self.assertEqual(self.publish([], base="b", revision="c", pr=3, target="b")["verdict"], "WARNING")
 
-    def test_exact_revision_is_reusable_and_a_stale_comparison_does_not_replace_it(self):
+    def test_exact_revision_is_reusable_only_after_a_verified_merge(self):
         self.publish([bug()], pr=8, target="a")
-        self.assertEqual(self.publish([], base="old", pr=8, target="a")["verdict"], "WARNING")
+        self.assertEqual(self.publish([], base="old", pr=8, target="a")["verdict"], "FAIL")
+        with self.assertRaises(ValueError):
+            records.record_merge(self.ci, 8, "a", "b")
         self.assertEqual(self.publish([], pr=8, target="a")["verdict"], "FAIL")
-        self.assertEqual(self.publish([])["verdict"], "FAIL")
+        records.record_merge(self.ci, 8, "a", "b")
+        self.assertEqual(self.publish([])["verdict"], "WARNING")
         self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "WARNING")
 
     def test_recurrence_after_fix_survives_recheck(self):
@@ -145,10 +271,11 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([bug("INTRODUCED", "unverified")], **opts)
         self.assertEqual(self.publish([], **opts)["verdict"], "WARNING")
 
-    def test_reused_pr_inherits_late_discovery_on_its_base(self):
+    def test_reused_pr_excludes_late_discovery_by_another_pr(self):
         self.publish([], pr=1, target="a")
         self.publish([bug("PRE_EXISTING", "both")], pr=2, revision="x", target="a")
-        self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "WARNING")
+        records.record_merge(self.ci, 1, "a", "b")
+        self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "PASS")
 
     def test_unchecked_branch_commits_cannot_resolve_bugs(self):
         first = self.publish([bug()])
@@ -174,24 +301,25 @@ class BugRecordsTest(unittest.TestCase):
         result = self.publish([], base="docs", revision="y", pr=2, target="docs")
         self.assertEqual(result["verdict"], "WARNING")
 
-    def test_late_base_evidence_reaches_descendants_unless_fixed(self):
+    def test_late_unmerged_evidence_cannot_reach_descendants(self):
         self.publish([])
         self.publish([], base="b", revision="c")
         self.publish([bug("PRE_EXISTING", "both")], pr=1, target="a", revision="x")
         for base in ("b", "c", "docs"):
-            self.assertEqual(self.publish([], base=base, revision="p-" + base, pr=2, target=base)["verdict"], "WARNING")
-        self.publish([], base="c", revision="d", fixed=FIXED)
+            self.assertEqual(self.publish([], base=base, revision="p-" + base, pr=2, target=base)["verdict"], "PASS")
+        self.assertEqual(self.publish([], base="c", revision="d")["verdict"], "PASS")
         self.assertEqual(self.publish([], base="d", revision="e")["verdict"], "PASS")
 
     def test_incomplete_reproduction_supersedes_a_previous_fix(self):
         self.publish([bug()], base="z", revision="a")
         self.publish([], fixed=FIXED)
         self.publish([bug()], incomplete=True)
-        self.assertEqual(self.publish([])["verdict"], "WARNING")
+        self.assertEqual(self.publish([])["verdict"], "FAIL")
         self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "WARNING")
 
     def test_no_failure_outcomes_agree(self):
         for i, proofs in enumerate([("new_only", "new_feature"), ("new_feature", "new_only")]):
+            self.ci = self.root / f"history-{i}"
             for proof in proofs:
                 result = self.publish([bug(proof=proof)], base=f"old-{i}", revision=f"new-{i}")
                 self.assertEqual(result["verdict"], "FAIL")
@@ -219,13 +347,14 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual(result["verdict"], "WARNING")
         self.assertEqual(len(result["bugs"]), 1)
 
-    def test_first_pr_can_establish_old_bug_before_any_branch_check(self):
+    def test_first_pr_cannot_establish_an_old_bug_for_the_branch(self):
         self.publish([bug("PRE_EXISTING", "both")], pr=1, target="a")
-        self.assertEqual(self.publish([], base="docs", revision="c", pr=2, target="docs")["verdict"], "WARNING")
+        self.assertEqual(self.publish([], base="docs", revision="c", pr=2, target="docs")["verdict"], "PASS")
 
     def test_new_baseline_evidence_on_skipped_commit_reaches_next_skipped_commit(self):
         self.publish([])
         self.publish([bug("PRE_EXISTING", "both")], base="docs", revision="x", pr=2, target="docs")
+        records.record_merge(self.ci, 2, "docs", "x")
         result = self.publish([], base="docs2", revision="y", pr=3, target="docs2")
         self.assertEqual(result["verdict"], "WARNING")
         self.assertEqual(self.publish([], base="docs2", revision="c", fixed=FIXED)["verdict"], "PASS")
@@ -240,11 +369,12 @@ class BugRecordsTest(unittest.TestCase):
 
     def test_incomplete_evidence_can_contradict_a_later_fix(self):
         self.publish([bug()], incomplete=True)
-        self.assertEqual(self.publish([], fixed=FIXED)["verdict"], "WARNING")
+        self.assertEqual(self.publish([], fixed=FIXED)["verdict"], "FAIL")
 
     def test_incomplete_pr_keeps_reproduced_base_observations(self):
         self.publish([bug("PRE_EXISTING", "both")], pr=1, target="a", incomplete=True)
-        self.assertEqual(self.publish([], pr=2, target="a", revision="x")["verdict"], "WARNING")
+        self.assertEqual(self.publish([], pr=2, target="a", revision="x")["verdict"], "PASS")
+        self.assertEqual(self.publish([], pr=1, target="a", revision="x")["verdict"], "FAIL")
 
     def test_incomplete_branch_reproduction_reaches_skipped_and_batched_checks(self):
         self.publish([])
@@ -269,7 +399,7 @@ class BugRecordsTest(unittest.TestCase):
                 self.assertEqual(len(first["bugs"]), 1)
                 self.assertEqual(first["bugs"][0]["test"]["name"], "handle(1,0)")
                 partial = self.publish([], revision="c", fixed=FIXED, **opts)
-                self.assertEqual(partial["verdict"], "WARNING")
+                self.assertEqual(partial["verdict"], "FAIL")
                 self.assertEqual(partial["bugs"][0]["id"], first["bugs"][0]["id"])
                 self.assertEqual(
                     records.prior(records.context(self.ci, "a", "c", 1, "a")), {"handle:zero": "handle(2,0)"}
@@ -279,7 +409,7 @@ class BugRecordsTest(unittest.TestCase):
     def test_one_report_can_fix_a_sibling_and_reproduce_another_input(self):
         old = bug("PRE_EXISTING", "both")
         other = bug("PRE_EXISTING", "both", name="handle(2,0)")
-        self.publish([old, other], pr=1, target="a")
+        self.publish([old, other], base="z", revision="a")
         result = self.publish([other], revision="c", pr=2, target="a", fixed=FIXED)
         self.assertEqual(result["verdict"], "WARNING")
         self.assertNotIn("warnings", result)
@@ -292,7 +422,7 @@ class BugRecordsTest(unittest.TestCase):
         result = self.publish(findings, pr=1, target="a")
         self.assertEqual(result["verdict"], "FAIL")
         self.assertEqual([b["test"] for b in result["bugs"]], [new["test"]])
-        self.assertEqual(records.prior(records.context(self.ci, "a", "x", 2, "a")), {"handle:zero": "handle(1,0)"})
+        self.assertEqual(records.prior(records.context(self.ci, "a", "x", 2, "a")), {})
         for text in (records.markdown({"bugs": findings}), (self.root / "run-1/bugs.md").read_text()):
             self.assertIn("INTRODUCED: 1", text)
             self.assertIn("PRE_EXISTING: 0", text)
@@ -330,34 +460,32 @@ class BugRecordsTest(unittest.TestCase):
 
     def test_matching_fix_replaces_an_earlier_inference_on_the_same_tree(self):
         self.publish([bug("UNKNOWN", "unverified")], pr=1, target="a")
-        self.publish([bug("PRE_EXISTING", "both")], revision="other", pr=2, target="a")
+        self.publish([bug("PRE_EXISTING", "both")], base="z", revision="a")
         self.assertEqual(self.publish([], pr=1, target="a", fixed=FIXED)["verdict"], "PASS")
         self.assertEqual(self.publish([], pr=1, target="a")["verdict"], "PASS")
-        self.assertEqual(self.publish([])["verdict"], "PASS")
+        self.assertEqual(self.publish([])["verdict"], "WARNING")
 
-    def test_new_inference_updates_report_not_the_required_test(self):
+    def test_new_inference_cannot_hide_an_unresolved_failure(self):
         opts = {"pr": 1, "target": "a"}
         first = self.publish([bug()], **opts)
         fresh = dict(
             bug("INTRODUCED", "unverified"), title="New location", detail="service.py:42 still divides by zero."
         )
         result = self.publish([fresh], revision="c", **opts)
-        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "FAIL")
         (finding,) = result["bugs"]
         self.assertEqual(finding["id"], first["bugs"][0]["id"])
         self.assertNotIn("test", finding)
-        for field in ("title", "detail", "origin"):
-            self.assertEqual(finding[field], fresh[field])
-            self.assertIn(fresh[field], (self.root / "run-2/bugs.md").read_text())
+        self.assertIn("handle(1,0)", finding["detail"])
         self.assertEqual(self.publish([], revision="d", fixed=FIXED, **opts)["verdict"], "PASS")
 
-    def test_retargeting_to_a_known_trigger_is_stable_on_first_check(self):
+    def test_retargeting_does_not_clear_a_pr_failure(self):
         self.publish([bug()], pr=1, target="a")
         self.publish([bug()], revision="main")
         for _ in range(2):
             result = self.publish([], base="main", revision="c", pr=1, target="main")
-            self.assertEqual(result["verdict"], "WARNING")
-            self.assertEqual(result["bugs"][0]["origin"], "PRE_EXISTING")
+            self.assertEqual(result["verdict"], "FAIL")
+            self.assertEqual(result["bugs"][0]["origin"], "UNKNOWN")
 
     def test_old_bug_reproduced_on_the_pr_is_not_just_an_inherited_warning(self):
         old = bug("PRE_EXISTING", "both")
@@ -365,7 +493,7 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([], pr=2, revision="other", target="a")
         self.publish([], fixed=FIXED)
         result = self.publish([], base="b", revision="next", pr=1, target="b", fixed=FIXED_TWO)
-        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "FAIL")
         self.assertEqual(self.publish([], base="b", revision="clean", pr=2, target="b")["verdict"], "PASS")
         self.assertEqual(self.publish([], base="b", revision="done", pr=1, target="b", fixed=FIXED)["verdict"], "PASS")
 
@@ -376,7 +504,7 @@ class BugRecordsTest(unittest.TestCase):
             self.publish([], base="b", revision=f"quiet-{pr}", pr=pr, target="b")
         self.publish([], base="b", revision="c", fixed=FIXED)
         result = self.publish([], base="c", revision="next", pr=1, target="c", fixed=FIXED_TWO)
-        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "FAIL")
         self.assertEqual(records.prior(records.context(self.ci, "c", "next", 1, "c")), {"handle:zero": "handle(1,0)"})
         self.assertEqual(self.publish([], base="c", revision="other", pr=2, target="c")["verdict"], "PASS")
 
@@ -385,7 +513,7 @@ class BugRecordsTest(unittest.TestCase):
         other = bug("PRE_EXISTING", "both")
         other["test"]["name"] = "handle(2,0)"
         self.publish([other], pr=1, target="a")
-        self.assertEqual(records.prior(records.context(self.ci, "a", "c", 2, "a")), {"handle:zero": "handle(2,0)"})
+        self.assertEqual(records.prior(records.context(self.ci, "a", "c", 2, "a")), {})
         other["origin"] = "INTRODUCED"
         other["test"]["old"] = "pass"
         result = self.publish([other], pr=1, target="a")
@@ -400,7 +528,7 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([other], pr=1, target="a")
         other_fix = {"handle:zero": {"name": "handle(2,0)", "new": "pass"}}
         result = self.publish([], revision="c", pr=1, target="a", fixed=other_fix)
-        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "FAIL")
         self.assertEqual(records.prior(records.context(self.ci, "a", "c", 1, "a")), {"handle:zero": "handle(1,0)"})
 
     def test_new_pr_head_can_fix_either_trigger_but_not_both(self):
@@ -411,7 +539,7 @@ class BugRecordsTest(unittest.TestCase):
                 self.assertEqual(first["verdict"], "FAIL")
                 revision = f"next-{pr}"
                 result = self.publish([], revision=revision, pr=pr, target="a", fixed=fixed)
-                self.assertEqual(result["verdict"], "WARNING")
+                self.assertEqual(result["verdict"], "FAIL" if fixed == FIXED_TWO else "WARNING")
                 self.assertEqual([b["id"] for b in result["bugs"]], [first["bugs"][0]["id"]])
                 self.assertNotIn("warnings", result)
                 ci = records.context(self.ci, "a", revision, pr, "a")
@@ -424,11 +552,11 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([bug(name="handle(2,0)")], **opts)
         result = self.publish([], fixed=FIXED, **opts)
         self.assertEqual(result["verdict"], "FAIL")
-        self.assertNotIn("warnings", result)
-        self.assertEqual([b["test"]["name"] for b in result["bugs"]], ["handle(2,0)"])
+        self.assertIn("Conflicting", result["warnings"][0])
+        self.assertEqual([b["test"]["name"] for b in result["bugs"]], ["handle(1,0)"])
         self.assertEqual(self.publish([], **opts)["verdict"], "FAIL")
-        self.assertEqual(self.publish([], fixed=FIXED_TWO, **opts)["verdict"], "WARNING")
-        self.assertEqual(self.publish([], **opts)["verdict"], "WARNING")
+        self.assertEqual(self.publish([], fixed=FIXED_TWO, **opts)["verdict"], "FAIL")
+        self.assertEqual(self.publish([], **opts)["verdict"], "FAIL")
 
     def test_one_push_can_close_all_known_triggers(self):
         self.publish([bug()], pr=1, target="a")
@@ -443,16 +571,18 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([bug()])
         self.publish([], base="b", revision="c", fixed=FIXED)
         other = bug("PRE_EXISTING", "both", name="handle(2,0)")
-        self.publish([other], base="b", revision="late", pr=1, target="b")
-        self.assertEqual(self.publish([], base="c", revision="d")["verdict"], "WARNING")
+        self.publish([other], base="c", revision="late", pr=1, target="c")
+        records.record_merge(self.ci, 1, "c", "late")
+        self.assertEqual(self.publish([], base="late", revision="d")["verdict"], "WARNING")
         self.assertEqual(records.prior(records.context(self.ci, "d", "e", None, None)), {"handle:zero": "handle(2,0)"})
         self.assertEqual(self.publish([], base="d", revision="e", fixed=FIXED_TWO)["verdict"], "PASS")
 
     def test_skipped_and_merged_triggers_remain_independent(self):
         self.publish([])
         self.publish([bug("PRE_EXISTING", "both")], base="docs", revision="x", pr=1, target="docs")
-        self.publish([bug(name="handle(2,0)")], base="b", revision="y", pr=2, target="b")
-        self.publish([], base="b", revision="y")
+        records.record_merge(self.ci, 1, "docs", "x")
+        self.publish([bug(name="handle(2,0)")], base="x", revision="y", pr=2, target="x")
+        records.record_merge(self.ci, 2, "x", "y")
         result = self.publish([], base="docs2", revision="z", fixed=FIXED)
         self.assertEqual(result["verdict"], "WARNING")
         self.assertNotIn("warnings", result)
@@ -461,7 +591,7 @@ class BugRecordsTest(unittest.TestCase):
     def test_incompatible_prototype_journal_cannot_silently_pass(self):
         self.ci.mkdir()
         with sqlite3.connect(self.ci / "bugs.sqlite3") as db:
-            records._init(db)
+            db.execute("CREATE TABLE snapshots (scope TEXT PRIMARY KEY, records TEXT)")
             records._store(db, "branch", {"handle:zero": {"title": "Crash", "trigger": "handle(1,0)"}})
         with self.assertRaisesRegex(ValueError, "incompatible"):
             self.publish([], base="docs", revision="head", pr=1, target="docs")
@@ -476,7 +606,7 @@ class BugRecordsTest(unittest.TestCase):
 
     def test_late_reproduction_supplies_the_trigger_for_an_inferred_warning(self):
         self.publish([bug("UNKNOWN", "unverified")], pr=1, target="a")
-        self.publish([bug("PRE_EXISTING", "both")], pr=2, target="a", revision="x")
+        self.publish([bug("PRE_EXISTING", "both")], base="z", revision="a")
         ci = records.context(self.ci, "a", "b", 1, "a")
         self.assertIn('["handle:zero", "handle(1,0)"]', records.hints(ci, "", self.root))
         self.assertEqual(self.publish([], revision="c", pr=1, target="a", fixed=FIXED)["verdict"], "PASS")
@@ -486,16 +616,16 @@ class BugRecordsTest(unittest.TestCase):
         for finding in (bug(), bug("PRE_EXISTING", "both")):
             finding["test"]["name"] = "handle(2,0)"
             result = self.publish([finding], pr=1, target="a")
-        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "FAIL")
         other_fix = {"handle:zero": {"name": "handle(2,0)", "new": "pass"}}
         result = self.publish([], revision="c", pr=1, target="a", fixed=other_fix)
         self.assertEqual(result["verdict"], "WARNING")
 
-    def test_batch_includes_evidence_from_skipped_intermediate_revision(self):
+    def test_batch_ignores_unmerged_pr_against_skipped_revision(self):
         self.publish([])
         self.publish([bug("PRE_EXISTING", "both")], base="docs", revision="x", pr=1, target="docs")
-        self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "WARNING")
-        self.assertEqual(self.publish([], base="c", revision="d")["verdict"], "WARNING")
+        self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "PASS")
+        self.assertEqual(self.publish([], base="c", revision="d")["verdict"], "PASS")
 
     def test_no_tlc_evidence_cannot_close_or_pass(self):
         self.publish([bug()])
@@ -509,6 +639,7 @@ class BugRecordsTest(unittest.TestCase):
     def test_inherited_pr_warning_survives_promotion_of_new_head(self):
         self.publish([bug()], pr=1, target="a")
         self.publish([], revision="c", pr=1, target="a")
+        records.record_merge(self.ci, 1, "a", "c")
         self.assertEqual(self.publish([], revision="c")["verdict"], "WARNING")
         self.assertEqual(self.publish([], base="c", revision="d")["verdict"], "WARNING")
 
@@ -521,18 +652,19 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual(self.publish([], base="stack", revision="d")["verdict"], "WARNING")
         self.assertEqual(self.publish([], base="d", revision="e", fixed=FIXED)["verdict"], "PASS")
 
-    def test_late_evidence_on_a_skipped_pr_tree_reaches_later_skips(self):
+    def test_unmerged_evidence_on_a_skipped_pr_tree_stays_private(self):
         self.publish([], revision="stack", pr=1, target="a")
         self.publish([])
         self.publish([bug("PRE_EXISTING", "both")], base="stack", revision="other", pr=2, target="stack")
         result = self.publish([], base="docs", revision="later", pr=3, target="docs")
-        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "PASS")
 
     def test_interrupted_revert_keeps_both_branch_and_revert_evidence(self):
         self.publish([])
         self.publish([bug("UNKNOWN", "unverified", key="existing")], base="b", revision="c")
         self.publish([bug()], base="c", revision="b", pr=1, target="c")
-        records.begin(self.root, records.context(self.ci, "c", "b", None, None))
+        records.record_merge(self.ci, 1, "c", "b")
+        records.begin(self.root, records.context(self.ci, "b", "new", None, None))
         for source in ("b", "docs"):
             result = self.publish([], base=source, revision=f"next-{source}", pr=2, target=source)
             self.assertEqual(result["verdict"], "WARNING")
@@ -548,18 +680,19 @@ class BugRecordsTest(unittest.TestCase):
                 for _ in range(2):
                     result = self.publish([])
                     self.assertEqual(result["verdict"], "WARNING")
-                    self.assertEqual(result["bugs"][0]["origin"], "UNKNOWN")
+                    self.assertNotEqual(result["bugs"][0]["origin"], "PRE_EXISTING")
                 self.assertEqual(self.publish([], revision="other", pr=1, target="a")["verdict"], "PASS")
 
     def test_branch_interruption_before_publication_keeps_known_pr_evidence(self):
         self.publish([])
         self.publish([bug(key="unrelated")], base="b", revision="unmerged", pr=2, target="b")
         first = self.publish([bug()], base="b", revision="merged", pr=1, target="b")
-        records.begin(self.root, records.context(self.ci, "b", "merged", None, None))
+        records.record_merge(self.ci, 1, "b", "merged")
+        records.begin(self.root, records.context(self.ci, "merged", "next", None, None))
         with sqlite3.connect(self.ci / "bugs.sqlite3") as db:
-            self.assertEqual(records._load(db, "branch-tip"), "rev:b")
+            self.assertEqual(records._load(db, "branch-tip"), "rev:merged")
         self.assertEqual(self.publish([], base="b", revision="other", pr=3, target="b")["verdict"], "PASS")
-        for opts in (dict(base="docs", revision="next", pr=4, target="docs"), dict(base="b", revision="batch")):
+        for opts in (dict(base="docs", revision="next", pr=4, target="docs"), dict(base="merged", revision="batch")):
             result = self.publish([], **opts)
             self.assertEqual(result["verdict"], "WARNING")
             self.assertEqual([b["id"] for b in result["bugs"]], [first["bugs"][0]["id"]])
@@ -570,23 +703,24 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([bug(key="unrelated")], base="b", revision="unmerged", pr=2, target="b")
         first = self.publish([bug()], base="b", revision="p", pr=1, target="b")
         self.publish([], base="b", revision="q", pr=1, target="b")
-        result = self.publish([], base="b", revision="q", fixed=FIXED, incomplete=True)
+        records.record_merge(self.ci, 1, "b", "q")
+        result = self.publish([], base="q", revision="later", fixed=FIXED, incomplete=True)
         self.assertEqual(result["verdict"], "INCOMPLETE")
         self.assertEqual(self.publish([], base="b", revision="other", pr=3, target="b")["verdict"], "PASS")
         for base in ("docs", "docs2"):
             result = self.publish([], base=base, revision="p-" + base, pr=4, target=base)
             self.assertEqual(result["verdict"], "WARNING")
             self.assertEqual([b["id"] for b in result["bugs"]], [first["bugs"][0]["id"]])
-        self.assertEqual(self.publish([], base="b", revision="batch")["verdict"], "WARNING")
+        self.assertEqual(self.publish([], base="q", revision="batch")["verdict"], "WARNING")
         self.assertEqual(self.publish([], base="batch", revision="done", fixed=FIXED)["verdict"], "PASS")
 
-    def test_incomplete_branch_keeps_direct_pr_failure_for_skipped_base(self):
+    def test_incomplete_branch_does_not_import_unmerged_pr_failure(self):
         self.publish([bug()], pr=1, target="a")
         ci = records.context(self.ci, "a", "b", None, None)
         records.begin(self.root, ci)
         result = records.publish(self.root, ci, {"bugs": [], "fixed": FIXED}, review=True, tlc_incomplete=True)
-        self.assertEqual(result["verdict"], "FAIL")
-        self.assertEqual(self.publish([], base="docs", revision="next", pr=2, target="docs")["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "INCOMPLETE")
+        self.assertEqual(self.publish([], base="docs", revision="next", pr=2, target="docs")["verdict"], "PASS")
 
     def test_incomplete_branch_revert_carries_warnings_without_moving_the_tip(self):
         self.publish([bug("UNKNOWN", "unverified")])
@@ -607,13 +741,13 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual([b["id"] for b in result["bugs"]], [first["bugs"][0]["id"]])
         with sqlite3.connect(self.ci / "bugs.sqlite3") as db:
             self.assertEqual(records._load(db, "branch-tip"), "rev:docs")
-            self.assertEqual(records._load(db, "parent:rev:docs"), {"revision": "rev:b"})
+            self.assertEqual(list(records._load(db, "rev:docs")), ["handle:zero"])
 
     def test_revert_reopens_the_affected_trigger_but_keeps_later_evidence(self):
         self.publish([bug()])
         self.publish([], base="b", revision="c", fixed=FIXED)
         self.publish([bug(name="handle(2,0)")], base="c", revision="d")
-        self.assertEqual(self.publish([], base="d", revision="b")["verdict"], "WARNING")
+        self.assertEqual(self.publish([], base="d", revision="b")["verdict"], "FAIL")
         result = self.publish([], base="b", revision="e", fixed=FIXED)
         self.assertEqual(result["verdict"], "WARNING")
         self.assertNotIn("warnings", result)
@@ -694,7 +828,7 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual(self.publish([], base="c", revision="d")["verdict"], "WARNING")
 
     def test_fix_only_closes_the_affected_revision(self):
-        self.publish([bug("PRE_EXISTING", "both")], pr=9, revision="baseline-observation", target="a")
+        self.publish([bug("PRE_EXISTING", "both")], base="z", revision="a")
         for kwargs in ({"pr": 3, "target": "a"}, {}):
             self.assertEqual(self.publish([], fixed=FIXED, **kwargs)["verdict"], "PASS")
             self.assertEqual(self.publish([], **kwargs)["verdict"], "PASS")
@@ -713,8 +847,8 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual(self.publish([], base="c", revision="d", fixed=FIXED)["verdict"], "WARNING")
         self.assertEqual(self.publish([], base="d", revision="e", fixed=FIXED_TWO)["verdict"], "PASS")
 
-    def test_identical_revisions_never_fail(self):
-        self.assertEqual(self.publish([bug()], revision="a")["verdict"], "WARNING")
+    def test_first_report_blocks_even_when_revisions_are_identical(self):
+        self.assertEqual(self.publish([bug("PRE_EXISTING", "both")], revision="a")["verdict"], "FAIL")
 
     def test_reverting_an_unmerged_pr_to_its_base_does_not_taint_main(self):
         self.publish([bug()], pr=5, target="a")
@@ -725,7 +859,7 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([bug()], pr=5, target="a")
         self.publish([], revision="a", pr=5, target="a")
         self.assertEqual(self.publish([], revision="other", pr=6, target="a")["verdict"], "PASS")
-        self.assertEqual(self.publish([], revision="next", pr=5, target="a")["verdict"], "WARNING")
+        self.assertEqual(self.publish([], revision="next", pr=5, target="a")["verdict"], "FAIL")
         self.assertEqual(self.publish([], revision="final", pr=5, target="a", fixed=FIXED)["verdict"], "PASS")
 
     def test_empty_pr_cannot_add_an_inferred_bug_to_main(self):
@@ -733,13 +867,13 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual(result["verdict"], "WARNING")
         self.assertEqual(self.publish([], revision="other", pr=6, target="a")["verdict"], "PASS")
 
-    def test_identical_pr_can_prove_another_baseline_input_without_blame(self):
+    def test_identical_pr_cannot_publish_another_trigger_to_main(self):
         self.publish([bug()])
         other = bug("PRE_EXISTING", "both", name="handle(2,0)")
         result = self.publish([other], base="b", revision="b", pr=1, target="b")
-        self.assertEqual(result["verdict"], "WARNING")
-        self.assertEqual(self.publish([], base="b", revision="d", fixed=FIXED)["verdict"], "WARNING")
-        self.assertEqual(self.publish([], base="d", revision="e", fixed=FIXED_TWO)["verdict"], "PASS")
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual(self.publish([], base="b", revision="d", fixed=FIXED)["verdict"], "PASS")
+        self.assertEqual(self.publish([], base="d", revision="e")["verdict"], "PASS")
 
     def test_late_pr_cannot_reparent_an_already_checked_branch_tree(self):
         self.publish([bug()])
@@ -751,7 +885,7 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([])
         self.publish([bug("UNKNOWN", "unverified")], base="b", revision="a", pr=1, target="b")
         self.assertEqual(self.publish([], base="b", revision="c", pr=2, target="b")["verdict"], "PASS")
-        self.publish([], base="b", revision="a")
+        records.record_merge(self.ci, 1, "b", "a")
         self.assertEqual(self.publish([], base="a", revision="d", pr=3, target="a")["verdict"], "WARNING")
 
     @unittest.skipUnless(importlib.util.find_spec("jsonschema"), "install the project dependencies for schema checks")
@@ -789,8 +923,8 @@ class BugRecordsTest(unittest.TestCase):
         records.begin(self.root, branch)
         self.publish([bug("PRE_EXISTING", "both")], base="b", revision="p", pr=1, target="b")
         result = records.publish(self.root, branch, {"bugs": []}, review=False)
-        self.assertEqual(result["verdict"], "WARNING")
-        self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "PASS")
 
     def test_superseded_attempt_cannot_publish_a_second_verdict(self):
         ci = records.context(self.ci, "a", "b", None, None)
@@ -814,20 +948,20 @@ class BugRecordsTest(unittest.TestCase):
 
     def test_cannot_silently_clear_a_failure_for_identical_code(self):
         self.publish([bug()], pr=1, target="a")
-        self.assertEqual(self.publish([], pr=1, target="a", fixed=FIXED)["verdict"], "WARNING")
-        self.assertEqual(self.publish([], pr=1, target="a")["verdict"], "WARNING")
+        self.assertEqual(self.publish([], pr=1, target="a", fixed=FIXED)["verdict"], "FAIL")
+        self.assertEqual(self.publish([], pr=1, target="a")["verdict"], "FAIL")
         self.assertEqual(self.publish([], revision="c", pr=1, target="a", fixed=FIXED)["verdict"], "PASS")
 
-    def test_shared_base_disagreement_is_not_a_new_regression(self):
+    def test_shared_base_does_not_mix_evidence_across_prs(self):
         self.publish([bug("PRE_EXISTING", "both")], pr=1, target="a")
         result = self.publish([bug()], pr=2, revision="c", target="a")
-        self.assertEqual(result["verdict"], "WARNING")
-        self.assertEqual(result["bugs"][0]["origin"], "UNKNOWN")
-        self.assertEqual(self.publish([bug()], base="b", revision="d")["verdict"], "WARNING")
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual(result["bugs"][0]["origin"], "INTRODUCED")
+        self.assertEqual(self.publish([bug()], base="b", revision="d")["verdict"], "FAIL")
 
     def test_same_code_cannot_fix_a_reproduced_baseline_bug(self):
         self.publish([bug("PRE_EXISTING", "both")])
-        self.assertEqual(self.publish([], fixed=FIXED)["verdict"], "WARNING")
+        self.assertEqual(self.publish([], fixed=FIXED)["verdict"], "FAIL")
         self.assertEqual(self.publish([], base="b", revision="c")["verdict"], "WARNING")
 
     def test_failed_commit_does_not_publish_a_verdict(self):
@@ -860,6 +994,8 @@ class BugRecordsTest(unittest.TestCase):
             {"bugs": [dict(bug(), test={"name": "test", "old": "pass", "new": "error"})]},
             {"bugs": [bug()], "fixed": FIXED},
             {"bugs": [dict(bug(), effect="fail")]},
+            {"bugs": [dict(bug(), reported_before=True)]},
+            {"bugs": [dict(bug(), match="known")]},
         ]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 records.parse(json.dumps(value))
