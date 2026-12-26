@@ -14,6 +14,7 @@ Compare old-source/ and new-source/, using update.patch if present. Label each c
 
 Give a short reason with evidence from the two revisions, or say what is missing. Say what you inferred from the code. Only claim a test ran if you ran it or have an explicit test result. A description of the failure alone is not a test result. A new TLC violation alone does not show that the update caused the bug.
 
+<!-- markdown-format -->
 Count each root cause once, even when several properties fail. Exclude model mistakes, property mistakes and gaps in checking. Keep the first-line status required by your step.
 
 - For BUGS, reassess the findings in known.md together with your own. Give counts for all four origins just below the status.

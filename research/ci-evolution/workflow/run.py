@@ -8,10 +8,12 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
+import bug_records
 import checking
 import cost
 
@@ -60,7 +62,7 @@ def copy_input(src, dst):
         shutil.copyfile(src, dst)
 
 
-def prepare(case, run, config, model, review=False):
+def prepare(case, run, config, model, review=False, ci=None):
     for path in ("old-source", "new-source", "spec/base.tla", "model-scope.md"):
         if not (case / path).exists():
             raise ValueError(f"Missing input: {case / path}")
@@ -77,6 +79,12 @@ def prepare(case, run, config, model, review=False):
             "Expected model and checks in the config, optionally actions, properties, checking, bugs and prompts"
         )
     state = {"model": model, "config": cfg, "sessions": {}, "turns": [], "reports": {}, "checks": {}}
+    if ci:
+        if "bugs" not in cfg or "bugs" in cfg["prompts"]:
+            raise ValueError("CI needs the standard final bugs step")
+        if any(Path(ci["directory"]).is_relative_to(root) for root in (case, run)):
+            raise ValueError("Keep --ci-dir outside the case and run directories")
+        state["ci"] = ci
     state["round3_enabled"] = review or "checking" in cfg
     if state["round3_enabled"] and not Path(os.getenv("TLA2TOOLS", "")).is_file():
         raise ValueError("The TLC review requires TLA2TOOLS pointing to a local jar")
@@ -93,11 +101,23 @@ def prepare(case, run, config, model, review=False):
             or not all(isinstance(s, str) for s in command)
         ):
             raise ValueError(f"Expected a named command argument list for {name}")
-    run.mkdir(mode=0o700, parents=True, exist_ok=False)
+    # A busy journal must not consume the caller's fresh output path.
+    with bug_records.starting(ci) as db:
+        run.mkdir(mode=0o700, parents=True, exist_ok=False)
+        if ci:
+            bug_records.begin(run, ci, db=db)
     for role in prompts:
         skills = [(config.parent / path).read_text() for path in cfg[role]]
         text = (HERE / cfg["prompts"].get(role, f"{role}.md")).read_text()
-        (run / f"{role}.prompt.md").write_text("\n\n".join([text, *skills]))
+        marker = "<!-- markdown-format -->\n"
+        if ci and role == "bugs":
+            origin = (HERE / "skills/bug-origin.md").read_text()
+            if marker not in text or marker not in origin:
+                raise ValueError("Missing final report instructions")
+            skills = [s for s in skills if s != origin]
+            text = text.partition(marker)[0].rstrip()
+            skills.extend([origin.partition(marker)[0].rstrip(), (HERE / "ci-bugs.md").read_text()])
+        (run / f"{role}.prompt.md").write_text("\n\n".join([text, *skills]).replace(marker, ""))
     inputs = run / "inputs"
     inputs.mkdir()
     for name in ("old-source", "new-source", "model-scope.md"):
@@ -127,6 +147,8 @@ def copy_suite(src, dst):
 def protected(work):
     """Fingerprint the inputs that a step must leave alone. Everything else is free to use."""
     names = [*INPUTS, "known.md"]
+    if work.name.startswith("bugs-") and (work / "prior.json").exists():
+        names.append("prior.json")
     if work.name.startswith("checking-"):
         names += ["tools", "tlc", "observer.py", "history.py"]
     roots = [work / name for name in names]
@@ -410,8 +432,14 @@ def validate(run, state):
         ]
         log = folder / f"{name}.log"
         with log.open("w") as stream:
-            result = subprocess.run(cmd, cwd=spec, stdout=stream, stderr=subprocess.STDOUT, env=env)
-        failed = result.returncode != 0
+            try:
+                result = subprocess.run(cmd, cwd=spec, stdout=stream, stderr=subprocess.STDOUT, env=env)
+                failed = result.returncode != 0
+            except OSError as error:
+                if not state.get("ci") or name not in state["config"]["checks"]:
+                    raise
+                print(error, file=stream)
+                failed = True
         if name.startswith("sany-"):
             output = log.read_text(errors="replace")
             failed |= (
@@ -460,11 +488,19 @@ def find_bugs(run, state):
     if new:
         reports = [(role, path) for role, path in state["reports"].items() if role != "bugs"]
         known = [f"# {role}\n\n{(run / path).read_text()}" for role, path in reports]
+        if ci := state.get("ci"):
+            known.append(bug_records.hints(ci, "\n".join(known), work))
         (work / "known.md").write_text("\n".join(known))
     edit(run, state, "bugs", workspace=work)
+    if state.get("ci"):
+        try:
+            state["ci_report"] = bug_records.parse((work / "report.md").read_text())
+        except ValueError as error:
+            raise RejectedResult(str(error)) from error
     hand_back(run, work)
-    shutil.copyfile(work / "report.md", run / "bugs.md")
-    print("Bugs:", run / "bugs.md")
+    if not state.get("ci"):
+        shutil.copyfile(work / "report.md", run / "bugs.md")
+        print("Bugs:", run / "bugs.md")
 
 
 def plan(state, first, feedback=None):
@@ -499,6 +535,23 @@ def needs_review(run, state):
     )
 
 
+def publish_ci(run, state):
+    failed = {name for name, status in state["checks"].items() if status == "failed"}
+    optional = failed.intersection(state["config"]["checks"])
+    result = bug_records.publish(
+        run,
+        state["ci"],
+        state["ci_report"],
+        review=bool(state.get("round3", {}).get("review")),
+        incomplete=bool(failed - optional),
+        tlc_incomplete=state.get("round3", {}).get("incomplete", False),
+        failed_checks=sorted(optional),
+    )
+    state["reports"]["bugs"] = "bugs.md"
+    del state["ci_report"]
+    return result["verdict"] != "PASS"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -507,6 +560,11 @@ def main(argv=None):
     start.add_argument("run", type=Path)
     start.add_argument("--config", type=Path, default=HERE / "default.json")
     start.add_argument("--model")
+    start.add_argument("--ci-dir", type=Path, help="Persistent bug history for one target branch")
+    start.add_argument("--base", help="Revision in old-source/")
+    start.add_argument("--revision", help="Revision in new-source/")
+    start.add_argument("--pr", type=int, help="PR number (omit for a target branch update)")
+    start.add_argument("--pr-base", help="Actual target branch revision of the PR")
     start.add_argument("--round3", action="store_true", help="Add the TLC review if the config does not list it")
     start.add_argument("--agent", choices=["claude-code"], help="Run every step through this Specular adapter")
     start.add_argument("--effort", help="Reasoning effort for --agent (default: high)")
@@ -530,8 +588,9 @@ def main(argv=None):
         elif args.effort or args.claude_alias:
             parser.error("--effort and --claude-alias require --agent")
         try:
-            state = prepare(args.case.resolve(), run, args.config.resolve(), args.model, args.round3)
-        except (OSError, ValueError) as error:
+            ci = bug_records.context(args.ci_dir, args.base, args.revision, args.pr, args.pr_base)
+            state = prepare(args.case.resolve(), run, args.config.resolve(), args.model, args.round3, ci)
+        except (OSError, ValueError, sqlite3.Error) as error:
             parser.error(str(error))
         if args.agent:
             state.update(agent=args.agent, effort=args.effort or "high", claude_alias=args.claude_alias)
@@ -562,6 +621,13 @@ def main(argv=None):
         if args.action in ("start", "repair"):
             state["checks"] = {}
             state.pop("round3", None)
+        if state.get("ci") and args.action in ("check", "repair"):
+            try:
+                bug_records.begin(run, state["ci"], recheck=True)
+                state["checks"] = {}
+                save(run, state)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                parser.error(str(error))
         if jar := os.getenv("TLA2TOOLS"):
             state["tla2tools"] = str(Path(jar).resolve())
         if state.get("round3_enabled") and not Path(state.get("tla2tools") or "").is_file():
@@ -573,8 +639,9 @@ def execute(run, state, fresh_context=False):
     try:
         reopen(run, state, fresh_context)
         run_steps(run, state)
-        state["status"] = "needs_review" if needs_review(run, state) else "completed"
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        review = publish_ci(run, state) if state.get("ci") else needs_review(run, state)
+        state["status"] = "needs_review" if review else "completed"
+    except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as error:
         state["status"] = "failed"
         if isinstance(error, RejectedResult):
             state["step"].update(done=False, problem=str(error))
