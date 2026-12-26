@@ -283,6 +283,181 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual((self.out / "bugs.md").read_text().strip(), self.report)
         self.assertNotIn("# bugs", (self.out / "bugs-06/known.md").read_text())
 
+    def test_ci_bug_result_is_separate_from_the_workflow_status(self):
+        self.tested = "tested"
+        self.report = json.dumps(
+            {
+                "bugs": [
+                    {
+                        "key": "retry:duplicate",
+                        "title": "Applied twice",
+                        "origin": "INTRODUCED",
+                        "detail": "retry.py:2, inferred from the diff.",
+                    }
+                ]
+            }
+        )
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(self.run_all(None, *args), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(len(self.calls), 4)
+        prompt = (self.out / "bugs.prompt.md").read_text()
+        self.assertEqual(prompt.count("name: bug-origin"), 1)
+        self.assertIn("Return only JSON", prompt)
+        self.assertNotIn("## The list", prompt)
+        self.assertNotIn("Keep the first-line status", prompt)
+        self.assertIn("INTRODUCED: 1", (self.out / "bugs.md").read_text())
+        self.report = "NO BUGS"
+        with self.assertRaises(SystemExit):
+            self.run_all(None, "check", str(self.out))
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
+
+    def test_recheck_retains_review_status_and_invalidates_stale_results(self):
+        self.tested = "tested"
+        self.report = json.dumps(
+            {"bugs": [{"key": "x", "title": "Retry", "origin": "UNKNOWN", "detail": "Maybe a race."}]}
+        )
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(self.run_all(None, *args), 2)
+        self.report = '{"bugs":[]}'
+        self.assertEqual(self.run_all(None, "check", str(self.out)), 2)
+        self.assertIn("Retry", (self.out / "bugs.md").read_text())
+        self.assertEqual(json.loads((self.out / "run.json").read_text())["reports"]["bugs"], "bugs.md")
+        with patch.dict(os.environ, TLA2TOOLS=str(self.root / "missing.jar")), self.assertRaises(SystemExit):
+            run.main(["check", str(self.out)])
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
+
+    def test_stale_branch_check_and_repair_preserve_newer_warnings(self):
+        def start(out, base, revision, *extra):
+            args = [*self.start[:2], str(out), "--ci-dir", str(self.root / "ci")]
+            return self.run_all(None, *args, "--base", base, "--revision", revision, *extra)
+
+        self.tested = "tested"
+        self.report = '{"bugs":[]}'
+        self.assertEqual(start(self.out, "a", "b"), 0)
+        self.report = '{"bugs":[{"key":"x","title":"Retry","origin":"UNKNOWN","detail":"Possible race."}]}'
+        self.assertEqual(start(self.root / "newer", "b", "c"), 2)
+
+        self.report = '{"bugs":[]}'
+        self.calls.clear()
+        files = [self.out / name for name in ("run.json", "ci-bugs.json", "bugs.md")]
+        previous = [path.read_bytes() for path in files]
+        for command in (["check", str(self.out)], ["repair", str(self.out), "model", "try again"]):
+            with self.subTest(command=command):
+                with patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit):
+                    self.run_all(None, *command)
+                self.assertIn("outdated branch run", err.getvalue())
+                self.assertEqual(self.calls, [])
+                self.assertEqual([path.read_bytes() for path in files], previous)
+
+        pr = self.root / "pr"
+        self.assertEqual(start(pr, "d", "head", "--pr", "1", "--pr-base", "d"), 2)
+        result = json.loads((pr / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["bugs"][0]["title"], "Retry")
+
+    def test_latest_branch_recheck_can_restart_after_interrupted_save(self):
+        self.tested = "tested"
+        self.report = '{"bugs":[]}'
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(self.run_all(None, *args), 0)
+        with patch.object(run, "save", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_all(None, "check", str(self.out))
+        self.assertEqual(self.run_all(None, "check", str(self.out)), 0)
+
+    def test_failed_optional_check_does_not_hide_real_regression(self):
+        cfg = {"model": [], "bugs": [], "checks": {"custom": ["false"]}}
+        self.editors.write_text(json.dumps(cfg))
+        args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.report = '{"bugs":[]}'
+        self.assertEqual(run.main(args), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertIn("custom", result["warnings"][0])
+        self.report = json.dumps(
+            {
+                "bugs": [
+                    {
+                        "key": "x",
+                        "title": "Retry",
+                        "origin": "INTRODUCED",
+                        "detail": "Two writes",
+                        "test": {"name": "retry()", "old": "pass", "new": "reproduced"},
+                    }
+                ]
+            }
+        )
+        self.assertEqual(run.main(["repair", str(self.out), "model", "fix"]), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertIn("custom", result["warnings"][0])
+        with patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")):
+            self.assertEqual(run.main(["repair", str(self.out), "model", "fix"]), 2)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
+
+    def test_unavailable_optional_tool_warns_in_ci(self):
+        self.editors.write_text(
+            json.dumps({"model": [], "bugs": [], "checks": {"custom": [str(self.root / "missing")]}})
+        )
+        self.report = '{"bugs":[]}'
+        args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(run.main(args), 2)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "WARNING")
+        self.assertIn("missing", (self.out / "checks-02/custom.log").read_text())
+
+    def test_missing_tlc_evidence_does_not_hide_reproduced_regression(self):
+        self.tested = "tested"
+        self.report = json.dumps(
+            {
+                "bugs": [
+                    {
+                        "key": "retry:twice",
+                        "origin": "INTRODUCED",
+                        "title": "Retry applied twice",
+                        "detail": "retry.py:2",
+                        "test": {"name": "retry()", "old": "pass", "new": "reproduced"},
+                    }
+                ]
+            }
+        )
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        with (
+            patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")),
+            patch.object(run.checking, "install", return_value="stub"),
+            patch.object(run.checking, "inventory"),
+            patch.object(run.checking, "finalize", return_value={"review": ["No TLC calls"], "incomplete": True}),
+            patch.object(run, "validate"),
+        ):
+            self.assertEqual(run.main(args), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertIn("TLC", " ".join(result["warnings"]))
+        self.assertIn("Retry applied twice", (self.out / "bugs.md").read_text())
+        self.report = '{"bugs":[]}'
+        self.assertEqual(self.run_all(None, "check", str(self.out)), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual(result["bugs"][0]["title"], "Retry applied twice")
+
+    def test_ci_requires_final_bug_report_and_separate_history(self):
+        for config, directory in [("three-steps.json", self.root / "ci"), ("default.json", self.case / "ci")]:
+            ci = run.bug_records.context(directory, "a", "b", None, None)
+            with self.assertRaises(ValueError):
+                run.prepare(self.case, self.out, run.HERE / config, None, ci=ci)
+        self.assertEqual(self.calls, [])
+
+    def test_ci_recheck_does_not_inherit_a_removed_validation(self):
+        self.tested = "tested"
+        self.report = '{"bugs":[]}'
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(self.run_all(None, *args), 0)
+        state = json.loads((self.out / "run.json").read_text())
+        state.update(status="needs_review", checks={"sany-Update": "failed"})
+        (self.out / "run.json").write_text(json.dumps(state))
+        self.assertEqual(self.run_all(None, "check", str(self.out)), 0)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "PASS")
+
     def test_other_configs(self):
         self.tested = "tested"
         for name, steps in (

@@ -243,6 +243,14 @@ class TlcTest(unittest.TestCase):
         self.assertTrue(ev["timed_out"])
         self.assertEqual(ev["scenarios"]["both"]["status"], "UNVERIFIED")
         self.assertIn("First", checking.finalize(self.w, "CHECKED")["violations"])
+        self.assertFalse(checking.finalize(self.w, "CHECKED")["incomplete"])
+
+    def test_only_timeout_is_incomplete_until_a_candidate_run_finishes(self):
+        self.assertTrue(checking.finalize(self.w, "CHECKED")["incomplete"])
+        self.call(extra=["--seconds", "0.001"], rc=124)
+        self.assertTrue(checking.finalize(self.w, "CHECKED")["incomplete"])
+        self.call()
+        self.assertFalse(checking.finalize(self.w, "CHECKED")["incomplete"])
 
     def test_long_runs_and_workers_are_allowed(self):
         self.call(extra=["--seconds", "900", "-workers", "2"], watch=False)
@@ -252,7 +260,9 @@ class TlcTest(unittest.TestCase):
         self.assertNotIn("budget", (self.w / "tlc").read_text().lower())
 
     def test_invalid_monitor_and_no_false_merge(self):
-        for expr in ("x = 2", "123", "x = 1"):
+        self.call(body="same :: First :: 123\n", rc=12)
+        self.assertTrue(checking.finalize(self.w, "CHECKED")["incomplete"])
+        for expr in ("x = 2", "x = 1"):
             self.call(body="same :: First :: " + expr + "\n", rc=12)
         data = history(self.w / ".runs")
         self.assertEqual(len(data["groups"]), 3)

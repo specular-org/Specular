@@ -129,6 +129,14 @@ def finalize(work, text):
     if failed or violations:
         review.append("Property violations need review")
     return dict(
+        incomplete=any(not c["result"] for c in calls)
+        or not any(
+            c["candidate"]
+            and not c["evidence"].get("invalid")
+            and not c["result"].get("error")
+            and not c["result"].get("timeout")
+            for c in calls
+        ),
         calls=len(calls),
         seconds=round(sum(c["result"].get("seconds", 0) for c in calls), 3),
         definitions=len(groups),

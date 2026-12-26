@@ -52,6 +52,26 @@ All three configurations use [bug origin](skills/bug-origin.md) to give prelimin
 
 For example, if a more detailed model reveals a race that both code revisions allow, the race is `PRE_EXISTING`. Check the reason on each finding: the agent can infer the origin from source code without running both versions. The labels do not change the review status or exit code.
 
+## Save findings for CI
+
+For a PR, give the default workflow a private history directory per repository and target branch:
+
+```sh
+python3 run.py start case run-17 --ci-dir /data/my-project/main \
+  --base "$OLD" --revision "$NEW" --pr 17 --pr-base "$TARGET"
+```
+
+Use consistent, immutable IDs for the old source, new source and actual PR target. Omit both PR flags for a branch update. The caller must serialize checks for the same target branch and reject stale events. Only the latest branch run can be checked or repaired again. Without these flags, the workflow still produces its usual Markdown report.
+
+Read [`ci-bugs.json`](ci-bugs.schema.json) from the finished run. Verify the run, PR and revision IDs. The exit code signals whether the workflow needs review; it is not the verdict.
+
+- `FAIL`: an actual test reproduced a bug on the new code. The same input passed on the old code, or the feature did not exist there.
+- `WARNING`: older or uncertain findings remain, the tested base differs from the PR target, or a check needs review.
+- `PASS`: no unresolved findings or review flags.
+- `INCOMPLETE`: the run did not finish or the model failed to parse. Treat missing or invalid results as incomplete too. A TLC timeout cannot clear a finding or hide a reproduced regression.
+
+The final agent reports once. Python renders `bugs.md` and saves the evidence separately from the model in `bugs.sqlite3`. A PR finding stays with that PR and code revision even if it never merges. Only reproduction on the base can establish a bug there. A missing mention does not close a bug: each known failing input needs a matching pass or verified feature removal.
+
 ## Read the check, or run it again
 
 Read the latest `checking-NN/report.md`, `.runs/evidence.csv` and `.runs/report.json` inside the indicated directory. To check a finished run again, use the following command. The bug step follows if the config has one.
