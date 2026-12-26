@@ -39,6 +39,19 @@ Read **`bugs.md`** in the run directory first. For each bug it says what goes wr
 
 The run directory also holds the exact prompts, session IDs, command events and check logs. Keep it private. Exit 0 means the workflow completed. It makes no claim of model equivalence. Exit 2 on a completed run with `needs_review` indicates a listed bug, a failed check or a finding of the TLC review. Inspect `run.json` and the corresponding log.
 
+## What did this update break?
+
+The checking report gives preliminary counts of suspected code bugs. If the run includes bug hunting, use the counts in `bugs.md` instead. It revisits the earlier findings and counts each root cause once, even if it broke several properties.
+
+| Origin | What the comparison of the two code revisions showed |
+|---|---|
+| `INTRODUCED` | The update added the defect, for example by passing an input that violates a function's contract. |
+| `NEWLY_EXPOSED` | The defect already existed, but the update opened the first path to it. |
+| `PRE_EXISTING` | The failure was already possible, even if the update made it more likely. |
+| `UNKNOWN` | There was not enough evidence to tell. |
+
+For example, if a more detailed model reveals a race that both code revisions allow, the race is `PRE_EXISTING`. Check the reason on each finding: the agent can infer the origin from source code without running both versions. The labels do not change the review status or exit code.
+
 ## Read the check, or run it again
 
 Read the latest `checking-NN/report.md`, `.runs/evidence.csv` and `.runs/report.json` inside the indicated directory. To check a finished run again, use the following command. The bug step follows if the config has one.
