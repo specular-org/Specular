@@ -11,8 +11,7 @@
     "skills/spec-code-faithfulness.md"
   ],
   "checking": [
-    "../invariant-evolution/property-update/SKILL.md",
-    "skills/bug-origin.md"
+    "../invariant-evolution/property-update/SKILL.md"
   ],
   "bugs": [
     "skills/bug-origin.md"

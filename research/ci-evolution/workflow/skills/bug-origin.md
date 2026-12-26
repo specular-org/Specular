@@ -16,6 +16,5 @@ Give a short reason with evidence from the two revisions, or say what is missing
 
 Count each root cause once, even when several properties fail. Exclude model mistakes, property mistakes and gaps in checking. Keep the first-line status required by your step.
 
-- For CHECKED or NEEDS_REVIEW, give preliminary counts for all four origins of suspected code bugs just below the status. If none were found, say so for the scope checked.
-- For BUGS, reassess the findings in known.md together with your own. Give final counts for all four origins just below the status, without adding up earlier counts.
+- For BUGS, reassess the findings in known.md together with your own. Give counts for all four origins just below the status.
 - For NO BUGS, omit the counts.
