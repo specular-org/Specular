@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Specular CI bug result, version 1",
+  "examples": [
+    {"version": 1, "run_id": "run-1", "base": "a", "revision": "b", "pr": 17, "pr_base": "a", "verdict": "INCOMPLETE", "bugs": []},
+    {"version": 1, "run_id": "run-2", "base": "a", "revision": "b", "pr": 17, "pr_base": "a", "verdict": "PASS", "bugs": []},
+    {"version": 1, "run_id": "run-3", "base": "b", "revision": "c", "pr": null, "pr_base": null, "verdict": "WARNING", "bugs": [
+      {"id": "BUG-7ce9ea1112f604ac", "title": "Retry repeats a write", "origin": "PRE_EXISTING", "effect": "warning", "detail": "Unresolved on the target branch."}
+    ]},
+    {"version": 1, "run_id": "run-4", "base": "c", "revision": "d", "pr": 19, "pr_base": "c", "verdict": "FAIL", "bugs": [
+      {"id": "BUG-d1d6432da0d30980", "title": "Zero count crashes", "origin": "NEWLY_EXPOSED", "effect": "fail", "detail": "service.py:3 now divides by zero.", "test": {"name": "handle(1,0)", "old": "pass", "new": "reproduced"}},
+      {"id": "BUG-7ce9ea1112f604ac", "title": "Retry repeats a write", "origin": "PRE_EXISTING", "effect": "warning", "detail": "Unresolved on the target branch."}
+    ]}
+  ],
+  "type": "object",
+  "required": ["version", "run_id", "base", "revision", "pr", "pr_base", "verdict", "bugs"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "base": {"type": "string", "minLength": 1},
+    "revision": {"type": "string", "minLength": 1},
+    "pr": {"type": ["integer", "null"], "minimum": 1},
+    "pr_base": {"type": ["string", "null"], "minLength": 1},
+    "verdict": {"enum": ["PASS", "WARNING", "FAIL", "INCOMPLETE"]},
+    "warnings": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "bugs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "origin", "effect", "detail"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "pattern": "^BUG-[0-9a-f]{16}$"},
+          "title": {"type": "string", "minLength": 1},
+          "origin": {"enum": ["INTRODUCED", "NEWLY_EXPOSED", "PRE_EXISTING", "UNKNOWN"]},
+          "effect": {"enum": ["fail", "warning"]},
+          "detail": {"type": "string", "minLength": 1},
+          "test": {
+            "type": "object",
+            "required": ["name", "old", "new"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "old": {"enum": ["pass", "absent", "reproduced"]},
+              "new": {"const": "reproduced"}
+            }
+          }
+        }
+      }
+    }
+  }
+}
