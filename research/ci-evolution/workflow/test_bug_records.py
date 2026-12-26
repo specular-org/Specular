@@ -184,6 +184,43 @@ class BugRecordsTest(unittest.TestCase):
         self.assertFalse(result["bugs"][0]["reported_before"])
         self.assertEqual(self.publish([], revision="again", **opts)["verdict"], "FAIL")
 
+    def test_returning_to_a_reproduced_warning_after_a_fix_is_a_recurrence(self):
+        old = bug("PRE_EXISTING", "both")
+        for pr in (1, None):
+            for silent in (False, True):
+                with self.subTest(pr=pr, silent=silent):
+                    self.ci = self.root / f"return-{pr}-{silent}"
+                    self.publish([bug()], base="z", revision="a")
+                    opts = dict(pr=pr, target="a" if pr else None)
+                    self.assertEqual(self.publish([old], revision="h1", **opts)["verdict"], "WARNING")
+                    fixed = self.publish([], base="a" if pr else "h1", revision="good", fixed=FIXED, **opts)
+                    self.assertEqual(fixed["verdict"], "PASS")
+                    back = dict(base="a" if pr else "good", revision="h1", **opts)
+                    cached = self.publish([], **back) if silent else None
+                    result = self.publish([old], **back)
+                    self.assertEqual(result["verdict"], "FAIL")
+                    self.assertFalse(result["bugs"][0]["reported_before"])
+                    if silent:
+                        self.assertEqual(cached["verdict"], "FAIL")
+                        self.assertFalse(cached["bugs"][0]["reported_before"])
+
+    def test_branch_fix_only_blocks_a_reproduced_pr_head_against_the_updated_target(self):
+        for target, head, expected in (
+            ("b", "head", "FAIL"),
+            ("skipped", "head", "FAIL"),
+            ("z", "head", "WARNING"),  # Checked before the bug appeared.
+            ("b", "next", "WARNING"),  # No test on this head.
+        ):
+            with self.subTest(target=target, head=head):
+                self.ci = self.root / f"{target}-{head}"
+                self.publish([bug()], base="z", revision="a")
+                first = self.publish([bug()], pr=1, target="a", revision="head")
+                self.assertEqual(first["verdict"], "WARNING")
+                self.assertEqual(self.publish([], fixed=FIXED)["verdict"], "PASS")
+                result = self.publish([], base=target, pr=1, target=target, revision=head)
+                self.assertEqual(result["verdict"], expected)
+                self.assertEqual("test" in result["bugs"][0], head == "head")
+
     def test_only_new_code_needs_a_real_reproduction(self):
         finding = bug("UNKNOWN")
         finding["test"]["old"] = "unknown"
@@ -305,6 +342,15 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([bug()], revision="failure", **opts)
         for revision in ("warning", "pass"):
             self.assertEqual(self.publish([], revision=revision, **opts)["verdict"], "FAIL")
+
+    def test_merged_recurrence_on_the_same_tested_tree_does_not_disappear(self):
+        self.publish([bug()], base="z", revision="a")
+        self.publish([bug("PRE_EXISTING", "both")], pr=1, target="a", revision="head")
+        self.publish([], revision="b", fixed=FIXED)
+        recurrence = self.publish([], pr=1, base="b", target="b", revision="head")
+        self.assertEqual(recurrence["verdict"], "FAIL")
+        records.record_merge(self.ci, 1, "b", "head")
+        self.assertEqual(self.publish([], base="head", revision="later")["verdict"], "WARNING")
 
     def test_silent_pr_push_cannot_refresh_a_report_that_main_fixed(self):
         for landed in ("h2", "merge"):

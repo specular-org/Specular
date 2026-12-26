@@ -332,7 +332,8 @@ def _history(db, ci):
         target = f"{scope}:{target}"
         previous = _rows(db, scope)
         # A confirmed fix makes the next reproduction new, even on a different input.
-        known.difference_update(key for key, rows in previous.items() if not _open(rows))
+        fixed = {key for key, rows in previous.items() if not _open(rows)}
+        known.difference_update(fixed)
         prior = _carry(previous, private=True)
         local = _merge(prior, _rows(db, target))
         # Reusing a head must not backdate an observation or let a stale pass
@@ -347,6 +348,7 @@ def _history(db, ci):
                 elif saved and not saved.get("fixed") and "observed" in row:
                     saved["observed"] = row["observed"]
     else:
+        fixed = set()
         skipped = _rows(db, "skipped")
         local = _merge(_carry(skipped), _rows(db, target))
         known.update(skipped)
@@ -358,6 +360,19 @@ def _history(db, ci):
                 if key in base and not any(row.get("effect") == "fail" for row in skipped.get(key, {}).values()):
                     for row in _open(rows).values():
                         row["effect"] = "warning"
+    # Branch fixes apply to the tip and skipped bases, not historical targets.
+    candidates = local.keys() - known
+    if candidates and (baseline == tip or not _checked(db, baseline)):
+        closed = _load(db, "branch-fixes")
+        fixed.update(key for key in candidates if "" in closed.get(key, {}))
+    # An exact-tree reproduction still proves recurrence on a silent return.
+    # Carried evidence has no test on this tree and stays a warning.
+    for key in fixed:
+        for row in local.get(key, {}).values():
+            if "test" in row:
+                row["effect"] = "fail"
+                # Date the recurrence on this check, not the report that was fixed.
+                row.pop("observed", None)
     active = _merge(_carry(base), local)
     known.intersection_update(_unresolved(active))
     return _History(source, target, base, active, local, previous, known)
