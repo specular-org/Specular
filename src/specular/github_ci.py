@@ -14,14 +14,14 @@ import shutil
 import stat
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from specular import ci_init, ci_verdict, rename_check, resumelib, runtime, summary_view
+from specular import ci_config, ci_init, ci_verdict, rename_check, resumelib, runtime, summary_view
 from specular.adapters.utils.run_lock import CI_EVENT_LOCK_FD_ENV
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.ci_identity import check_key
@@ -71,6 +71,8 @@ class Event:
     kind: str
     target: str
     pr_number: int | None = None
+    draft: bool = False
+    head_ref: str | None = None
 
     @classmethod
     def parse(cls, name: str, payload: dict[str, Any], environment: dict[str, str]) -> Event | None:
@@ -90,7 +92,16 @@ class Event:
             number = payload.get("number")
             if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
                 raise CIError("invalid PR number")
-            return cls(repository, branch, "pr", sha(head.get("sha")), pr_number=number)
+            head_ref = head.get("ref")
+            return cls(
+                repository,
+                branch,
+                "pr",
+                sha(head.get("sha")),
+                pr_number=number,
+                draft=pr.get("draft") is True,
+                head_ref=head_ref if isinstance(head_ref, str) else None,
+            )
         if name == "merge_group":
             group = mapping(payload.get("merge_group"))
             ref = group.get("base_ref", "")
@@ -469,9 +480,43 @@ class GitHubCI:
                 continue
         return fallback
 
+    def _trigger_settings(self, event: Event, tip: str) -> ci_config.Config:
+        # Read from the target branch, never from the checked-out PR head, so a
+        # PR cannot change how its own check is triggered.
+        try:
+            text = git(self.source, "show", f"{tip}:{ci_config.FILE}")
+        except CIError:
+            raise CIError(f"no {ci_config.FILE} on {event.branch}") from None
+        return ci_config.parse(text)
+
+    def _has_newer_commit(self, branch: str, head: str) -> bool:
+        # Only a descendant counts: a stale ref of a deleted branch, or a
+        # force-push to unrelated history, leaves the event to be checked.
+        tip = self._branch_tip(branch, head)
+        if tip == head:
+            return False
+        try:
+            git(self.source, "merge-base", "--is-ancestor", head, tip)
+        except CIError:
+            return False
+        return True
+
+    def _not_run(self, event: Event, reason: str) -> int:
+        print(f"Not run: {reason}")
+        self.rows.append({"commit": event.target, "status": f"not run: {reason}", "complete": False})
+        return 0
+
     def process(self, event: Event, *, force: bool = False, revision: str | None = None) -> int:
         with self.prepared(event):
             current = self.store.current()
+            trigger = self._trigger_settings(event, self._branch_tip(event.branch, current["source_commit"]))
+            if event.kind == "pr":
+                if event.draft:
+                    return self._not_run(event, "draft")
+                # The runner fetches the PR branch when the job starts, so an
+                # event that waited behind a newer push sees the newer commit.
+                if event.head_ref and self._has_newer_commit(event.head_ref, event.target):
+                    return self._not_run(event, "a newer commit is on the PR")
             if event.kind in {"pr", "candidate"}:
                 if event.kind == "pr":
                     base = self._branch_tip(event.branch, current["source_commit"])
@@ -491,6 +536,9 @@ class GitHubCI:
                             git(self.source, "merge", "--abort")
                         raise
                     target = git(self.source, "rev-parse", "HEAD")
+                    changed = git(self.source, "diff", "--name-only", "--no-renames", "-z", base, target).split("\0")
+                    if ci_config.only_ignored(filter(None, changed), trigger.ignore_paths):
+                        return self._not_run(event, "only ignored paths changed")
                 else:
                     target = event.target
                 return self.check(event, target, candidate=True, force=force)
@@ -635,7 +683,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.branch and event is not None:
             if args.event_name not in {"schedule", "workflow_dispatch"} and args.branch != event.branch:
                 raise CIError("configured branch does not match the source event")
-            event = Event(event.repository, args.branch, event.kind, event.target, pr_number=event.pr_number)
+            event = replace(event, branch=args.branch)
         if args.force and args.event_name != "workflow_dispatch":
             raise CIError("--force is only available for an explicit manual dispatch")
         if args.revision and (args.event_name != "workflow_dispatch" or args.revision.startswith("-")):

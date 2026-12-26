@@ -30,6 +30,7 @@ class GitHubEvents(unittest.TestCase):
         self.ci = self.fixture.ci
         self.source = self.fixture.source
         self.fixture.git("branch", "-M", "trunk")
+        self.write_config("trigger:\n  mode: auto\n")
         self.fixture.initialize()
 
     def calls(self) -> int:
@@ -117,15 +118,23 @@ class GitHubEvents(unittest.TestCase):
             "push", {"ref": "refs/heads/trunk", "after": target or self.fixture.git("rev-parse", "HEAD")}, **kwargs
         )
 
-    def open_pr(self, *options: str, **kwargs: Any) -> tuple[subprocess.CompletedProcess[str], Path]:
-        head = self.fixture.git("rev-parse", "feature")
+    def write_config(self, text: str) -> None:
+        (self.source / ".specular").mkdir(exist_ok=True)
+        (self.source / ".specular/ci.yml").write_text(text)
+        self.fixture.commit("CI configuration")
+
+    def open_pr(
+        self, *options: str, head: str | None = None, draft: bool = False, **kwargs: Any
+    ) -> tuple[subprocess.CompletedProcess[str], Path]:
+        head = head or self.fixture.git("rev-parse", "feature")
         return self.event(
             "pull_request_target",
             {
                 "number": 7,
                 "action": "synchronize",
                 "pull_request": {
-                    "head": {"sha": head, "repo": {"full_name": "example/project"}},
+                    "draft": draft,
+                    "head": {"ref": "feature", "sha": head, "repo": {"full_name": "example/project"}},
                     "base": {"ref": "trunk", "sha": self.fixture.git("rev-parse", "trunk")},
                 },
             },
@@ -850,3 +859,96 @@ class GitHubEvents(unittest.TestCase):
         result, _ = self.event("workflow_dispatch", {}, f"--revision={selected}")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(CIStore(self.ci).current()["source_commit"], selected)
+
+    def summary(self, reports: Path) -> str:
+        return (reports / "summary.md").read_text()
+
+    def pr_changing(self, *paths: str) -> None:
+        self.fixture.git("checkout", "-qb", "feature")
+        for path in paths:
+            (self.source / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.source / path).write_text("PR change\n")
+        self.fixture.commit("PR change")
+        self.fixture.git("checkout", "-q", "trunk")
+
+    def test_missing_configuration_fails_without_an_agent(self) -> None:
+        self.fixture.git("rm", "-q", ".specular/ci.yml")
+        self.fixture.commit("Remove CI configuration")
+        result, reports = self.push()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("no .specular/ci.yml on trunk", self.summary(reports))
+        self.assertEqual(self.calls(), 0)
+
+    def test_invalid_configuration_fails_without_an_agent(self) -> None:
+        self.write_config("trigger:\n  mode: auto\n  mdoe: auto\n")
+        result, reports = self.push()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(".specular/ci.yml: unknown key trigger.mdoe", self.summary(reports))
+        self.assertEqual(self.calls(), 0)
+
+    def test_pr_configuration_does_not_apply_to_its_own_check(self) -> None:
+        self.fixture.git("checkout", "-qb", "feature")
+        self.write_config("trigger:\n  mode: auto\n  ignore_paths: ['**']\n")
+        self.fixture.change_source("PR change\n")
+        self.fixture.git("checkout", "-q", "trunk")
+        result, reports = self.open_pr()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("candidate checked", self.summary(reports))
+        self.assertEqual(self.calls(), 1)
+
+    def test_draft_pr_is_not_run(self) -> None:
+        self.prepare_pr()
+        result, reports = self.open_pr(draft=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("| not run: draft |", self.summary(reports))
+        self.assertEqual(self.calls(), 0)
+
+    def test_pr_changing_only_ignored_paths_is_not_run(self) -> None:
+        self.write_config("trigger:\n  mode: auto\n  ignore_paths: ['docs/**', '*.md']\n")
+        self.pr_changing("docs/guide.txt", "src/README.md")
+        result, reports = self.open_pr()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("| not run: only ignored paths changed |", self.summary(reports))
+        self.assertEqual(self.calls(), 0)
+
+    def test_pr_changing_another_path_is_checked(self) -> None:
+        self.write_config("trigger:\n  mode: auto\n  ignore_paths: ['docs/**']\n")
+        self.pr_changing("docs/guide.txt", "logic.txt")
+        result, reports = self.open_pr()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("candidate checked", self.summary(reports))
+        self.assertEqual(self.calls(), 1)
+
+    def test_event_for_an_older_pr_commit_is_not_run(self) -> None:
+        self.prepare_pr()
+        older = self.fixture.git("rev-parse", "feature")
+        self.fixture.git("checkout", "-q", "feature")
+        self.fixture.change_source("Newer PR change\n")
+        self.fixture.git("checkout", "-q", "trunk")
+        result, reports = self.open_pr(head=older)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("| not run: a newer commit is on the PR |", self.summary(reports))
+        self.assertEqual(self.calls(), 0)
+
+    def test_pr_moving_a_file_into_ignored_paths_is_checked(self) -> None:
+        self.write_config("trigger:\n  mode: auto\n  ignore_paths: ['docs/**']\n")
+        self.fixture.git("checkout", "-qb", "feature")
+        (self.source / "docs").mkdir()
+        self.fixture.git("mv", "logic.txt", "docs/logic.txt")
+        self.fixture.commit("Move the logic into docs")
+        self.fixture.git("checkout", "-q", "trunk")
+        result, reports = self.open_pr()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("candidate checked", self.summary(reports))
+        self.assertEqual(self.calls(), 1)
+
+    def test_event_after_a_force_push_to_other_history_is_checked(self) -> None:
+        self.prepare_pr()
+        older = self.fixture.git("rev-parse", "feature")
+        self.fixture.git("checkout", "-q", "feature")
+        self.fixture.git("commit", "-q", "--amend", "-m", "Rewritten PR change")
+        self.fixture.git("checkout", "-q", "trunk")
+        result, reports = self.open_pr(head=older)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("candidate checked", self.summary(reports))
+        self.assertEqual(self.calls(), 1)

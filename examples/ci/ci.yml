@@ -1,0 +1,12 @@
+# Specular CI configuration. Copy to .specular/ci.yml on each branch that
+# Specular CI checks; the copy on the PR's target branch is the one used.
+trigger:
+  # Check updates automatically: pushes, PRs that are ready for review, and
+  # manual or scheduled runs from the workflow.
+  mode: auto
+  # Optional. A PR is not run when every file it changes matches one of these
+  # patterns. `*` and `?` match within one path part, `**` matches any number
+  # of directories, and a pattern without `/` matches a file name anywhere.
+  ignore_paths:
+    - "docs/**"
+    - "*.md"

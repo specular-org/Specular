@@ -8,7 +8,7 @@ version = "1.7.1"
 description = "Specular: a framework for finding deep bugs in system code using TLA+."
 readme = "docs/PyPI.md"
 requires-python = ">=3.10"
-dependencies = ["tomli>=2; python_version < '3.11'", "manyan>=0.35.1"]
+dependencies = ["tomli>=2; python_version < '3.11'", "manyan>=0.35.1", "pyyaml>=6"]
 license = "Apache-2.0 AND BSD-3-Clause AND CC-BY-4.0"
 license-files = ["LICENSE", "NOTICE*"]
 classifiers = [
@@ -32,6 +32,7 @@ dev = [
     "mcp>=1.0.0",
     "jsonschema>=4.0.0",
     "mypy",
+    "types-PyYAML",
 ]
 
 # The repo-root `specular` launcher is a shim to the same dispatcher.
