@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import run
+from test_bug_records import FIXED, bug
 
 
 def suite_files(spec):
@@ -305,6 +306,7 @@ class WorkflowTest(unittest.TestCase):
         prompt = (self.out / "bugs.prompt.md").read_text()
         self.assertEqual(prompt.count("name: bug-origin"), 1)
         self.assertIn("Return only JSON", prompt)
+        self.assertIn('{"bugs":[]}', prompt)
         self.assertNotIn("## The list", prompt)
         self.assertNotIn("Keep the first-line status", prompt)
         self.assertIn("INTRODUCED: 1", (self.out / "bugs.md").read_text())
@@ -328,6 +330,19 @@ class WorkflowTest(unittest.TestCase):
             run.main(["check", str(self.out)])
         self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
 
+    def assert_stale_run_rejected(self, out, reason):
+        self.report = '{"bugs":[]}'
+        self.calls.clear()
+        files = [out / name for name in ("run.json", "ci-bugs.json", "bugs.md")]
+        previous = [path.read_bytes() for path in files]
+        for command in (["check", str(out)], ["repair", str(out), "model", "try again"]):
+            with self.subTest(command=command):
+                with patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit):
+                    self.run_all(None, *command)
+                self.assertIn(reason, err.getvalue())
+                self.assertEqual(self.calls, [])
+                self.assertEqual([path.read_bytes() for path in files], previous)
+
     def test_stale_branch_check_and_repair_preserve_newer_warnings(self):
         def start(out, base, revision, *extra):
             args = [*self.start[:2], str(out), "--ci-dir", str(self.root / "ci")]
@@ -338,24 +353,31 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(start(self.out, "a", "b"), 0)
         self.report = '{"bugs":[{"key":"x","title":"Retry","origin":"UNKNOWN","detail":"Possible race."}]}'
         self.assertEqual(start(self.root / "newer", "b", "c"), 2)
-
-        self.report = '{"bugs":[]}'
-        self.calls.clear()
-        files = [self.out / name for name in ("run.json", "ci-bugs.json", "bugs.md")]
-        previous = [path.read_bytes() for path in files]
-        for command in (["check", str(self.out)], ["repair", str(self.out), "model", "try again"]):
-            with self.subTest(command=command):
-                with patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit):
-                    self.run_all(None, *command)
-                self.assertIn("outdated branch run", err.getvalue())
-                self.assertEqual(self.calls, [])
-                self.assertEqual([path.read_bytes() for path in files], previous)
+        self.assert_stale_run_rejected(self.out, "outdated branch run")
 
         pr = self.root / "pr"
         self.assertEqual(start(pr, "d", "head", "--pr", "1", "--pr-base", "d"), 2)
         result = json.loads((pr / "ci-bugs.json").read_text())
         self.assertEqual(result["verdict"], "WARNING")
         self.assertEqual(result["bugs"][0]["title"], "Retry")
+
+    def test_rechecking_an_old_pr_fix_cannot_hide_a_recurrence(self):
+        def start(head, bugs, fixed=None, pr="1"):
+            self.report = json.dumps({"bugs": bugs, "fixed": fixed or {}})
+            args = [*self.start[:2], str(self.root / head), "--ci-dir", str(self.root / "ci")]
+            self.run_all(None, *args, "--base", "a", "--revision", head, "--pr", pr, "--pr-base", "a")
+            return json.loads((self.root / head / "ci-bugs.json").read_text())["verdict"]
+
+        self.tested = "tested"
+        self.assertEqual(start("first", [bug()]), "FAIL")
+        self.assertEqual(start("fixed", [], FIXED), "PASS")
+        self.assertEqual(start("returned", [bug()]), "FAIL")
+        self.assert_stale_run_rejected(self.root / "fixed", "outdated PR")
+        self.assertEqual(start("quiet", []), "WARNING")
+
+        # A different PR does not make this PR's latest run stale.
+        self.assertEqual(start("other", [], pr="2"), "PASS")
+        self.assertEqual(self.run_all(None, "check", str(self.root / "quiet")), 2)
 
     def test_latest_branch_recheck_can_restart_after_interrupted_save(self):
         self.tested = "tested"

@@ -61,7 +61,7 @@ python3 run.py start case run-17 --ci-dir /data/my-project/main \
   --base "$OLD" --revision "$NEW" --pr 17 --pr-base "$TARGET"
 ```
 
-Use consistent, immutable IDs for the old source, new source and actual PR target. Omit both PR flags for a branch update. The caller must serialize checks for the same target branch and reject stale events. Only the latest branch run can be checked or repaired again. Without these flags, the workflow still produces its usual Markdown report.
+Use consistent, immutable IDs for the old source, new source and actual PR target. Omit both PR flags for a branch update. The caller must serialize checks for the same target branch and reject stale events. Only the latest run for each PR or branch can be checked or repaired again. Without these flags, the workflow still produces its usual Markdown report.
 
 Read [`ci-bugs.json`](ci-bugs.schema.json) from the finished run. Verify the run, PR and revision IDs. The exit code signals whether the workflow needs review; it is not the verdict.
 

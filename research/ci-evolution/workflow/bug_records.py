@@ -174,20 +174,23 @@ def begin(run, ci, *, db=None, recheck=False):
     attempt = uuid4().hex
     transaction = starting(ci) if db is None else nullcontext(db)
     with transaction as db, TemporaryDirectory(dir=run) as folder:
+        scope = f"last:{ci['pr']}"
         previous = _load(db, "last:None")
-        if recheck and ci["pr"] is None:
+        if recheck:
+            latest = previous if ci["pr"] is None else _load(db, scope)
             expected = _identity(run, ci)
-            if "check" not in previous:
+            if "check" not in latest:
                 # An interruption can leave this run's new attempt in the journal but not in run.json.
                 expected.pop("attempt")
-            if not expected.items() <= previous.items():
-                raise ValueError("Cannot check or repair an outdated branch run. Use the latest branch run.")
+            if not expected.items() <= latest.items():
+                target = "branch" if ci["pr"] is None else f"PR #{ci['pr']}"
+                raise ValueError(f"Cannot check or repair an outdated {target} run. Use the latest {target} run.")
         # A new serialized check means an unfinished branch attempt was interrupted.
         # Don't let a running attempt mistake its own evidence for the old revision's.
         if previous and "check" not in previous and not previous.get("carried"):
             _carry_forward(db, _history(db, previous))
             _store(db, "last:None", dict(previous, carried=True))
-        _store(db, f"last:{ci['pr']}", _identity(run, dict(ci, attempt=attempt)))
+        _store(db, scope, _identity(run, dict(ci, attempt=attempt)))
         _stage(Path(folder), _result(run, ci, "INCOMPLETE", []), "INCOMPLETE\n")
         _publish_files(Path(folder), run)
     ci["attempt"] = attempt
