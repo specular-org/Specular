@@ -10,13 +10,22 @@ Put tests, probes, logs and TLC states in work/. old-spec/, model-scope.md, upda
 
 ## The list
 
-Start the final report with BUGS or NO BUGS on its own line. Then list every bug in new-source/, your own and those in known.md, however it was found: by running the code, by TLC or by reading. One root cause is one entry, also when several sessions report it. Put bugs that this update brought in first, then the most serious ones.
+Start the final report with BUGS or NO BUGS on its own line. For BUGS, give counts for all four origins just below that line, then list every bug in new-source/, your own and those in known.md. Reassess the earlier reports rather than adding their counts. One root cause is one entry, even when several properties fail. Put bugs that this update brought in first, then the most serious ones.
+
+Compare old-source/ and new-source/, using update.patch if present. Label each code bug once:
+
+- `PRE_EXISTING`: the same failure was possible before. Note if it became more likely.
+- `NEWLY_EXPOSED`: only the path to an unchanged faulty operation is new, for example when a guard no longer blocks the trigger.
+- `INTRODUCED`: the update added the faulty operation or broke a required caller obligation, such as a documented precondition.
+- `UNKNOWN`: the evidence does not distinguish these cases.
+
+Give a short reason with evidence from the two revisions, or say what is missing. Distinguish a source inference from a test result. A new TLC violation alone does not show that the update caused the bug.
 
 For each bug:
 
 - what goes wrong and how it gets there from a normal start
 - file and line
-- whether this update brought it in or it is older
+- the origin label and reason
 - the evidence: a run of the real code, a TLC trace, or reading only
 
 Leave out missing documentation, behavior that the code intends and states that no execution reaches. Name each problem from known.md that you leave out, with the reason in one line. Do not list checks that found nothing.
