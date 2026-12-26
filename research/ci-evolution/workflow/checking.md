@@ -12,6 +12,17 @@ Account for all supplied properties. Group those with the same evidence. Cite th
 
 Start the final report with CHECKED or NEEDS_REVIEW on its own line. List each fix with its evidence. Use NEEDS_REVIEW for a remaining violation, an unchecked obligation, unsupported evidence or a remaining scenario gap. A completed bounded search only speaks for that scope.
 
+Just below the status, give preliminary counts for all four origins of suspected code bugs. Count each root cause once. Keep model and property mistakes and gaps in checking separate. If you found no code bugs, say so for the scope checked.
+
+Compare old-source/ and new-source/, using update.patch if present. Label each code bug once:
+
+- `PRE_EXISTING`: the same failure was possible before. Note if it became more likely.
+- `NEWLY_EXPOSED`: only the path to an unchanged faulty operation is new, for example when a guard no longer blocks the trigger.
+- `INTRODUCED`: the update added the faulty operation or broke a required caller obligation, such as a documented precondition.
+- `UNKNOWN`: the evidence does not distinguish these cases.
+
+Give a short reason with evidence from the two revisions, or say what is missing. Distinguish a source inference from a test result. A new TLC violation alone does not show that the update caused the bug.
+
 ## Tools
 
 Use ./tlc for every run. Read TOOLS.md. Use ./tlc --report for the evidence table and cite it directly. Use --watch to substantiate state scenarios. Choose the search strategy. A short simulation from Init can give quick feedback. If a violation stops a run, save the trace, then check the remaining properties separately. If a scenario is missing, consider the bounds or guide the action order. Validate any intermediate state you start from.
