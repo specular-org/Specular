@@ -13,7 +13,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from specular import ci_init, ci_result, ci_verdict, persistent_findings, quota, resumelib, summary_view
+from specular import (
+    ci_init,
+    ci_result,
+    ci_verdict,
+    persistent_findings,
+    quota,
+    resumelib,
+    summary_view,
+    update_workflow,
+)
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC, TRANSIENT_FAILURE_RC
 from specular.ci_identity import check_key
@@ -102,6 +111,7 @@ Options:
   --phase-time-limit=PHASE=MIN[,PHASE=MIN...]
                          Stop the check when a phase has run for MIN minutes (default: no limit).
                          Phases: incremental, confirm. On --run-id, a new value replaces all earlier limits
+  --workflow             Check the update with research/ci-evolution/workflow instead of the Agent conversation
   --artifact=PATH        Source checkout (default: reuse the initialized path)
   --guidance=PATH        Modeling guidance (default: reuse the current CI guidance)
   --tlc-memory-limit=SIZE
@@ -129,12 +139,15 @@ class CIPipeline(Pipeline):
         self.receipt: Path | None = None
         self._checker_changed = False
         self._agy_project_unrecorded = False
+        self.use_update_workflow = False
 
     def parse_args(self, argv: list[str]) -> int | None:
         ordinary: list[str] = []
         for arg in argv:
             if arg == "--incremental":
                 self.incremental = True
+            elif arg == "--workflow":
+                self.use_update_workflow = True
             elif arg == "--ci-candidate":
                 self.candidate = self._candidate_given = True
             elif arg.startswith("--ci-dir="):
@@ -175,6 +188,9 @@ class CIPipeline(Pipeline):
         self.argv = list(argv)
         if self.ci_dir is None:
             print("ERROR: --incremental requires --ci-dir=PATH", file=sys.stderr)
+            return 1
+        if self.use_update_workflow and not self.incremental:
+            print("ERROR: --workflow requires --incremental", file=sys.stderr)
             return 1
         if self.candidate and (self.ci_init or not (self.incremental or self._run_id_given)):
             print("ERROR: --ci-candidate requires an incremental run", file=sys.stderr)
@@ -471,6 +487,9 @@ class CIPipeline(Pipeline):
         print(f"Checker:      {self.checker}")
         print(f"CI directory: {self.ci_dir}\nRun: {self.run_id}\nSource update: {self.run_dir}/source.diff")
         work = Path(self.get_work_dir(names[0]))
+        if self.use_update_workflow:
+            self._run_update_workflow(work)
+            return 0
         request_path = work / CONFIRMATION_REQUEST
         while True:
             if request_path.exists():
@@ -537,6 +556,26 @@ class CIPipeline(Pipeline):
                     raise
                 if not request_path.is_file() or read_json(request_path).get("status") != "pending":
                     raise CIError("incremental conversation yielded without a confirmation request") from exc
+
+    def _run_update_workflow(self, work: Path) -> None:
+        assert self.run_dir is not None and self.inputs is not None and self.store is not None
+        case, output = self.run_dir / "case", self.run_dir / "workflow"
+        if case.exists():
+            raise CIError("the update workflow cannot resume a run; start a new run")
+        update_workflow.build_case(
+            case,
+            self.store.path(self.inputs["source"]),
+            self.store.current()["snapshot_commit"],
+            self.inputs["snapshot_commit"],
+            work,
+            self.run_dir / "source.diff",
+        )
+        selection = self._agent_selection()
+        model, effort = self._resolved_run_tuning(selection)
+        state = update_workflow.run(
+            case, output, agent=selection.agent, model=model, effort=effort, claude_alias=self.claude_alias
+        )
+        update_workflow.hand_back(output, state, work)
 
     def _ci_initialization_complete(self) -> bool:
         # Initialization starts without a current model. A verdict can precede
@@ -617,12 +656,15 @@ class CIPipeline(Pipeline):
         work = Path(self.get_work_dir(name))
         if not self.incremental:
             ci_verdict.from_confirmation(work, self.run_id)
-        verdict = ci_verdict.finalize(
-            work,
-            source,
-            self.run_id,
-            previous=Path(self.inputs["old_model"]) if self.incremental else None,
-        )
+        if self.use_update_workflow:
+            verdict = update_workflow.verdict(self.run_dir / "workflow")
+        else:
+            verdict = ci_verdict.finalize(
+                work,
+                source,
+                self.run_id,
+                previous=Path(self.inputs["old_model"]) if self.incremental else None,
+            )
         publication = dict(self.inputs)
         publication["verdict"] = verdict
         if self.incremental and self.guidance_text is not None:

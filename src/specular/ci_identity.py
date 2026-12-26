@@ -9,6 +9,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from specular import update_workflow
+
 if TYPE_CHECKING:
     from specular.ci_workflow import CIPipeline
 
@@ -53,5 +55,6 @@ def check_key(pipeline: CIPipeline, guidance: str) -> str | None:
         "memory": pipeline.tlc_memory_limit or os.environ.get("SPECULAR_TLC_MEMORY_LIMIT") or "auto",
         "workers": pipeline.tlc_worker_limit or os.environ.get("SPECULAR_TLC_WORKER_LIMIT"),
         "environment": os.environ.get("SPECULAR_CI_ENVIRONMENT", ""),
+        **({"workflow": update_workflow.digest()} if pipeline.use_update_workflow else {}),
     }
     return hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()

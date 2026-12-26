@@ -49,6 +49,8 @@ jobs:
       SPECULAR_AGENT: ${{ vars.SPECULAR_AGENT || 'codex' }}
       SPECULAR_MODEL: ${{ vars.SPECULAR_MODEL }}
       SPECULAR_EFFORT: ${{ vars.SPECULAR_EFFORT || 'high' }}
+      # Set to 1 to check updates with research/ci-evolution/workflow.
+      SPECULAR_CI_WORKFLOW: ${{ vars.SPECULAR_CI_WORKFLOW }}
       # Change this when the runner toolchain/configuration changes.
       SPECULAR_CI_ENVIRONMENT: ${{ vars.SPECULAR_CI_ENVIRONMENT || '1' }}
       TARGET_BRANCH: ${{ inputs.branch || vars.SPECULAR_CI_BRANCH }}
@@ -81,6 +83,7 @@ jobs:
           else
             : "${SPECULAR_MODEL:?Set an explicit SPECULAR_MODEL repository variable}"
             args+=(--agent="$SPECULAR_AGENT" --model="$SPECULAR_MODEL" --effort="$SPECULAR_EFFORT")
+            [[ "$SPECULAR_CI_WORKFLOW" != 1 ]] || args+=(--workflow)
           fi
           if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ -z "$TARGET_BRANCH" ]] || args+=(--branch="$TARGET_BRANCH")

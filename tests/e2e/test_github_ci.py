@@ -850,3 +850,129 @@ class GitHubEvents(unittest.TestCase):
         result, _ = self.event("workflow_dispatch", {}, f"--revision={selected}")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(CIStore(self.ci).current()["source_commit"], selected)
+
+    def workflow(self) -> dict[str, str]:
+        """Point --workflow at a fixture update workflow that records each start."""
+        control = self.fixture.work / "workflow"
+        control.mkdir(exist_ok=True)
+        script = control / "run.py"
+        script.write_text(
+            "import json, os, shutil, sys\nfrom pathlib import Path\n"
+            "control = Path(__file__).parent\n"
+            "# Its adapters check the CI lease that Specular passes down.\n"
+            "os.fstat(int(os.environ['SPECULAR_CI_LOCK_FD']))\n"
+            "for key in ('SPECULAR_RUN_LOCK_FD', 'SPECULAR_CI_EVENT_LOCK_FD'):\n"
+            "    if key in os.environ:\n"
+            "        os.fstat(int(os.environ[key]))\n"
+            "command, case, run, *options = sys.argv[1:]\n"
+            "assert command == 'start'\n"
+            "for name in ('old-source', 'new-source', 'spec/base.tla', 'model-scope.md', 'update.patch'):\n"
+            "    assert (Path(case) / name).exists(), name\n"
+            "with (control / 'calls').open('a') as stream:\n"
+            "    stream.write(' '.join(options) + '\\n')\n"
+            "(control / 'last-spec.tla').write_text((Path(case) / 'spec/base.tla').read_text())\n"
+            "(control / 'last-source.txt').write_text((Path(case) / 'new-source/logic.txt').read_text())\n"
+            "spec = Path(run) / 'properties/spec'\n"
+            "shutil.copytree(Path(case) / 'spec', spec)\n"
+            "with (spec / 'base.tla').open('a') as stream:\n"
+            "    stream.write('\\\\* updated\\n')\n"
+            "bugs = (control / 'bugs').read_text() if (control / 'bugs').exists() else 'NO BUGS\\n'\n"
+            "(Path(run) / 'bugs.md').write_text(bugs)\n"
+            "review = ['Fixture review note'] if (control / 'review').exists() or not bugs.startswith('NO BUGS') else []\n"
+            "status = 'failed' if (control / 'fail').exists() else 'needs_review' if review else 'completed'\n"
+            "(Path(run) / 'run.json').write_text(json.dumps({'status': status, 'checks': {}, 'round3': {'review': review}}))\n"
+            "sys.exit({'completed': 0, 'needs_review': 2}.get(status, 1))\n"
+        )
+        return {"SPECULAR_WORKFLOW_RUN": str(script)}
+
+    def workflow_calls(self) -> list[str]:
+        calls = self.fixture.work / "workflow/calls"
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def test_workflow_checks_a_push_and_the_next_update_starts_from_its_model(self) -> None:
+        environment = self.workflow()
+        self.fixture.change_source("one\n")
+        result, reports = self.event(
+            "push",
+            {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")},
+            "--workflow",
+            extra_env=environment,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.workflow_calls(), ["--model=fixture-model --agent=fake --effort=high"])
+        self.assertEqual(self.calls(), 0)
+        self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
+        current = CIStore(self.ci).current()
+        self.assertEqual(current["source_commit"], self.fixture.git("rev-parse", "HEAD"))
+        self.assertTrue((Path(current["model_path"]) / "spec/base.tla").read_text().endswith("\\* updated\n"))
+        self.fixture.change_source("two\n")
+        again, _ = self.event(
+            "push",
+            {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")},
+            "--workflow",
+            extra_env=environment,
+        )
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertTrue((self.fixture.work / "workflow/last-spec.tla").read_text().endswith("\\* updated\n"))
+        self.assertEqual((self.fixture.work / "workflow/last-source.txt").read_text(), "two\n")
+
+    def test_workflow_bug_list_fails_the_check(self) -> None:
+        environment = self.workflow()
+        (self.fixture.work / "workflow/bugs").write_text("BUGS\n\n1. A retry gets a stale lease.\n")
+        self.fixture.change_source("one\n")
+        result, reports = self.event(
+            "push",
+            {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")},
+            "--workflow",
+            extra_env=environment,
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| FAIL \|")
+        self.assertEqual(CIStore(self.ci).current()["source_commit"], self.fixture.git("rev-parse", "HEAD"))
+
+    def test_workflow_failure_is_incomplete_and_keeps_the_model(self) -> None:
+        environment = self.workflow()
+        (self.fixture.work / "workflow/fail").write_text("")
+        previous = (self.ci / "current").resolve()
+        self.fixture.change_source("one\n")
+        result, reports = self.event(
+            "push",
+            {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")},
+            "--workflow",
+            extra_env=environment,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex((reports / "summary.md").read_text(), r"\| failed")
+        self.assertEqual((self.ci / "current").resolve(), previous)
+
+    def test_workflow_pr_result_is_inherited_after_squash(self) -> None:
+        environment = self.workflow()
+        self.prepare_pr()
+        checked, _ = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertEqual(len(self.workflow_calls()), 1)
+        self.squash()
+        pushed, reports = self.event(
+            "push",
+            {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")},
+            "--workflow",
+            extra_env=environment,
+        )
+        self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        self.assertEqual(len(self.workflow_calls()), 1)
+        self.assertRegex((reports / "summary.md").read_text(), r"\| inherited PR result \| PASS \|")
+
+    def test_workflow_review_notes_without_bugs_pass_and_reach_the_report(self) -> None:
+        environment = self.workflow()
+        (self.fixture.work / "workflow/review").write_text("")
+        self.fixture.change_source("Reviewed change\n")
+        result, reports = self.event(
+            "push",
+            {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")},
+            "--workflow",
+            extra_env=environment,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
+        report = next(reports.glob("*/ci-report.md")).read_text()
+        self.assertIn("Fixture review note", report)
