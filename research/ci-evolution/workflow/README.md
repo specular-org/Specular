@@ -74,7 +74,9 @@ Read [`ci-bugs.json`](ci-bugs.schema.json) from the finished run. Verify the run
 
 The final agent reports once. Python renders `bugs.md` and saves the evidence separately from the model in `bugs.sqlite3`. In `ci-bugs.json`, `reported_before` distinguishes a known bug from an unverified first report, which can both produce warnings. The `origin` label explains where the bug came from. It does not decide the verdict.
 
-A reproduction counts as known only if a target-branch check or a merged PR already reported the same open bug key and test input. Treat an uncertain match, a much easier trigger or a recurrence after a fix as new. Checking the old code is optional. A missing mention does not close a bug: each failing input needs a matching pass or verified feature removal.
+Use the bug key to decide whether the target branch or a merged PR already reported the bug. A different input for the same open bug does not by itself fail the check. An uncertain match, a much easier trigger or a recurrence after a confirmed fix counts as new.
+
+Use inputs to verify a fix. For example, if both `handle(1,0)` and `handle(2,0)` crash, fixing only the first does not close the bug. On a PR, confirm all failing inputs on the same revision, using the recorded input names. A matching pass or verified feature removal counts. Silence does not. Checking the old code is optional: one passing test there does not establish that a previously reported bug was fixed.
 
 Unmerged PR reports stay private to that PR, even for identical code. When reusing a PR check, the trusted caller must verify the merge and record it before the next check:
 
@@ -83,7 +85,18 @@ python3 run.py record-merge --ci-dir /data/my-project/main \
   --pr 17 --base "$TARGET" --revision "$NEW"
 ```
 
-This records the latest complete PR result without running an agent. Use the same immutable source IDs as in the check (for example, Git tree IDs). If the base or merged source differs, run a branch check instead. This command does not query GitHub. Keep pre-change prototype journals for reference and start a fresh history: those journals mixed unmerged findings with branch reports.
+This command trusts the caller to verify the merge. It does not query GitHub or run an agent. Use the same kind of source IDs as in the check (for example, Git tree IDs). If the checked base and source still match, the branch can reuse the latest complete PR result.
+
+If the merged tree differs from the checked PR, identify both. Use the original checked base even if the target advanced through unchecked commits:
+
+```sh
+python3 run.py record-merge --ci-dir /data/my-project/main \
+  --pr 17 --base "$CHECKED_BASE" --revision "$MERGED" --pr-revision "$CHECKED_PR"
+```
+
+If the branch advanced since the check or the merged tree differs, the next branch check can recognize bugs the PR reported, but it must still check the merged code. The PR's old fixes cannot clear current branch findings or replace the branch's latest check. Do not pass an earlier checked PR revision if a different PR head was merged.
+
+Keep pre-change prototype journals for reference and start a fresh history: those journals mixed unmerged findings with branch reports.
 
 ## Read the check, or run it again
 

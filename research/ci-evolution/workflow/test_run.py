@@ -327,6 +327,20 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(known["bugs"][0]["id"], result["bugs"][0]["id"])
         self.assertEqual(known["bugs"][0]["origin"], "PRE_EXISTING")
 
+    def test_record_merge_distinguishes_checked_pr_from_landed_source(self):
+        directory = self.root / "ci"
+        for base, revision, pr in (("a", "head", 7), ("a", "newer", None)):
+            ci = run.bug_records.context(directory, base, revision, pr, base if pr else None)
+            run.bug_records.begin(self.root, ci)
+            run.bug_records.publish(self.root, ci, {"bugs": [bug()] if pr else []}, review=False)
+        args = ["record-merge", "--ci-dir", str(directory), "--pr", "7", "--base", "newer", "--revision", "landed"]
+        with patch.object(run.subprocess, "run", side_effect=AssertionError("unexpected process")):
+            with self.assertRaises(SystemExit):
+                run.main(args)
+            self.assertEqual(run.main([*args, "--pr-revision", "head"]), 0)
+        branch = run.bug_records.context(directory, "newer", "landed", None, None)
+        self.assertEqual(run.bug_records.prior(branch), {"handle:zero": "handle(1,0)"})
+
     def test_recheck_retains_review_status_and_invalidates_stale_results(self):
         self.tested = "tested"
         self.report = json.dumps(
@@ -449,6 +463,27 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(run.main(args), 2)
         self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "WARNING")
         self.assertIn("missing", (self.out / "checks-02/custom.log").read_text())
+
+    def test_new_input_for_existing_bug_preserves_the_entire_report(self):
+        self.tested = "tested"
+        args = ["--ci-dir", str(self.root / "ci")]
+        self.report = json.dumps({"bugs": [bug("PRE_EXISTING", "both")]})
+        self.assertEqual(self.run_all(None, *self.start[:3], *args, "--base", "a", "--revision", "b"), 2)
+
+        # The original input already crashed. The change also makes other inputs crash.
+        easier = dict(bug("PRE_EXISTING", name="handle(2,0)"), match="easier")
+        other = dict(bug("UNKNOWN", key="retry:twice", name="retry()"), title="Applied twice")
+        self.report = json.dumps({"bugs": [easier, other]})
+        self.out = self.root / "pr"
+        pr = ["--base", "b", "--revision", "c", "--pr", "7", "--pr-base", "b"]
+        self.assertEqual(self.run_all(None, "start", str(self.case), str(self.out), *args, *pr), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertCountEqual([row["origin"] for row in result["bugs"]], ["PRE_EXISTING", "UNKNOWN"])
+        for row in result["bugs"]:
+            self.assertFalse(row["reported_before"])
+            self.assertIn(row["title"], (self.out / "bugs.md").read_text())
+        self.assertEqual(len(self.calls), 8)
 
     def test_missing_tlc_evidence_does_not_hide_reproduced_regression(self):
         self.tested = "tested"

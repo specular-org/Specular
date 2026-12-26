@@ -581,12 +581,13 @@ def main(argv=None):
     merge = commands.add_parser("record-merge", help="Record a verified PR merge without running the workflow")
     merge.add_argument("--ci-dir", type=Path, required=True)
     merge.add_argument("--pr", type=int, required=True)
-    merge.add_argument("--base", required=True, help="Target revision immediately before the merge")
-    merge.add_argument("--revision", required=True, help="Merged revision, identical to the checked PR source")
+    merge.add_argument("--base", required=True, help="Target immediately before the merge, or the checked PR base")
+    merge.add_argument("--revision", required=True, help="Merged revision")
+    merge.add_argument("--pr-revision", help="Verified PR source if different from the merged revision")
     args = parser.parse_args(argv)
     if args.action == "record-merge":
         try:
-            bug_records.record_merge(args.ci_dir, args.pr, args.base, args.revision)
+            bug_records.record_merge(args.ci_dir, args.pr, args.base, args.revision, pr_revision=args.pr_revision)
         except (OSError, ValueError, sqlite3.Error) as error:
             parser.error(str(error))
         return 0
