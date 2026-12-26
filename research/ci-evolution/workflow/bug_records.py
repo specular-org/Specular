@@ -552,26 +552,32 @@ def record_merge(directory, pr, base, revision, *, pr_revision=None):
         latest = _load(db, f"last:{pr}")
         branch = _load(db, "last:None")
         source = "rev:" + base
-        tip = _load(db, "branch-tip")
         moved = latest.get("branch_attempt") != branch.get("attempt")
+        # An unfinished check identifies the current branch revision without
+        # advancing the tip. Even a merge after skipped commits must wait.
+        unfinished = branch.get("complete") is False
+        current = "rev:" + branch["revision"] if unfinished else _load(db, "branch-tip")
         if (
             not latest.get("complete")
             or latest["revision"] != (revision if pr_revision is None else pr_revision)
             or latest["base"] != latest["pr_base"]
-            or (base != latest["base"] and not (moved and source == tip))
+            or (base != latest["base"] and not (moved and source == current))
             or (branch and "check" not in branch)
-            or (not moved and _checked(db, source) and tip != source)
+            or (not moved and _checked(db, source) and current != source)
         ):
             raise ValueError("Expected the latest complete PR check and its base or the current target")
         reports = _merged_reports(db, latest)
-        if not moved and revision == latest["revision"]:
+        reusable = not moved and not unfinished and revision == latest["revision"]
+        if reusable:
             history = _history(db, ci)
             _advance(db, history, "rev:" + revision, merged=reports)
         else:
-            # The merged tree has not been checked. Carry reports without
-            # promoting either the PR tree or its verdict to the branch tip.
+            # A branch check is still needed. Carry reports without promoting
+            # either the PR tree or its verdict to the branch tip.
             _store(db, "pending-merge", _merge(_rows(db, "pending-merge"), _carry(reports)))
-        _store(db, "last:None", {"check": latest["check"], "attempt": latest["attempt"]})
+        # Another PR may merge before the branch check catches up.
+        marker = {"check": latest["check"], "attempt": latest["attempt"], "revision": revision, "complete": reusable}
+        _store(db, "last:None", marker)
         _store(db, f"last:{pr}", {})
 
 

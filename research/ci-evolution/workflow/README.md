@@ -94,7 +94,7 @@ python3 run.py record-merge --ci-dir /data/my-project/main \
   --pr 17 --base "$CHECKED_BASE" --revision "$MERGED" --pr-revision "$CHECKED_PR"
 ```
 
-If the branch advanced since the check or the merged tree differs, the next branch check can recognize bugs the PR reported, but it must still check the merged code. The PR's old fixes cannot clear current branch findings or replace the branch's latest check. Do not pass an earlier checked PR revision if a different PR head was merged.
+If the branch advanced, its latest check was incomplete, or the merged tree differs, `record-merge` keeps the PR's findings but does not apply its fixes. Run a branch check on the merged code. The PR check itself must be complete and match the head that was merged.
 
 Keep pre-change prototype journals for reference and start a fresh history: those journals mixed unmerged findings with branch reports.
 

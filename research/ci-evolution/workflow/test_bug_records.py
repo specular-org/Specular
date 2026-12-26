@@ -258,6 +258,62 @@ class BugRecordsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             records.record_merge(self.ci, 1, "tip", "head")
 
+    def test_merge_against_latest_incomplete_branch_carries_reports_without_promoting(self):
+        for base, landed in (("b", "head"), ("b", "merged"), ("docs", "head")):
+            with self.subTest(base=base, landed=landed):
+                self.ci = self.root / f"{base}-{landed}"
+                self.publish([], base="z", revision="a")
+                ci = records.context(self.ci, "a", "b", None, None)
+                records.begin(self.root, ci)
+                records.publish(self.root, ci, {"bugs": [bug()]}, review=True, tlc_incomplete=True)
+                inferred = bug("UNKNOWN", "unverified", key="merged")
+                result = self.publish([inferred], base=base, revision="head", pr=1, target=base, fixed=FIXED)
+                self.assertEqual(result["verdict"], "WARNING")
+                records.record_merge(self.ci, 1, base, landed, pr_revision="head")
+                with sqlite3.connect(self.ci / "bugs.sqlite3") as db:
+                    self.assertEqual(records._load(db, "branch-tip"), "rev:a")
+                    self.assertFalse(records._checked(db, "rev:" + landed))
+                expected = {"handle:zero": "handle(1,0)", "merged": None}
+                self.assertEqual(records.prior(records.context(self.ci, base, landed, None, None)), expected)
+                result = self.publish([bug(key="merged")], base=base, revision=landed)
+                self.assertEqual(result["verdict"], "WARNING")
+                self.assertEqual(len(result["bugs"]), 2)
+
+    def test_a_second_merge_does_not_settle_an_unfinished_branch_check(self):
+        self.publish([], base="z", revision="a")
+        self.publish([bug()], incomplete=True)
+        self.publish([bug("UNKNOWN", "unverified", key="merged")], base="b", revision="h", pr=1, target="b")
+        records.record_merge(self.ci, 1, "b", "h")
+        self.publish([], base="h", revision="i", pr=2, target="h", fixed=FIXED)
+        records.record_merge(self.ci, 2, "h", "i")
+        pending = records.prior(records.context(self.ci, "i", "next", 3, "i"))
+        self.assertEqual(pending, {"merged": None, "handle:zero": "handle(1,0)"})
+        result = self.publish([], base="b", revision="i", fixed=FIXED)
+        self.assertEqual(len(result["bugs"]), 1)
+        self.assertNotIn("warnings", result)
+
+    def test_incomplete_branch_rejects_new_pr_checks_against_older_snapshots(self):
+        self.publish([], base="z", revision="a")
+        self.publish([bug()], incomplete=True)
+        self.publish([], base="a", revision="head", pr=1, target="a")
+        with self.assertRaises(ValueError):
+            records.record_merge(self.ci, 1, "a", "head")
+        self.publish([], base="b", revision="c", incomplete=True)
+        self.publish([], base="b", revision="head", pr=2, target="b")
+        with self.assertRaises(ValueError):
+            records.record_merge(self.ci, 2, "b", "head")
+
+    def test_pr_checked_before_incomplete_branch_move_accepts_original_or_current_base(self):
+        for base in ("a", "b"):
+            with self.subTest(base=base):
+                self.ci = self.root / base
+                self.publish([], base="z", revision="a")
+                self.publish([bug(key="merged")], pr=1, target="a", revision="head")
+                self.publish([bug()], incomplete=True)
+                records.record_merge(self.ci, 1, base, "head")
+                prior = records.prior(records.context(self.ci, "b", "head", None, None))
+                self.assertEqual(set(prior), {"handle:zero", "merged"})
+
     def test_moved_merge_carries_only_open_pr_observations_without_moving_branch_tip(self):
         self.publish([bug()], base="z", revision="a")
         self.publish([bug(key="private")], revision="private", pr=2, target="a")
