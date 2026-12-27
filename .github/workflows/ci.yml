@@ -85,6 +85,11 @@ jobs:
       # Single source of truth for deps: the dev extra in pyproject.toml.
       - name: Install deps
         run: uv sync --locked --extra dev
+      # The TLC observer uses the JDK's internal ASM package, removed in Java 25.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
       # lib/ is not in the repository; without these jars the TLC and SANY tests skip.
       # Use the installer that setup uses, so CI downloads and checks what setup installs.
       - name: Download the TLA+ tools
@@ -128,6 +133,11 @@ jobs:
       # Single source of truth for deps: the dev extra in pyproject.toml.
       - name: Install deps
         run: uv sync --locked --extra dev
+      # The TLC observer uses the JDK's internal ASM package, removed in Java 25.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
       # lib/ is not in the repository; without these jars the TLC and SANY tests skip.
       # Use the installer that setup uses, so CI downloads and checks what setup installs.
       - name: Download the TLA+ tools
