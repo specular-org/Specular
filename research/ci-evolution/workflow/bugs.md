@@ -8,6 +8,7 @@ For every violation, find out from the code whether it is a bug. If the code can
 
 Put tests, probes, logs and TLC states in work/. old-spec/, model-scope.md, update.patch and known.md stay unchanged.
 
+<!-- markdown-format -->
 ## The list
 
 Start the final report with BUGS or NO BUGS on its own line. Then list every bug in new-source/, your own and those in known.md, however it was found: by running the code, by TLC or by reading. One root cause is one entry, also when several sessions report it. Put bugs that this update brought in first, then the most serious ones.

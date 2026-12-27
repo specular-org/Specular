@@ -16,6 +16,8 @@ The controller pauses this conversation and runs the one-shot confirmation workf
 - Prior Specular artifacts: {{old_model}}
 - Working artifacts, initially copied from the prior model: {{work_dir}}
 
+The source update holds every change since the prior model, including changes to documentation and other files that CI did not check on their own. Consider whether any of them changes a requirement or assumption that the model depends on.
+
 Treat old source and artifacts as read-only evidence. Make all changes in the new source working copy and working artifacts. Rebase the existing harness onto the new source; do not include instrumentation changes in the source update itself. Keep the stage artifacts required by the skill as you work. They record evidence, not automatic stage-completion or conversation-resume checkpoints.
 
 ## Finish

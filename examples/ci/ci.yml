@@ -1,0 +1,17 @@
+# Specular CI configuration. Copy to .specular/ci.yml on each branch that
+# Specular CI checks; the copy on the PR's target branch is the one used.
+trigger:
+  # Check updates automatically: pushes, PRs that are ready for review, and
+  # manual or scheduled runs from the workflow.
+  mode: auto
+  # Optional. A PR is not run when every file it changes matches these
+  # patterns, nor a push or merge queue check when every change since the
+  # branch's model does; the next check covers them. The patterns work as in
+  # a .gitignore file: `docs/` or `docs/**` is the docs directory, `*.md` is a
+  # Markdown file in any directory, and a later `!README.md` makes changes to
+  # README.md checked again. As in .gitignore, `!` cannot bring back a file
+  # whose directory is ignored: to keep docs/api.md checked, write `docs/**`
+  # and `!docs/api.md`, not `docs/`.
+  ignore_paths:
+    - "docs/**"
+    - "*.md"

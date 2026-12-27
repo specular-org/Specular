@@ -54,6 +54,50 @@ Only the final bug step reports [bug origins](skills/bug-origin.md). In the defa
 
 For example, if a more detailed model reveals a race that both code revisions allow, the race is `PRE_EXISTING`. Check the reason on each finding: the agent can infer the origin from source code without running both versions. The labels do not change the review status or exit code.
 
+## Save findings for CI
+
+For a PR, give the default workflow a private history directory per repository and target branch:
+
+```sh
+python3 run.py start case run-17 --ci-dir /data/my-project/main \
+  --base "$OLD" --revision "$NEW" --pr 17 --pr-base "$TARGET"
+```
+
+Use consistent, immutable IDs for the old source, new source and actual PR target. Omit both PR flags for a branch update. The caller must serialize checks for the same target branch and reject stale events. Only the latest run for each PR or branch can be checked or repaired again. Without these flags, the workflow still produces its usual Markdown report.
+
+Read [`ci-bugs.json`](ci-bugs.schema.json) from the finished run. Verify the run, PR and revision IDs. The exit code signals whether the workflow needs review; it is not the verdict.
+
+- `FAIL`: a real test reproduced a previously unreported bug. This includes a bug that already existed in the old code. Pushing to the same PR does not clear a failure.
+- `WARNING`: only previously reported bugs or unverified findings remain, the tested base differs from the PR target, or a check needs review.
+- `PASS`: no unresolved findings or review flags.
+- `INCOMPLETE`: the run did not finish or the model failed to parse. Treat missing or invalid results as incomplete too. A TLC timeout cannot clear a finding or hide a reproduced regression.
+
+The final agent reports once. Python renders `bugs.md` and saves the evidence separately from the model in `bugs.sqlite3`. In `ci-bugs.json`, `reported_before` distinguishes a known bug from an unverified first report, which can both produce warnings. The `origin` label explains where the bug came from. It does not decide the verdict.
+
+Use the bug key to decide whether the target branch or a merged PR already reported the bug. A different input for the same open bug does not by itself fail the check. An uncertain match, a much easier trigger or a recurrence after a confirmed fix counts as new.
+
+Use inputs to verify a fix. For example, if both `handle(1,0)` and `handle(2,0)` crash, fixing only the first does not close the bug. On a PR, confirm all failing inputs on the same revision, using the recorded input names. A matching pass or verified feature removal counts. Silence does not. Checking the old code is optional: one passing test there does not establish that a previously reported bug was fixed.
+
+Unmerged PR reports stay private to that PR, even for identical code. When reusing a PR check, the trusted caller must verify the merge and record it before the next check:
+
+```sh
+python3 run.py record-merge --ci-dir /data/my-project/main \
+  --pr 17 --base "$TARGET" --revision "$NEW"
+```
+
+This command trusts the caller to verify the merge. It does not query GitHub or run an agent. Use the same kind of source IDs as in the check (for example, Git tree IDs). If the checked base and source still match, the branch can reuse the latest complete PR result.
+
+If the merged tree differs from the checked PR, identify both. Use the original checked base even if the target advanced through unchecked commits:
+
+```sh
+python3 run.py record-merge --ci-dir /data/my-project/main \
+  --pr 17 --base "$CHECKED_BASE" --revision "$MERGED" --pr-revision "$CHECKED_PR"
+```
+
+If the branch advanced, its latest check was incomplete, or the merged tree differs, `record-merge` keeps the PR's findings but does not apply its fixes. Run a branch check on the merged code. The PR check itself must be complete and match the head that was merged.
+
+Keep pre-change prototype journals for reference and start a fresh history: those journals mixed unmerged findings with branch reports.
+
 ## Read the check, or run it again
 
 Read the latest `checking-NN/report.md`, `.runs/evidence.csv` and `.runs/report.json` inside the indicated directory. To check a finished run again, use the following command. The bug step follows if the config has one.

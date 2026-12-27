@@ -6,12 +6,13 @@ import os
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import run
+from test_bug_records import FIXED, bug
 
 
 def suite_files(spec):
@@ -55,7 +56,7 @@ class WorkflowTest(unittest.TestCase):
 
     def invoke(self, cmd, **kwargs):
         if cmd[0] != "codex":
-            self.assertEqual(cmd[0], sys.executable, "Only a configured check may really run")
+            self.assertIn(cmd[0], (sys.executable, str(self.root / "missing")), "Only a test check may really run")
             return self.real_run(cmd, **kwargs)
         work = kwargs["cwd"]
         role = work.name
@@ -272,6 +273,304 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual([role for role, _ in self.calls][4:], ["checking-05", "bugs-06"])
         self.assertEqual((self.out / "bugs.md").read_text().strip(), self.report)
         self.assertNotIn("# bugs", (self.out / "bugs-06/known.md").read_text())
+
+    def test_ci_bug_result_is_separate_from_the_workflow_status(self):
+        self.tested = "tested"
+        self.report = json.dumps(
+            {
+                "bugs": [
+                    {
+                        "key": "retry:duplicate",
+                        "title": "Applied twice",
+                        "origin": "INTRODUCED",
+                        "detail": "retry.py:2, inferred from the diff.",
+                    }
+                ]
+            }
+        )
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(self.run_all(None, *args), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(len(self.calls), 4)
+        prompt = (self.out / "bugs.prompt.md").read_text()
+        self.assertEqual(prompt.count("name: bug-origin"), 1)
+        self.assertIn("Return only JSON", prompt)
+        self.assertIn('{"bugs":[]}', prompt)
+        self.assertNotIn("## The list", prompt)
+        self.assertNotIn("Keep the first-line status", prompt)
+        self.assertIn("INTRODUCED: 1", (self.out / "bugs.md").read_text())
+        self.report = "NO BUGS"
+        with self.assertRaises(SystemExit):
+            self.run_all(None, "check", str(self.out))
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
+        self.report = '{"bugs":[]}'
+        self.assertEqual(self.run_all(None, "resume", str(self.out)), 2)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "WARNING")
+        self.assertEqual([role for role, _ in self.calls[6:]], ["bugs-07"])
+
+    def test_resume_ci_after_the_bug_step(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        self.report = json.dumps({"bugs": [bug("PRE_EXISTING", "both")]})
+        args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        with patch.object(run, "validate", side_effect=KeyboardInterrupt):
+            self.assertEqual(run.main(args), 130)
+        resume = ["resume", str(self.out)]
+        # Stop again after the database commit but before either report is visible.
+        with patch.object(run.bug_records, "_publish_files", side_effect=KeyboardInterrupt):
+            self.assertEqual(run.main(resume), 130)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
+        self.assertEqual(run.main(resume), 2)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "FAIL")
+        self.assertIn("PRE_EXISTING: 1", (self.out / "bugs.md").read_text())
+        self.assertEqual(len(self.calls), 2)
+        with closing(run.bug_records._connect({"directory": self.root / "ci"})) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM checks").fetchone()[0], 1)
+
+    def test_superseded_ci_run_cannot_resume(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        ci = ["--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        with patch.object(run, "find_bugs", side_effect=KeyboardInterrupt):
+            self.assertEqual(run.main([*self.start, *ci]), 130)
+        self.report = '{"bugs":[]}'
+        self.assertEqual(run.main([*self.start[:2], str(self.root / "newer"), *self.start[3:], *ci]), 0)
+        self.calls.clear()
+        with patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit):
+            run.main(["resume", str(self.out)])
+        self.assertIn("outdated CI run", err.getvalue())
+        self.assertEqual(self.calls, [])
+
+    def test_pr_merge_records_evidence_without_an_agent_run(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        self.adapter_calls = []
+        ci = ["--ci-dir", str(self.root / "ci")]
+        self.report = json.dumps({"bugs": [bug("PRE_EXISTING", "both")]})
+        checked = [*ci, "--base", "a", "--revision", "b", "--pr", "7"]
+        with patch.object(run.subprocess, "run", side_effect=self.adapt):
+            self.assertEqual(run.main([*self.start, *checked, "--pr-base", "a", "--agent", "claude-code"]), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual(result["bugs"][0]["origin"], "PRE_EXISTING")
+        self.assertEqual(len(self.adapter_calls), 2)
+        with patch.object(run.subprocess, "run", side_effect=AssertionError("unexpected process")):
+            self.assertEqual(run.main(["record-merge", *checked]), 0)
+        after = self.root / "after"
+        args = ["start", str(self.case), str(after), *self.start[3:], *ci, "--base", "b", "--revision", "c"]
+        self.assertEqual(run.main(args), 2)
+        known = json.loads((after / "ci-bugs.json").read_text())
+        self.assertEqual(known["verdict"], "WARNING")
+        self.assertEqual(known["bugs"][0]["id"], result["bugs"][0]["id"])
+        self.assertEqual(known["bugs"][0]["origin"], "PRE_EXISTING")
+
+    def test_record_merge_distinguishes_checked_pr_from_landed_source(self):
+        directory = self.root / "ci"
+        for base, revision, pr in (("a", "head", 7), ("a", "newer", None)):
+            ci = run.bug_records.context(directory, base, revision, pr, base if pr else None)
+            run.bug_records.begin(self.root, ci)
+            run.bug_records.publish(self.root, ci, {"bugs": [bug()] if pr else []}, review=False)
+        args = ["record-merge", "--ci-dir", str(directory), "--pr", "7", "--base", "newer", "--revision", "landed"]
+        with patch.object(run.subprocess, "run", side_effect=AssertionError("unexpected process")):
+            with self.assertRaises(SystemExit):
+                run.main(args)
+            self.assertEqual(run.main([*args, "--pr-revision", "head"]), 0)
+        branch = run.bug_records.context(directory, "newer", "landed", None, None)
+        self.assertEqual(run.bug_records.prior(branch), {"handle:zero": "handle(1,0)"})
+
+    def test_recheck_retains_review_status_and_invalidates_stale_results(self):
+        self.tested = "tested"
+        self.report = json.dumps(
+            {"bugs": [{"key": "x", "title": "Retry", "origin": "UNKNOWN", "detail": "Maybe a race."}]}
+        )
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(self.run_all(None, *args), 2)
+        self.report = '{"bugs":[]}'
+        self.assertEqual(self.run_all(None, "check", str(self.out)), 2)
+        self.assertIn("Retry", (self.out / "bugs.md").read_text())
+        self.assertEqual(json.loads((self.out / "run.json").read_text())["reports"]["bugs"], "bugs.md")
+        with patch.dict(os.environ, TLA2TOOLS=str(self.root / "missing.jar")), self.assertRaises(SystemExit):
+            run.main(["check", str(self.out)])
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
+
+    def assert_stale_run_rejected(self, out, reason):
+        self.report = '{"bugs":[]}'
+        self.calls.clear()
+        files = [out / name for name in ("run.json", "ci-bugs.json", "bugs.md")]
+        previous = [path.read_bytes() for path in files]
+        for command in (["check", str(out)], ["repair", str(out), "model", "try again"]):
+            with self.subTest(command=command):
+                with patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit):
+                    self.run_all(None, *command)
+                self.assertIn(reason, err.getvalue())
+                self.assertEqual(self.calls, [])
+                self.assertEqual([path.read_bytes() for path in files], previous)
+
+    def test_stale_branch_check_and_repair_preserve_newer_warnings(self):
+        def start(out, base, revision, *extra):
+            args = [*self.start[:2], str(out), "--ci-dir", str(self.root / "ci")]
+            return self.run_all(None, *args, "--base", base, "--revision", revision, *extra)
+
+        self.tested = "tested"
+        self.report = '{"bugs":[]}'
+        self.assertEqual(start(self.out, "a", "b"), 0)
+        self.report = '{"bugs":[{"key":"x","title":"Retry","origin":"UNKNOWN","detail":"Possible race."}]}'
+        self.assertEqual(start(self.root / "newer", "b", "c"), 2)
+        self.assert_stale_run_rejected(self.out, "outdated branch run")
+
+        pr = self.root / "pr"
+        self.assertEqual(start(pr, "d", "head", "--pr", "1", "--pr-base", "d"), 2)
+        result = json.loads((pr / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["bugs"][0]["title"], "Retry")
+
+    def test_rechecking_an_old_pr_fix_cannot_hide_a_recurrence(self):
+        def start(head, bugs, fixed=None, pr="1"):
+            self.report = json.dumps({"bugs": bugs, "fixed": fixed or {}})
+            args = [*self.start[:2], str(self.root / head), "--ci-dir", str(self.root / "ci")]
+            self.run_all(None, *args, "--base", "a", "--revision", head, "--pr", pr, "--pr-base", "a")
+            return json.loads((self.root / head / "ci-bugs.json").read_text())["verdict"]
+
+        self.tested = "tested"
+        self.assertEqual(start("first", [bug()]), "FAIL")
+        self.assertEqual(start("fixed", [], FIXED), "PASS")
+        self.assertEqual(start("returned", [bug()]), "FAIL")
+        self.assert_stale_run_rejected(self.root / "fixed", "outdated PR")
+        self.assertEqual(start("quiet", []), "FAIL")
+
+        # A different PR does not make this PR's latest run stale.
+        self.assertEqual(start("other", [], pr="2"), "PASS")
+        self.assertEqual(self.run_all(None, "check", str(self.root / "quiet")), 2)
+
+    def test_latest_branch_recheck_can_restart_after_interrupted_save(self):
+        self.tested = "tested"
+        self.report = '{"bugs":[]}'
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(self.run_all(None, *args), 0)
+        with patch.object(run, "save", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_all(None, "check", str(self.out))
+        self.assertEqual(self.run_all(None, "check", str(self.out)), 0)
+
+    def test_failed_optional_check_does_not_hide_real_regression(self):
+        cfg = {"model": [], "bugs": [], "checks": {"custom": [sys.executable, "-c", "raise SystemExit(1)"]}}
+        self.editors.write_text(json.dumps(cfg))
+        args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.report = '{"bugs":[]}'
+        self.assertEqual(run.main(args), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertIn("custom", result["warnings"][0])
+        self.report = json.dumps(
+            {
+                "bugs": [
+                    {
+                        "key": "x",
+                        "title": "Retry",
+                        "origin": "INTRODUCED",
+                        "detail": "Two writes",
+                        "test": {"name": "retry()", "old": "pass", "new": "reproduced"},
+                    }
+                ]
+            }
+        )
+        self.assertEqual(run.main(["repair", str(self.out), "model", "fix"]), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertIn("custom", result["warnings"][0])
+
+        def fail_sany(cmd, **kwargs):
+            if cmd[0] == "java":
+                self.assertIn("tla2sany.SANY", cmd)
+                return subprocess.CompletedProcess(cmd, 1)
+            return self.invoke(cmd, **kwargs)
+
+        with (
+            patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")),
+            patch.object(run.subprocess, "run", side_effect=fail_sany),
+        ):
+            self.assertEqual(run.main(["repair", str(self.out), "model", "fix"]), 2)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "INCOMPLETE")
+
+    def test_unavailable_optional_tool_warns_in_ci(self):
+        self.editors.write_text(
+            json.dumps({"model": [], "bugs": [], "checks": {"custom": [str(self.root / "missing")]}})
+        )
+        self.report = '{"bugs":[]}'
+        args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(run.main(args), 2)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "WARNING")
+        self.assertIn("missing", (self.out / "checks-02/custom.log").read_text())
+
+    def test_new_input_for_existing_bug_preserves_the_entire_report(self):
+        self.tested = "tested"
+        args = ["--ci-dir", str(self.root / "ci")]
+        self.report = json.dumps({"bugs": [bug("PRE_EXISTING", "both")]})
+        self.assertEqual(self.run_all(None, *self.start[:3], *args, "--base", "a", "--revision", "b"), 2)
+
+        # The original input already crashed. The change also makes other inputs crash.
+        easier = dict(bug("PRE_EXISTING", name="handle(2,0)"), match="easier")
+        other = dict(bug("UNKNOWN", key="retry:twice", name="retry()"), title="Applied twice")
+        self.report = json.dumps({"bugs": [easier, other]})
+        self.out = self.root / "pr"
+        pr = ["--base", "b", "--revision", "c", "--pr", "7", "--pr-base", "b"]
+        self.assertEqual(self.run_all(None, "start", str(self.case), str(self.out), *args, *pr), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertCountEqual([row["origin"] for row in result["bugs"]], ["PRE_EXISTING", "UNKNOWN"])
+        for row in result["bugs"]:
+            self.assertFalse(row["reported_before"])
+            self.assertIn(row["title"], (self.out / "bugs.md").read_text())
+        self.assertEqual(len(self.calls), 8)
+
+    def test_missing_tlc_evidence_does_not_hide_reproduced_regression(self):
+        self.tested = "tested"
+        self.report = json.dumps(
+            {
+                "bugs": [
+                    {
+                        "key": "retry:twice",
+                        "origin": "INTRODUCED",
+                        "title": "Retry applied twice",
+                        "detail": "retry.py:2",
+                        "test": {"name": "retry()", "old": "pass", "new": "reproduced"},
+                    }
+                ]
+            }
+        )
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        with (
+            patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")),
+            patch.object(run.checking, "install", return_value="stub"),
+            patch.object(run.checking, "inventory"),
+            patch.object(run.checking, "finalize", return_value={"review": ["No TLC calls"], "incomplete": True}),
+            patch.object(run, "validate"),
+        ):
+            self.assertEqual(run.main(args), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertIn("TLC", " ".join(result["warnings"]))
+        self.assertIn("Retry applied twice", (self.out / "bugs.md").read_text())
+        self.report = '{"bugs":[]}'
+        self.assertEqual(self.run_all(None, "check", str(self.out)), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertEqual(result["bugs"][0]["title"], "Retry applied twice")
+
+    def test_ci_requires_final_bug_report_and_separate_history(self):
+        for config, directory in [("three-steps.json", self.root / "ci"), ("default.json", self.case / "ci")]:
+            ci = run.bug_records.context(directory, "a", "b", None, None)
+            with self.assertRaises(ValueError):
+                run.prepare(self.case, self.out, run.HERE / config, None, ci=ci)
+        self.assertEqual(self.calls, [])
+
+    def test_ci_recheck_does_not_inherit_a_removed_validation(self):
+        self.tested = "tested"
+        self.report = '{"bugs":[]}'
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(self.run_all(None, *args), 0)
+        state = json.loads((self.out / "run.json").read_text())
+        state.update(status="needs_review", checks={"sany-Update": "failed"})
+        (self.out / "run.json").write_text(json.dumps(state))
+        self.assertEqual(self.run_all(None, "check", str(self.out)), 0)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "PASS")
 
     def test_other_configs(self):
         self.tested = "tested"
