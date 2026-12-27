@@ -87,7 +87,7 @@ def prepare(case, run, config, model, review=False, ci=None):
             raise ValueError("CI needs the standard final bugs step")
         if any(Path(ci["directory"]).is_relative_to(root) for root in (case, run)):
             raise ValueError("Keep --ci-dir outside the case and run directories")
-        state["ci"] = ci
+        state.update(ci=ci, bugs={})
     state["round3_enabled"] = review or "checking" in cfg
     if state["round3_enabled"] and not Path(os.getenv("TLA2TOOLS", "")).is_file():
         raise ValueError("The TLC review requires TLA2TOOLS pointing to a local jar")
@@ -577,6 +577,16 @@ def publish_ci(run, state):
     )
 
 
+def note_bugs(state, bugs):
+    """Keep when the run first reported and reproduced each bug. Later checks replace ci-bugs.json."""
+    started = state["usage"][state["turns"][-1]]["started"]
+    noted = state.setdefault("bugs", {})
+    for bug in bugs:
+        entry = noted.setdefault(bug["id"], {"reported": started, "reported_before": bug["reported_before"]})
+        if "test" in bug:
+            entry.setdefault("reproduced", started)
+
+
 def dollars(text):
     if text == "none":
         return None
@@ -731,6 +741,7 @@ def execute(run, state, fresh_context=False, recovered=None):
             run_steps(run, state)
         if state.get("ci"):
             result = recovered or publish_ci(run, state)
+            note_bugs(state, result["bugs"])
             state["reports"]["bugs"] = "bugs.md"
             state.pop("ci_report", None)
             review = result["verdict"] != "PASS"

@@ -20,6 +20,13 @@ def turn(start, usd=1.0, seconds=60.0, **extra):
     return {"started": started, "seconds": seconds, "cost_usd": usd, "complete": usd is not None, **extra}
 
 
+def bug(reported, reproduced=None, before=False):
+    """What a run keeps about a bug, with local times."""
+    times = {"reported": reported, "reproduced": reproduced}
+    dates = {name: datetime.strptime(at, "%Y-%m-%d %H:%M").timestamp() for name, at in times.items() if at}
+    return {**dates, "reported_before": before}
+
+
 class StatsTest(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -38,6 +45,8 @@ class StatsTest(unittest.TestCase):
         turns = [f"{index:02}-model" for index in range(1, len(usage) + 1)]
         recorded = {name: entry for name, entry in zip(turns, usage, strict=True) if entry is not None}
         state = {"status": status, "sessions": {}, "turns": turns, "usage": recorded, **extra}
+        if "bugs" in extra:
+            state.setdefault("ci", {"directory": "/ci/main"})
         (self.root / name).mkdir(parents=True)
         (self.root / name / "run.json").write_text(json.dumps(state))
 
@@ -57,7 +66,8 @@ class StatsTest(unittest.TestCase):
         self.write("a", turn("2026-12-01 10:00", 1.25, 3000), turn("2026-12-01 11:00", 0.5, 1500))
         self.write("b", turn("2026-11-01 10:00", 2.0, 2700), status="needs_review")
         self.write("c", turn("2026-10-01 10:00", 0.25, 0), status="completed")
-        self.assertEqual(self.main(), ["Runs: 3 (2 completed, 1 needs_review)", "Time: 2h 00m", "Cost: $4.00"])
+        expected = ["Runs: 3 (2 completed, 1 needs_review)", "Time: 2h 00m", "Cost: $4.00", "Bugs found: unknown"]
+        self.assertEqual(self.main(), expected)
 
     def test_both_days_belong_to_the_period(self):
         for zone in ("UTC", "Asia/Dhaka", "America/New_York"):
@@ -80,32 +90,86 @@ class StatsTest(unittest.TestCase):
         self.write("a", turn("2026-11-30 10:00", 3, 600), turn("2026-12-02 10:00", 4, 1200))
         november = self.main("--until", "2026-11-30")
         december = self.main("--since", "2026-12-01")
-        self.assertEqual(november, ["Runs: 1 (1 completed)", "Time: 0h 10m", "Cost: $3.00"])
-        self.assertEqual(december, ["Runs: 1 (1 completed)", "Time: 0h 20m", "Cost: $4.00"])
+        self.assertEqual(november[:3], ["Runs: 1 (1 completed)", "Time: 0h 10m", "Cost: $3.00"])
+        self.assertEqual(december[:3], ["Runs: 1 (1 completed)", "Time: 0h 20m", "Cost: $4.00"])
 
     def test_missing_values_are_marked(self):
         self.write("a", turn("2026-12-01 10:00"), turn("2026-12-01 11:00", None, None), status="running 02-model")
         expected = ["Runs: 1 (1 running)", "Time: 0h 01m (incomplete)", "Cost: $1.00 (incomplete)"]
-        self.assertEqual(self.main(), expected)
+        self.assertEqual(self.main()[:3], expected)
         self.write("b", turn("2026-10-01 10:00", None))
-        self.assertEqual(self.main("--until", "2026-10-31")[1:], ["Time: 0h 01m", "Cost: unknown"])
+        self.assertEqual(self.main("--until", "2026-10-31")[1:3], ["Time: 0h 01m", "Cost: unknown"])
         self.write("c", turn("2026-09-01 10:00", 0.5, complete=False))
-        self.assertEqual(self.main("--until", "2026-09-30")[1:], ["Time: 0h 01m", "Cost: $0.50 (incomplete)"])
+        self.assertEqual(self.main("--until", "2026-09-30")[1:3], ["Time: 0h 01m", "Cost: $0.50 (incomplete)"])
 
     def test_turns_from_before_the_start_was_recorded(self):
         old = {"seconds": 60, "cost_usd": 1.0, "complete": True}
         self.write("a", None, old, turn("2026-12-01 10:00"))
         self.assertEqual(
-            self.main(), ["Runs: 1 (1 completed)", "Time: 0h 02m (incomplete)", "Cost: $2.00 (incomplete)"]
+            self.main()[:3], ["Runs: 1 (1 completed)", "Time: 0h 02m (incomplete)", "Cost: $2.00 (incomplete)"]
         )
-        expected = ["Runs: 1 (1 completed)", "Time: 0h 01m", "Cost: $1.00"]
+        expected = ["Runs: 1 (1 completed)", "Time: 0h 01m", "Cost: $1.00", "Bugs found: unknown"]
         self.assertEqual(self.main("--since", "2026-12-01"), [*expected, "Turns without a start date, not counted: 2"])
 
     def test_nothing_in_the_period(self):
         self.write("a", turn("2026-12-01 10:00"))
         self.write("b", status="failed")
-        self.assertEqual(self.main("--since", "2027-01-01"), ["Runs: 0", "Time: 0h 00m", "Cost: $0.00"])
+        expected = ["Runs: 0", "Time: 0h 00m", "Cost: $0.00", "Bugs found: 0"]
+        self.assertEqual(self.main("--since", "2027-01-01"), expected)
         self.assertEqual(self.main()[0], "Runs: 1 (1 completed)")
+
+    def test_cost_per_bug_includes_runs_without_a_bug(self):
+        day = "2026-12-01 10:00"
+        self.write("a", turn(day, 3), bugs={"BUG-1": bug(day, day), "BUG-2": bug(day, day), "BUG-3": bug(day)})
+        self.write("b", turn(day, 2), bugs={})
+        self.write("c", turn(day, 1), bugs={}, status="incomplete")
+        self.assertEqual(
+            self.main()[2:],
+            ["Cost: $6.00", "Bugs found: 2", "Possible bugs, not reproduced: 1", "Cost per bug: $3.00"],
+        )
+        self.assertEqual(self.main(folders=["b"])[2:], ["Cost: $2.00", "Bugs found: 0"])
+
+    def test_a_bug_counts_once_when_it_was_first_found(self):
+        first, push, later = "2026-11-30 23:59", "2026-12-01 00:00", "2026-12-05 10:00"
+        # Named so that the order of the folders is not the order of the runs.
+        self.write("c", turn(first), bugs={"BUG-1": bug(first, first)})
+        self.write("b", turn(push), bugs={"BUG-1": bug(push, push)})
+        self.write("a", turn(later), bugs={"BUG-1": bug(later, later, before=True)})
+        self.assertEqual(self.main()[3], "Bugs found: 1")
+        self.assertEqual(
+            self.main("--until", "2026-11-30")[2:], ["Cost: $1.00", "Bugs found: 1", "Cost per bug: $1.00"]
+        )
+        self.assertEqual(self.main("--since", "2026-12-01")[2:], ["Cost: $2.00", "Bugs found: 0"])
+        self.assertEqual(self.main(folders=["a"])[3:], ["Bugs found: 0"])
+
+    def test_a_bug_reproduced_later_counts_on_that_day(self):
+        self.write("a", turn("2026-11-01 10:00"), bugs={"BUG-1": bug("2026-11-01 10:00")})
+        self.assertEqual(self.main()[3:], ["Bugs found: 0", "Possible bugs, not reproduced: 1"])
+        known = bug("2026-12-01 10:00", "2026-12-01 10:00", before=True)
+        self.write("b", turn("2026-12-01 10:00"), bugs={"BUG-1": known})
+        self.assertEqual(self.main("--until", "2026-11-30")[3:], ["Bugs found: 0"])
+        self.assertEqual(self.main("--since", "2026-12-01")[3:], ["Bugs found: 1", "Cost per bug: $1.00"])
+
+    def test_histories_are_separate(self):
+        day = "2026-12-01 10:00"
+        for name in ("main", "release"):
+            self.write(name, turn(day), bugs={"BUG-1": bug(day, day)}, ci={"directory": f"/ci/{name}"})
+        self.assertEqual(self.main()[3], "Bugs found: 2")
+
+    def test_runs_without_bug_records_are_marked(self):
+        day = "2026-12-01 10:00"
+        self.write("a", turn(day, 3), bugs={"BUG-1": bug(day, day)})
+        self.write("b", turn(day, 1))
+        expected = ["Cost: $4.00", "Bugs found: 1 (incomplete)", "Cost per bug: $4.00 (incomplete)"]
+        self.assertEqual(self.main()[2:], expected)
+        self.assertEqual(self.main(folders=["b"])[3:], ["Bugs found: unknown"])
+
+    def test_cost_per_bug_needs_a_complete_cost(self):
+        day = "2026-12-01 10:00"
+        self.write("a", turn(day, None), bugs={"BUG-1": bug(day, day)})
+        self.assertEqual(self.main()[3:], ["Bugs found: 1", "Cost per bug: unknown"])
+        self.write("b", turn(day, 0.5), bugs={})
+        self.assertEqual(self.main()[3:], ["Bugs found: 1", "Cost per bug: $0.50 (incomplete)"])
 
     def test_find_each_run_once(self):
         self.write("ci/runs/1/workflow", turn("2026-12-01 10:00"))
