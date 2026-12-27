@@ -208,7 +208,7 @@ specular run \
 
 Specular keeps a TLA+ model and harness that evolve with your code in a persistent CI directory. Choose a directory outside the source checkout, and use it for initialization and every later check.
 
-For the update workflow with bug history, see [Incremental CI results by scenario](CI-behavior.md).
+For the update workflow with bug history, see [Incremental CI behavior by scenario](CI-behavior.md).
 
 ### Initialize once
 

@@ -1,4 +1,4 @@
-# Incremental CI results
+# Incremental CI behavior
 
 With [bug history](../research/ci-evolution/workflow/README.md#save-findings-for-ci) enabled,
 a check fails if it reproduces an unreported bug, even if the PR didn't introduce it.
