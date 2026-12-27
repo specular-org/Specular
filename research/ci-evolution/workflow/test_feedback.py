@@ -60,7 +60,69 @@ class FeedbackTest(unittest.TestCase):
         self.assertEqual(self.ignore(check)["verdict"], "PASS")
         self.assertEqual(self.check(pr=1, target="a")[2]["verdict"], "PASS")
         self.assertEqual(self.check(pr=1, target="a", revision="c")[2]["verdict"], "PASS")
-        self.assertEqual(self.check(bug(name="handle(3,0)"), pr=1, target="a")[2]["verdict"], "FAIL")
+        self.assertEqual(self.check(bug(name="handle(3,0)"), pr=1, target="a")[2]["verdict"], "WARNING")
+
+    def test_later_push_recognizes_the_reviewed_bug_without_hiding_it(self):
+        original = self.check(bug(), pr=1, target="a")
+        self.assertEqual(self.ignore(original)["verdict"], "PASS")
+        self.assertEqual(self.check(pr=1, target="a", revision="quiet")[2]["verdict"], "PASS")
+        for revision, name in (("c", "handle(1,0)"), ("d", "handle(2,0)")):
+            with self.subTest(revision=revision):
+                result = self.check(bug(name=name), pr=1, target="a", revision=revision)[2]
+                self.assertEqual(result["verdict"], "WARNING")
+                (finding,) = result["bugs"]
+                self.assertEqual(finding["id"], original[2]["bugs"][0]["id"])
+                self.assertTrue(finding["reported_before"])
+                self.assertEqual(finding["effect"], "warning")
+                self.assertEqual(finding["test"]["name"], name)
+
+    def test_reviewed_key_is_a_matching_hint_only_on_its_own_pr(self):
+        self.ignore(self.check(bug(), pr=1, target="a"))
+        for pr in (1, 2):
+            ci = records.context(self.directory, "a", "next", pr, "a")
+            run = self.root / f"next-{pr}"
+            run.mkdir()
+            records.begin(run, ci)
+            hints = records.hints(ci, "handle", run)
+            if pr == 1:
+                self.assertIn('["handle:zero", "handle(1,0)"]', hints)
+                self.assertNotIn("Expected behavior", hints)
+            else:
+                self.assertEqual(hints, "")
+            self.assertEqual(records.publish(run, ci, {"bugs": []}, review=False)["verdict"], "PASS")
+
+    def test_a_changed_risk_or_uncertain_match_still_blocks_later_pushes(self):
+        for pr, match in enumerate(("easier", "uncertain"), 1):
+            self.ignore(self.check(bug(), pr=pr, target="a"))
+            result = self.check(dict(bug(name="handle(2,0)"), match=match), pr=pr, target="a", revision="c")[2]
+            self.assertEqual(result["verdict"], "FAIL")
+            self.assertFalse(result["bugs"][0]["reported_before"])
+            self.assertEqual(self.check(bug(), pr=pr, target="a", revision="d")[2]["verdict"], "FAIL")
+
+    def test_a_different_bug_still_blocks_the_pr(self):
+        original = self.check(bug(), pr=1, target="a")
+        self.ignore(original)
+        result = self.check(bug(), bug(key="retry:overflow"), pr=1, target="a", revision="c")[2]
+        self.assertEqual(result["verdict"], "FAIL")
+        blocking, reviewed = result["bugs"]
+        self.assertEqual(blocking["effect"], "fail")
+        self.assertEqual(reviewed["id"], original[2]["bugs"][0]["id"])
+        self.assertEqual(reviewed["effect"], "warning")
+
+    def test_ignored_bug_returns_after_a_verified_fix_on_this_pr(self):
+        self.ignore(self.check(bug(), pr=1, target="a"))
+        self.assertEqual(self.check(pr=1, target="a", revision="c", fixed=FIXED)[2]["verdict"], "PASS")
+        result = self.check(bug(name="handle(2,0)"), pr=1, target="a", revision="d")[2]
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertFalse(result["bugs"][0]["reported_before"])
+
+    def test_branch_fix_supersedes_a_review_on_an_older_pr_push(self):
+        self.ignore(self.check(bug(), pr=1, target="a"))
+        self.check(bug(), base="a", revision="main")
+        self.check(base="main", revision="fixed", fixed=FIXED)
+        result = self.check(bug(name="handle(2,0)"), pr=1, base="fixed", target="fixed", revision="next")[2]
+        self.assertEqual(result["verdict"], "FAIL")
+        self.assertFalse(result["bugs"][0]["reported_before"])
 
     def test_dismissing_an_inherited_bug_does_not_change_the_base(self):
         self.check(bug(), base="z", revision="a")
@@ -211,8 +273,8 @@ class FeedbackTest(unittest.TestCase):
         original = self.check(bug(), pr=1, target="a")
         self.ignore(original)
         again = self.check(bug(name="handle(2,0)"), pr=1, target="a")
-        self.assertEqual(again[2]["verdict"], "FAIL")
-        self.assertEqual(self.check(pr=1, target="a")[2]["verdict"], "FAIL")
+        self.assertEqual(again[2]["verdict"], "WARNING")
+        self.assertEqual(self.check(pr=1, target="a")[2]["verdict"], "WARNING")
 
     def test_inference_after_dismissal_survives_a_quiet_recheck_or_exact_merge(self):
         for inherited in (False, True):
@@ -228,9 +290,19 @@ class FeedbackTest(unittest.TestCase):
                 records.record_merge(self.directory, 1, "a", "b")
                 self.assertEqual(self.check(base="b", revision="c")[2]["verdict"], "WARNING")
 
+    def test_fix_for_a_reviewed_input_keeps_a_later_inference_open(self):
+        self.ignore(self.check(bug(), pr=1, target="a"))
+        self.check(bug("UNKNOWN", "unverified"), pr=1, target="a", revision="c")
+        _, ci, result = self.check(pr=1, target="a", revision="d", fixed=FIXED)
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(records.prior(ci), {"handle:zero": None})
+        self.assertEqual(self.check(pr=1, target="a", revision="d")[2]["verdict"], "WARNING")
+        records.record_merge(self.directory, 1, "a", "d")
+        self.assertEqual(self.check(base="d", revision="e")[2]["verdict"], "WARNING")
+
     def test_after_dismissal_a_revert_cannot_hide_another_failure(self):
         self.ignore(self.check(bug(), pr=1, target="a"))
-        self.check(bug(), pr=1, target="a", revision="c")
+        self.check(dict(bug(), match="easier"), pr=1, target="a", revision="c")
         self.assertEqual(self.check(pr=1, target="a")[2]["verdict"], "FAIL")
 
     def test_return_to_a_reported_branch_revision_is_not_a_recurrence_after_ignore(self):
@@ -390,6 +462,24 @@ class FeedbackTest(unittest.TestCase):
         self.check(base="c", revision="d", fixed=FIXED)
         self.assertEqual(self.check(base="d", revision="b")[2]["verdict"], "FAIL")
 
+    def test_return_to_a_dismissed_tree_after_a_partial_branch_fix(self):
+        self.ignore(self.check(bug()))
+        self.check(bug(name="handle(2,0)"), base="b", revision="c")
+        self.check(base="c", revision="d", fixed=FIXED)
+        # The second input passes, but this exact tree is known to fail the first.
+        _, ci, result = self.check(base="d", revision="b", fixed=FIXED_TWO)
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(records.prior(ci), {"handle:zero": "handle(1,0)"})
+        self.assertEqual(self.check(bug(), base="b", revision="e")[2]["verdict"], "WARNING")
+
+    def test_branch_dismissal_keeps_passes_already_verified_on_that_tree(self):
+        self.check(bug(), bug(name="handle(2,0)"), base="z", revision="a")
+        self.ignore(self.check(fixed=FIXED))
+        self.check(bug(), base="b", revision="c")
+        # Back on b, the first input already passed. Now the second passes too.
+        self.assertEqual(self.check(base="c", revision="b", fixed=FIXED_TWO)[2]["verdict"], "PASS")
+        self.assertEqual(self.check(bug(), base="b", revision="d")[2]["verdict"], "FAIL")
+
     def test_reopening_the_same_input_restores_its_exact_tree_evidence(self):
         self.ignore(self.check(bug()))
         self.check(bug("PRE_EXISTING", "both"), base="b", revision="c")
@@ -491,16 +581,21 @@ class FeedbackTest(unittest.TestCase):
             records.ignore(run, ci, fid, "alice", "test")
         self.assertEqual(len(self.checks()), 1)
 
+    def as_legacy_report(self, ci):
+        # The original v2 run only had its attempt ID. The journal did not
+        # track the branch check number or whether every input was shown.
+        ci.pop("check")
+        scope = f"last:{ci['pr']}"
+        with sqlite3.connect(self.directory / "bugs.sqlite3") as db:
+            latest = records._load(db, scope)
+            latest.pop("branch_check", None)
+            latest.pop("all_inputs_shown", None)
+            records._store(db, scope, latest)
+
     def test_a_report_saved_before_feedback_support_needs_no_new_run(self):
         self.check(base="z", revision="a")
         run, ci, result = self.check(bug(), pr=1, target="a")
-        # The original v2 journal saved the branch attempt, but not its
-        # check number. The run only had its attempt ID.
-        ci.pop("check")
-        with sqlite3.connect(self.directory / "bugs.sqlite3") as db:
-            latest = records._load(db, "last:1")
-            latest.pop("branch_check")
-            records._store(db, "last:1", latest)
+        self.as_legacy_report(ci)
         original = (run, ci, result)
         with patch.object(records, "_publish_files", side_effect=OSError), self.assertRaises(OSError):
             self.ignore(original)
@@ -512,7 +607,11 @@ class FeedbackTest(unittest.TestCase):
         # Older reports showed only the first input when neither was retested.
         with patch.object(records, "_representative", side_effect=lambda rows: next(iter(rows))):
             original = self.check(pr=1, target="a")
-        original[1].pop("check")
+        self.as_legacy_report(original[1])
+        self.assertNotIn("handle(2,0)", (original[0] / "bugs.md").read_text())
+        with self.assertRaisesRegex(ValueError, "inputs"):
+            self.ignore(original)
+        records.resume(original[0], original[1])
         self.assertNotIn("handle(2,0)", (original[0] / "bugs.md").read_text())
         with self.assertRaisesRegex(ValueError, "inputs"):
             self.ignore(original)
@@ -520,13 +619,13 @@ class FeedbackTest(unittest.TestCase):
 
     def test_older_reports_with_all_inputs_reproduced_can_be_reviewed(self):
         original = self.check(bug(), bug(name="handle(2,0)"), pr=1, target="a")
-        original[1].pop("check")
+        self.as_legacy_report(original[1])
         self.assertEqual(self.ignore(original)["verdict"], "PASS")
 
     def test_old_inference_cannot_hide_the_only_carried_input(self):
         self.check(bug(), base="z", revision="a")
         original = self.check(bug("UNKNOWN", "unverified"), pr=1, target="a")
-        original[1].pop("check")
+        self.as_legacy_report(original[1])
         with self.assertRaisesRegex(ValueError, "inputs"):
             self.ignore(original)
 

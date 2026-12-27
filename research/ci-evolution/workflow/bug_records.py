@@ -393,6 +393,7 @@ class _History:
     previous: dict
     known: set
     ignored: dict
+    reviewed: dict
 
 
 def _carry(evidence, *, private=False):
@@ -425,6 +426,7 @@ def _history(db, ci):
     baseline = target if not ci["pr"] and target == tip else source
     base, ignored = _baseline(db, baseline, branch=not ci["pr"])
     known = set(base)
+    reviewed = latest.get("reviewed", {}) if ci["pr"] else {}
     previous = {}
     if ci["pr"]:
         # An identical revision is not evidence that another PR was merged.
@@ -438,6 +440,12 @@ def _history(db, ci):
         prior = _carry(previous, private=True)
         exact = _rows(db, target)
         _hide_reviewed(exact, dismissed)
+        # Revisiting a reviewed head must not revive its original blocking verdict.
+        for key in exact.keys() & reviewed.keys():
+            for name, row in _open(exact[key]).items():
+                prior_review = reviewed[key].get(name)
+                if prior_review and row.get("observed", 0) <= prior_review.get("observed", 0):
+                    row["effect"] = "warning"
         local = _merge(prior, exact)
         # Reusing a head must not backdate an observation or let a stale pass
         # cancel a failure on a later push.
@@ -458,11 +466,12 @@ def _history(db, ci):
         # Only a real test on this exact tree can prove a silent recurrence.
         closed = _load(db, "branch-fixes")
         for key, rows in _load(db, "ignored:" + target).items():
+            fixes = closed.get(key, {})
             for name, row in rows.items():
                 if name in ignored.get(key, {}):
                     ignored[key][name] = row
                 elif "test" in row and (
-                    name in base.get(key, {}) or name in skipped.get(key, {}) or "" in closed.get(key, {})
+                    name in base.get(key, {}) or name in skipped.get(key, {}) or name in fixes or "" in fixes
                 ):
                     local.setdefault(key, {}).setdefault(name, row)
         # The same tree can land again. Its original failure is not a recurrence
@@ -476,7 +485,7 @@ def _history(db, ci):
                     for row in _open(rows).values():
                         row["effect"] = "warning"
     # Branch fixes apply to the tip and skipped bases, not historical targets.
-    candidates = local.keys() - known - ignored.keys()
+    candidates = (local.keys() | reviewed.keys()) - known - ignored.keys()
     if candidates and (baseline == tip or not _checked(db, baseline)):
         closed = _load(db, "branch-fixes")
         fixed.update(key for key in candidates if "" in closed.get(key, {}))
@@ -493,14 +502,16 @@ def _history(db, ci):
     _hide_reviewed(local, dismissed)
     active = _merge(inherited, local)
     known.intersection_update(_unresolved(active).keys() | dismissed.keys())
-    known.update(ignored.keys() - fixed)
-    return _History(source, target, base, active, local, previous, known, ignored)
+    # A review counts on this PR only. It is neither an open finding nor a fix.
+    known.update((ignored.keys() | reviewed.keys()) - fixed)
+    return _History(source, target, base, active, local, previous, known, ignored, reviewed)
 
 
-def prior(ci):
+def prior(ci, *, include_reviewed=False):
     """Use a single name for one trigger, a list for several, and null for an inference."""
     with closing(_connect(ci)) as db:
-        active = _history(db, ci).active
+        history = _history(db, ci)
+    active = _merge(history.reviewed, history.active) if include_reviewed else history.active
     prior_keys = {}
     for key, rows in sorted(active.items()):
         if names := list(_open(rows)):
@@ -510,7 +521,7 @@ def prior(ci):
 
 def hints(ci, findings, work):
     """Bound prior context, not history. Prefer symbols in the current findings."""
-    prior_keys = prior(ci)
+    prior_keys = prior(ci, include_reviewed=True)
     symbols = set(re.findall(r"[a-z0-9_]+", findings.lower()))
     keys = sorted(prior_keys, key=lambda k: re.split(r"[./]", k.split(":")[0])[-1] not in symbols)
     lines = ["# Prior keys/tests (not evidence)"]
@@ -560,7 +571,9 @@ def _assess(report, history, comparable, allow_fixes, warnings):
                 continue
             closed = {"fixed": True, "title": original["title"]}
             own = history.local.setdefault(key, {})
-            own.pop("", None)
+            # A pass for a hidden input doesn't resolve a separate, visible inference.
+            if "" not in active.get(key, {}):
+                own.pop("", None)
             own[name] = active.setdefault(key, {})[name] = closed
             # Closing a PR-only trigger cannot close an unverified branch finding.
             if not _open(active[key]) and (prior := history.base.get(key, {}).get("")):
@@ -773,9 +786,7 @@ def publish(run, ci, report, *, review, incomplete=False, tlc_incomplete=False, 
         if ci["pr"]:
             # A later push can verify a dismissed input. These private
             # observations don't make the key known on the target branch.
-            history.ignored = _combine(
-                history.ignored, _titles(current.get("reviewed", {})), current.get("dismissed", {})
-            )
+            history.ignored = _combine(history.ignored, _titles(history.reviewed), current.get("dismissed", {}))
         inferred = _assess(
             report,
             history,
@@ -791,6 +802,8 @@ def publish(run, ci, report, *, review, incomplete=False, tlc_incomplete=False, 
         if warnings:
             result["warnings"] = warnings
         current["complete"] = complete
+        # Recovery can restore a check number, but cannot add inputs an old report omitted.
+        current["all_inputs_shown"] = True
         # Once fixed on this PR, a new reproduction is a recurrence even
         # if the developer subsequently dismissed an intervening report.
         verified = {k for k, rows in history.previous.items() if not _open(rows)}
@@ -828,7 +841,7 @@ def _dismiss(db, ci, current, history, key):
     # Keep the PR's own observations for a possible changed-tree merge.
     # Do not archive inherited branch inputs as if the PR reproduced them.
     snapshot = _rows(db, target)
-    reviewed = _open(snapshot.pop(key, {}))
+    reviewed = _open(snapshot.get(key, {}))
     if ci["pr"] and reviewed:
         current["reviewed"] = _merge(current.get("reviewed", {}), {key: reviewed})
     inputs = _open(history.active[key])
@@ -839,6 +852,7 @@ def _dismiss(db, ci, current, history, key):
     current["dismissed"] = _combine(current.get("dismissed", {}), {key: inputs})
     if not ci["pr"]:
         decision = {key: current["dismissed"][key]}
+        _hide_reviewed(snapshot, decision)
         _save_ignored(db, target, _combine(_load(db, "ignored:" + target), decision))
         if not current["complete"]:
             _save_ignored(db, "skipped", _combine(_load(db, "ignored:skipped"), decision))
@@ -893,9 +907,7 @@ def ignore(run, ci, bug_id, actor, reason):
         (key,) = keys
         # Pre-feedback reports could omit carried inputs. Don't let one
         # visible test dismiss other inputs on the same key.
-        if "check" not in ci:
-            current["legacy_report"] = True
-        if current.get("legacy_report"):
+        if not current.get("all_inputs_shown"):
             opened = _open(history.active[key])
             inferred = any(b["key"] == key and "test" not in b for b in report["bugs"])
             if (inferred and any(opened)) or (len(opened) > 1 and any("test" not in row for row in opened.values())):
