@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
 from specular import update_workflow
+from specular.ci_workflow import CIPipeline
+from specular.pipelinelib import PHASE_TIME_LIMIT_RC
 
 
 @pytest.fixture
@@ -70,3 +75,84 @@ def test_the_case_holds_every_tracked_file_as_committed(tmp_path: Path) -> None:
         assert (case / name / "tests/test_lock.py").read_text() == "def test(): pass\n"
         assert (case / name / "version.txt").read_text() == "$Format:%H$\n"
     assert git("status", "--porcelain") == ""
+
+
+@pytest.mark.parametrize("text", ["none", "0.01", "20", "2.5"])
+def test_cost_limits_of_the_workflow_are_accepted(text: str) -> None:
+    assert update_workflow.check_cost_limit(text) == text
+
+
+@pytest.mark.parametrize("text", ["", "0", "-1", "0.001", "nan", "inf", "$5", "None", "USD"])
+def test_other_cost_limits_are_refused(text: str) -> None:
+    with pytest.raises(ValueError, match="--cost-limit must be a number of at least 0.01, or none"):
+        update_workflow.check_cost_limit(text)
+
+
+@pytest.mark.parametrize(
+    ("state", "resumable"),
+    [
+        ({"status": "incomplete", "todo": ["bugs"]}, True),
+        ({"status": "running 02-bugs", "todo": ["bugs"]}, True),
+        ({"status": "failed", "todo": []}, True),
+        ({"status": "completed", "todo": []}, True),
+        ({"status": "needs_review", "todo": [], "checks": {"sany-base": "completed"}}, True),
+        ({"status": "needs_review", "todo": [], "checks": {"sany-base": "failed"}}, False),
+        ({"status": "running"}, False),
+        (None, False),
+        ("broken", False),
+    ],
+)
+def test_which_runs_can_resume(tmp_path: Path, state: Any, resumable: bool) -> None:
+    if state is not None:
+        (tmp_path / "run.json").write_text(state if state == "broken" else json.dumps(state))
+    assert update_workflow.can_resume(tmp_path) is resumable
+
+
+def test_usage_adds_up_all_turns(tmp_path: Path) -> None:
+    assert update_workflow.usage(tmp_path) is None
+    turn = {"seconds": 60.5, "cost_usd": 0.5, "complete": True}
+    tokens = {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 10}
+    state: dict[str, Any] = {"turns": ["01-model", "02-bugs"], "usage": {"01-model": {**turn, **tokens}}}
+
+    def usage(second: dict[str, Any]) -> dict[str, Any] | None:
+        state["usage"]["02-bugs"] = second
+        (tmp_path / "run.json").write_text(json.dumps(state))
+        return update_workflow.usage(tmp_path)
+
+    assert usage({**turn, **tokens}) == {
+        "complete": True,
+        "runtime_seconds": 121.0,
+        "total_tokens": 220,
+        "cached_input_tokens": 80,
+        "cost_usd": 1.0,
+        "phases": {},
+    }
+    for killed, cost in (({"started": 1.0, "saved": None}, 0.5), ({**turn, "seconds": None}, 1.0)):
+        result = usage(killed)
+        assert result is not None
+        assert (result["complete"], result["runtime_seconds"], result["cost_usd"]) == (False, 60.5, cost)
+
+
+@pytest.mark.parametrize(
+    ("body", "limits", "code"),
+    [
+        ("time.sleep(30)", {"incremental": 0.01}, PHASE_TIME_LIMIT_RC),
+        ("os.kill(os.getpid(), signal.SIGTERM)", {}, 143),
+    ],
+)
+def test_time_limits_and_interrupts_keep_their_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, limits: Any, code: int
+) -> None:
+    script = tmp_path / "run.py"
+    script.write_text(f"import os, signal, time\n{body}\n")
+    monkeypatch.setenv(update_workflow.RUN_ENV, str(script))
+    monkeypatch.setenv("TLA2TOOLS", "unused")
+    (tmp_path / "workflow").mkdir()
+    (tmp_path / "workflow/run.json").write_text('{"status": "running 01-model", "todo": ["model"]}')
+    pipeline = CIPipeline()
+    pipeline.run_dir, pipeline.ci_dir, pipeline.run_id = tmp_path, tmp_path, "my-run"
+    pipeline.inputs, pipeline.store, pipeline._attached_existing_run = {}, Mock(), True
+    pipeline.phase_time_limits = limits
+    with pytest.raises(SystemExit) as stopped:
+        pipeline._run_update_workflow(tmp_path)
+    assert stopped.value.code == code

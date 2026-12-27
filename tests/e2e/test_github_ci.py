@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -13,9 +14,11 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import test_cli_pipeline as base_fixtures
 import test_incremental_ci as incremental_fixtures
+import yaml
 
 from specular import resumelib
 from specular.ci_store import CIStore
@@ -749,7 +752,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(
             {key: attempt[key] for key in ("status", "complete", "exit_code", "failure", "reason", "resume")},
             {
-                "status": "failed",
+                "status": "incomplete",
                 "complete": False,
                 "exit_code": 75,
                 "failure": "provider",
@@ -758,9 +761,11 @@ class GitHubEvents(unittest.TestCase):
             },
         )
         summary = (reports / "summary.md").read_text()
-        self.assertIn("| failed (provider: rate_limit) | - |", summary)
+        self.assertIn("| incomplete (provider: rate_limit) | - |", summary)
         # The rate-limited Agent reported no token usage, so only its runtime is known.
-        self.assertRegex(summary, rf"\| failed \(provider: rate_limit\) \| - \| {run.name} \| \d+s \(incomplete\) \|")
+        self.assertRegex(
+            summary, rf"\| incomplete \(provider: rate_limit\) \| - \| {run.name} \| \d+s \(incomplete\) \|"
+        )
         self.assertIn(f"<code>{resume}</code>", summary)
         exported = json.loads((reports / run.name / "ci-result.json").read_text())
         self.assertEqual((exported["complete"], exported["failure"]), (False, "provider"))
@@ -772,9 +777,9 @@ class GitHubEvents(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls(), 1)
         summary = (reports / "summary.md").read_text()
-        self.assertIn("already attempted (failed) (provider: rate_limit)", summary)
+        self.assertIn("already attempted (incomplete) (provider: rate_limit)", summary)
         self.assertRegex(
-            summary, rf"\| already attempted \(failed\) \(provider: rate_limit\) \| - \| {run.name} \| - \|"
+            summary, rf"\| already attempted \(incomplete\) \(provider: rate_limit\) \| - \| {run.name} \| - \|"
         )
         self.assertIn(f"<code>{resume}</code>", summary)
 
@@ -785,7 +790,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls(), 2)
         summary = (reports / "summary.md").read_text()
-        self.assertIn("already attempted (failed) (incomplete) |", summary)
+        self.assertIn("already attempted (incomplete) |", summary)
         self.assertNotIn("rate_limit", summary)
         self.assertIn(f"<code>{resume}</code>", summary)
 
@@ -1006,36 +1011,67 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(self.calls(), 1)
 
     def workflow(self) -> dict[str, str]:
-        """Point --workflow at a fixture update workflow that records each start."""
+        """Point --workflow at a fixture update workflow that records each start and resume. A step costs $1."""
         control = self.fixture.work / "workflow"
         control.mkdir(exist_ok=True)
         script = control / "run.py"
         script.write_text(
-            "import json, os, shutil, sys\nfrom pathlib import Path\n"
+            "import json, os, shutil, sys, time\nfrom pathlib import Path\n"
             "control = Path(__file__).parent\n"
             "# Its adapters check the CI lease that Specular passes down.\n"
-            "os.fstat(int(os.environ['SPECULAR_CI_LOCK_FD']))\n"
-            "for key in ('SPECULAR_RUN_LOCK_FD', 'SPECULAR_CI_EVENT_LOCK_FD'):\n"
-            "    if key in os.environ:\n"
+            "for key in ('SPECULAR_CI_LOCK_FD', 'SPECULAR_RUN_LOCK_FD', 'SPECULAR_CI_EVENT_LOCK_FD'):\n"
+            "    if key != 'SPECULAR_CI_EVENT_LOCK_FD' or key in os.environ:\n"
             "        os.fstat(int(os.environ[key]))\n"
-            "command, case, run, *options = sys.argv[1:]\n"
-            "assert command == 'start'\n"
-            "for name in ('old-source', 'new-source', 'spec/base.tla', 'model-scope.md', 'update.patch'):\n"
-            "    assert (Path(case) / name).exists(), name\n"
             "with (control / 'calls').open('a') as stream:\n"
-            "    stream.write(' '.join(options) + '\\n')\n"
-            "(control / 'last-spec.tla').write_text((Path(case) / 'spec/base.tla').read_text())\n"
-            "(control / 'last-source.txt').write_text((Path(case) / 'new-source/logic.txt').read_text())\n"
-            "spec = Path(run) / 'properties/spec'\n"
-            "shutil.copytree(Path(case) / 'spec', spec)\n"
+            "    stream.write(' '.join(arg for arg in sys.argv[1:] if not arg.startswith('/')) + '\\n')\n"
+            "command, *paths = [arg for arg in sys.argv[1:] if not arg.startswith('--')]\n"
+            "run = Path(paths[-1])\n"
+            "spec = run / 'properties/spec'\n"
+            "if command == 'start':\n"
+            "    case = Path(paths[0])\n"
+            "    for name in ('old-source', 'new-source', 'spec/base.tla', 'model-scope.md', 'update.patch'):\n"
+            "        assert (case / name).exists(), name\n"
+            "    (control / 'last-spec.tla').write_text((case / 'spec/base.tla').read_text())\n"
+            "    (control / 'last-source.txt').write_text((case / 'new-source/logic.txt').read_text())\n"
+            "    shutil.copytree(case / 'spec', spec)\n"
+            "    steps = int((control / 'steps').read_text()) if (control / 'steps').exists() else 1\n"
+            "    state = {'todo': [f'step-{number}' for number in range(steps)], 'turns': [], 'usage': {}, 'checks': {}}\n"
+            "else:\n"
+            "    assert command == 'resume'\n"
+            "    state = json.loads((run / 'run.json').read_text())\n"
+            "    assert state['status'] not in ('completed', 'needs_review')\n"
+            "for arg in sys.argv[1:]:\n"
+            "    if arg.startswith('--cost-limit='):\n"
+            "        limit = arg.partition('=')[2]\n"
+            "        state['limit'] = None if limit == 'none' else float(limit)\n"
+            "\n"
+            "def finish(status, code):\n"
+            "    state['status'] = status\n"
+            "    (run / 'run.json').write_text(json.dumps(state))\n"
+            "    sys.exit(code)\n"
+            "\n"
+            "while state['todo']:\n"
+            "    unpriced = any('unpriced' in turn for turn in state['usage'].values())\n"
+            "    if state.get('limit') and (unpriced or len(state['turns']) >= state['limit']):\n"
+            "        finish('incomplete', 3)\n"
+            "    if (control / 'fail').exists():\n"
+            "        finish('failed', 1)\n"
+            "    state['turns'].append(f'turn-{len(state[\"turns\"])}')\n"
+            "    state['status'] = 'running ' + state['turns'][-1]\n"
+            "    (run / 'run.json').write_text(json.dumps(state))\n"
+            "    if (control / 'hang').exists():\n"
+            "        (control / 'pid').write_text(str(os.getpid()))\n"
+            "        time.sleep(60)\n"
+            "    price = {'unpriced': True} if (control / 'unpriced').exists() else {'cost_usd': 1.0}\n"
+            "    state['usage'][state['turns'][-1]] = {'started': time.time(), 'seconds': 60.0, 'complete': 'cost_usd' in price, **price}\n"
+            "    del state['todo'][0]\n"
             "with (spec / 'base.tla').open('a') as stream:\n"
             "    stream.write('\\\\* updated\\n')\n"
             "bugs = (control / 'bugs').read_text() if (control / 'bugs').exists() else 'NO BUGS\\n'\n"
-            "(Path(run) / 'bugs.md').write_text(bugs)\n"
+            "(run / 'bugs.md').write_text(bugs)\n"
             "review = ['Fixture review note'] if (control / 'review').exists() or not bugs.startswith('NO BUGS') else []\n"
-            "status = 'failed' if (control / 'fail').exists() else 'needs_review' if review else 'completed'\n"
-            "(Path(run) / 'run.json').write_text(json.dumps({'status': status, 'checks': {}, 'round3': {'review': review}}))\n"
-            "sys.exit({'completed': 0, 'needs_review': 2}.get(status, 1))\n"
+            "state['round3'] = {'review': review}\n"
+            "finish('needs_review', 2) if review else finish('completed', 0)\n"
         )
         return {"SPECULAR_WORKFLOW_RUN": str(script)}
 
@@ -1053,7 +1089,7 @@ class GitHubEvents(unittest.TestCase):
             extra_env=environment,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.workflow_calls(), ["--model=fixture-model --agent=fake --effort=high"])
+        self.assertEqual(self.workflow_calls(), ["start --model=fixture-model --agent=fake --effort=high"])
         self.assertEqual(self.calls(), 0)
         self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
         current = CIStore(self.ci).current()
@@ -1096,7 +1132,7 @@ class GitHubEvents(unittest.TestCase):
             extra_env=environment,
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertRegex((reports / "summary.md").read_text(), r"\| failed")
+        self.assertRegex((reports / "summary.md").read_text(), r"\| incomplete \|")
         self.assertEqual((self.ci / "current").resolve(), previous)
 
     def test_workflow_pr_result_is_inherited_after_squash(self) -> None:
@@ -1130,3 +1166,333 @@ class GitHubEvents(unittest.TestCase):
         self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
         report = next(reports.glob("*/ci-report.md")).read_text()
         self.assertIn("Fixture review note", report)
+
+    def control(self, name: str, text: str | None = "") -> None:
+        path = self.fixture.work / "workflow" / name
+        if text is None:
+            path.unlink()
+        else:
+            path.write_text(text)
+
+    def summary_row(self, reports: Path) -> str:
+        return next(
+            line
+            for line in (reports / "summary.md").read_text().splitlines()
+            if line.startswith("| ") and "Result" not in line
+        )
+
+    def stop_at_limit(self, limit: str = "1.5") -> tuple[dict[str, str], Path]:
+        """Stop the check of a PR of three steps after the second step."""
+        environment = self.workflow()
+        self.control("steps", "3")
+        self.write_config(f"trigger:\n  mode: auto\ncost_limit_usd:\n  per_run: {limit}\n")
+        self.fixture.git("checkout", "-qb", "feature")
+        self.write_config("trigger:\n  mode: auto\ncost_limit_usd:\n  per_run: 1000\n")
+        self.fixture.change_source("PR change\n")
+        self.fixture.git("checkout", "-q", "trunk")
+        previous = (self.ci / "current").resolve()
+        result, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertEqual((self.ci / "current").resolve(), previous)
+        return environment, reports
+
+    def resume_workflow(self, run: Path, *options: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+        script = str(self.fixture.work / "workflow/run.py")
+        return self.event(
+            "workflow_dispatch",
+            {},
+            f"--resume-run-id={run.name}",
+            *options,
+            model=None,
+            extra_env={"SPECULAR_WORKFLOW_RUN": script, "SPECULAR_MODEL": "new-model"},
+        )
+
+    def test_check_stops_at_the_cost_limit_of_the_target_branch_and_resumes(self) -> None:
+        environment, reports = self.stop_at_limit()
+        started = "start --model=fixture-model --agent=fake --effort=high --cost-limit=1.5"
+        self.assertEqual(self.workflow_calls(), [started])
+        run = self.fixture.latest()
+        self.assertRegex(
+            self.summary_row(reports), r"\| incomplete \(cost_limit: reached\) \| - \| [^|]+ \| 2m 0s, \$2\.00 \|$"
+        )
+        summary = (reports / "summary.md").read_text()
+        command = f"specular run --ci-dir={self.ci} --run-id={run.name} --cost-limit=USD"
+        self.assertIn(f"<code>{command}</code>", summary)
+        self.assertIn("Enter a higher limit in **Cost limit**, or `none`.", summary)
+        record = json.loads((run / "ci-result.json").read_text())
+        self.assertEqual(
+            {key: record[key] for key in ("complete", "candidate", "exit_code", "failure", "reason", "resume")},
+            {
+                "complete": False,
+                "candidate": True,
+                "exit_code": 3,
+                "failure": "cost_limit",
+                "reason": "reached",
+                "resume": command,
+            },
+        )
+
+        again, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(again.returncode, 1, again.stdout + again.stderr)
+        self.assertIn("already attempted (incomplete) (cost_limit: reached)", self.summary_row(reports))
+        self.assertEqual(self.workflow_calls(), [started])
+        stopped, reports = self.resume_workflow(run)
+        self.assertEqual(stopped.returncode, 3, stopped.stdout + stopped.stderr)
+        self.assertIn("$2.00", self.summary_row(reports))
+
+        resumed, reports = self.resume_workflow(run, "--cost-limit=10")
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertRegex(self.summary_row(reports), r"\| resumed \| PASS \| [^|]+ \| 3m 0s, \$3\.00 \|$")
+        self.assertEqual(self.workflow_calls(), [started, "resume --cost-limit=1.5", "resume --cost-limit=10.0"])
+        reused, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
+        self.assertIn("reused candidate result", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 3)
+
+        finished, _ = self.resume_workflow(run)
+        self.assertEqual(finished.returncode, 1)
+        self.assertIn("is already complete", finished.stderr)
+        repeated = self.fixture.run_ci(f"--run-id={run.name}")
+        self.assertEqual(repeated.returncode, 1)
+        self.assertIn("no unfinished agent conversation", repeated.stderr)
+        self.assertEqual(len(self.workflow_calls()), 3)
+
+    def test_branch_check_resumes_on_the_runner_after_its_limit(self) -> None:
+        environment = self.workflow()
+        self.control("steps", "2")
+        self.write_config("trigger:\n  mode: auto\ncost_limit_usd:\n  per_run: 1\n")
+        self.fixture.change_source("one\n")
+        head = self.fixture.git("rev-parse", "HEAD")
+        event = {"ref": "refs/heads/trunk", "after": head}
+        result, _ = self.event("push", event, "--workflow", extra_env=environment)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        run = self.fixture.latest()
+        with patch.dict(os.environ, environment):
+            resumed = self.fixture.run_ci(f"--run-id={run.name}", "--cost-limit=none")
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertEqual(CIStore(self.ci).current()["source_commit"], head)
+        result, reports = self.event("push", event, "--workflow", extra_env=environment)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("reused current result", self.summary_row(reports))
+
+    def push_workflow(self, environment: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], Path]:
+        head = self.fixture.git("rev-parse", "HEAD")
+        return self.event("push", {"ref": "refs/heads/trunk", "after": head}, "--workflow", extra_env=environment)
+
+    def spend_earlier(self, run: Path) -> None:
+        path = run / "workflow/run.json"
+        state = json.loads(path.read_text())
+        for turn in state["usage"].values():
+            turn["started"] -= 400 * 24 * 3600
+        path.write_text(json.dumps(state))
+
+    def test_checks_stop_at_the_limit_of_a_week(self) -> None:
+        environment = self.workflow()
+        self.write_config("cost_limit_usd:\n  per_run: 5\n  per_week: 3\n")
+        self.fixture.change_source("one\n")
+        self.assertEqual(self.push_workflow(environment)[0].returncode, 0)
+        self.control("steps", "3")
+        self.fixture.change_source("two\n")
+        stopped, reports = self.push_workflow(environment)
+        self.assertEqual(stopped.returncode, 3, stopped.stdout + stopped.stderr)
+        run = self.fixture.latest()
+        self.assertRegex(
+            self.summary_row(reports), r"\| incomplete \(cost_limit: per_week\) \| - \| [^|]+ \| 2m 0s, \$2"
+        )
+        summary = (reports / "summary.md").read_text()
+        self.assertIn("raising `cost_limit_usd.per_week` in `.specular/ci.yml`", summary)
+        self.assertNotIn("**Cost limit**", summary)
+        again, reports = self.push_workflow(environment)
+        self.assertEqual(again.returncode, 1, again.stdout + again.stderr)
+        self.assertIn("already attempted (incomplete) (cost_limit: per_week)", self.summary_row(reports))
+
+        refused, reports = self.resume_workflow(run, "--cost-limit=none")
+        self.assertEqual(refused.returncode, 3, refused.stdout + refused.stderr)
+        self.assertIn("incomplete (cost_limit: per_week)", self.summary_row(reports))
+        self.assertIn("2m 0s, $2.00", self.summary_row(reports))
+        self.write_config("cost_limit_usd:\n  per_week: 4\n")
+        resumed, reports = self.resume_workflow(run)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertIn("| resumed | PASS |", self.summary_row(reports))
+        start = "start --model=fixture-model --agent=fake --effort=high --cost-limit="
+        self.assertEqual(
+            self.workflow_calls(), [start + "3.0", start + "2.0", "resume --cost-limit=2.0", "resume --cost-limit=3.0"]
+        )
+
+    def test_no_check_starts_while_the_limit_of_a_period_is_used_up(self) -> None:
+        environment = self.workflow()
+        self.write_config("cost_limit_usd:\n  per_year: 1\n")
+        self.fixture.change_source("one\n")
+        self.assertEqual(self.push_workflow(environment)[0].returncode, 0)
+        first = self.fixture.latest()
+        current = (self.ci / "current").resolve()
+        reused, reports = self.push_workflow(environment)
+        self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
+        self.assertIn("reused current result", self.summary_row(reports))
+
+        self.fixture.change_source("two\n")
+        attempts = list((self.ci / ".github-ci/attempts").glob("*"))
+        for _ in range(2):
+            refused, reports = self.push_workflow(environment)
+            self.assertEqual(refused.returncode, 3, refused.stdout + refused.stderr)
+            self.assertIn("| incomplete (cost_limit: per_year, not started) | - | - | - |", self.summary_row(reports))
+            self.assertIn("When the next year starts", (reports / "summary.md").read_text())
+        self.assertEqual(list((self.ci / ".github-ci/attempts").glob("*")), attempts)
+        self.assertEqual((self.ci / "current").resolve(), current)
+        self.assertEqual(len(self.workflow_calls()), 1)
+
+        self.spend_earlier(first)
+        started, _ = self.push_workflow(environment)
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        self.assertEqual(len(self.workflow_calls()), 2)
+
+    def test_a_resume_reads_the_limits_again(self) -> None:
+        self.stop_at_limit()
+        run = self.fixture.latest()
+        self.write_config("cost_limit_usd:\n  per_run: 2.5\n")
+        self.assertEqual(self.resume_workflow(run)[0].returncode, 0)
+        self.assertEqual(self.workflow_calls()[1:], ["resume --cost-limit=2.5"])
+
+    def test_a_resume_after_the_limits_were_removed(self) -> None:
+        self.stop_at_limit()
+        self.write_config("trigger:\n  mode: auto\n")
+        self.assertEqual(self.resume_workflow(self.fixture.latest())[0].returncode, 0)
+        self.assertEqual(self.workflow_calls()[1:], ["resume --cost-limit=none"])
+
+    def test_unknown_price_stops_a_limited_check(self) -> None:
+        environment = self.workflow()
+        self.control("unpriced")
+        _, reports = self.stop_at_limit()
+        self.assertIn("incomplete (cost_limit: unknown_price)", self.summary_row(reports))
+        summary = (reports / "summary.md").read_text()
+        self.assertIn("--cost-limit=none</code>", summary)
+        self.assertIn("Enter `none` in **Cost limit**", summary)
+        resumed, _ = self.resume_workflow(self.fixture.latest(), "--cost-limit=none")
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertEqual(environment["SPECULAR_WORKFLOW_RUN"], str(self.fixture.work / "workflow/run.py"))
+
+    def test_resume_after_the_runner_stopped_without_a_result(self) -> None:
+        self.stop_at_limit()
+        run = self.fixture.latest()
+        (run / "ci-result.json").unlink()
+        resumed, reports = self.resume_workflow(run, "--cost-limit=5")
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertTrue(json.loads((reports / run.name / "ci-result.json").read_text())["candidate"])
+
+    def test_a_finished_workflow_is_published_without_running_it_again(self) -> None:
+        self.stop_at_limit()
+        run = self.fixture.latest()
+        output = run / "workflow"
+        subprocess.run(
+            [sys.executable, str(self.fixture.work / "workflow/run.py"), "resume", str(output), "--cost-limit=none"],
+            env={**os.environ, "SPECULAR_CI_LOCK_FD": "0", "SPECULAR_RUN_LOCK_FD": "0"},
+            check=True,
+        )
+        shutil.rmtree(run / "footest/.specular-output/spec")  # As if it stopped while it replaced the model.
+        calls = self.workflow_calls()
+        resumed, _ = self.resume_workflow(run)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertEqual(self.workflow_calls(), calls)
+
+    def test_a_canceled_workflow_stops_and_resumes(self) -> None:
+        environment = self.workflow()
+        self.control("hang")
+        self.fixture.change_source("one\n")
+        event = {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")}
+        pid = self.fixture.work / "workflow/pid"
+        result, reports = self.event("push", event, "--workflow", extra_env=environment, signal_on=pid)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("incomplete (interrupted)", self.summary_row(reports))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pid.read_text()), 0)
+        self.control("hang", None)
+        resumed, reports = self.resume_workflow(self.fixture.latest())
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertIn("| resumed | PASS |", self.summary_row(reports))
+
+    def test_a_failed_workflow_can_resume(self) -> None:
+        environment = self.workflow()
+        self.control("fail")
+        self.fixture.change_source("one\n")
+        event = {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")}
+        result, reports = self.event("push", event, "--workflow", extra_env=environment)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("| incomplete |", self.summary_row(reports))
+        self.assertIn(
+            "ERROR: update workflow did not complete (exit 1, status failed); see ", result.stdout + result.stderr
+        )
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.control("fail", None)
+        resumed, _ = self.resume_workflow(self.fixture.latest())
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+
+    def test_a_result_of_two_workflow_versions_is_not_reused(self) -> None:
+        environment, _ = self.stop_at_limit()
+        script = Path(environment["SPECULAR_WORKFLOW_RUN"])
+        original = script.read_text()
+        run = self.fixture.latest()
+        script.write_text(original + "# A newer version\n")
+        self.assertEqual(self.resume_workflow(run)[0].returncode, 3)
+        script.write_text(original)
+        resumed, _ = self.resume_workflow(run, "--cost-limit=none")
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertIn("Checker version or update workflow changed", resumed.stdout)
+        snapshot = json.loads((run / "ci-result.json").read_text())["snapshot"]
+        self.assertIsNone(CIStore(self.ci).snapshot(snapshot)["check_key"])
+
+    def test_cost_limit_is_refused_where_it_would_not_work(self) -> None:
+        self.write_config("trigger:\n  mode: auto\ncost_limit_usd:\n  per_run: 5\n")
+        self.fixture.change_source("one\n")
+        result, reports = self.push()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cost_limit_usd only works with --workflow", (reports / "summary.md").read_text())
+        self.assertEqual(self.calls(), 0)
+        self.assertEqual(list((self.ci / ".github-ci/attempts").glob("*")), [])
+        for options, message in (
+            (("--cost-limit=5",), "--cost-limit requires --resume-run-id"),
+            (("--resume-run-id=run", "--cost-limit=$5"), "--cost-limit must be a number"),
+        ):
+            result, _ = self.event("workflow_dispatch", {}, *options, model=None)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message, result.stderr)
+        result = self.fixture.run_ci("--incremental", "--cost-limit=5")
+        self.assertIn("--cost-limit requires --workflow", result.stderr)
+
+        self.write_config("trigger:\n  mode: auto\n")
+        run = self.fail_github_check()
+        self.write_config("cost_limit_usd:\n  per_week: 5\n")
+        result, _ = self.dispatch_resume(run.name)
+        self.assertIn("cost_limit_usd only works for runs with --workflow", result.stderr)
+        self.write_config("trigger:\n  mode: auto\n")
+        result, _ = self.dispatch_resume(run.name, "--cost-limit=5")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--cost-limit only works for runs of the update workflow", result.stderr + result.stdout)
+        self.assertEqual(self.calls(), 1)
+
+    def test_template_passes_the_cost_limit_of_a_resumed_check(self) -> None:
+        template = Path(__file__).resolve().parents[2] / "examples/ci/specular-ci.yml"
+        workflow = yaml.safe_load(template.read_text())
+        self.assertIn("cost_limit", workflow[True]["workflow_dispatch"]["inputs"])  # YAML reads the key "on" as true.
+        job = next(iter(workflow["jobs"].values()))
+        self.assertEqual(job["env"]["COST_LIMIT"], "${{ inputs.cost_limit }}")
+        script = next(step["run"] for step in job["steps"] if step.get("name") == "Check the update")
+        command = self.fixture.work / "bin/specular"
+        command.parent.mkdir()
+        command.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        command.chmod(0o755)
+        environment = {
+            **{name: "" for name in job["env"]},
+            "PATH": f"{command.parent}:{os.environ['PATH']}",
+            "CI_DIR": "/ci",
+            "GITHUB_WORKSPACE": "/source",
+            "REPORTS": "/reports",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "RESUME_RUN_ID": "my-run",
+        }
+        common = ["ci", "--ci-dir=/ci", "--artifact=/source", "--reports-dir=/reports", "--resume-run-id=my-run"]
+        for limit, options in (("", []), ("none", ["--cost-limit=none"]), ("$5 x", ["--cost-limit=$5 x"])):
+            result = subprocess.run(
+                ["bash", "-c", script], env={**environment, "COST_LIMIT": limit}, capture_output=True, text=True
+            )
+            self.assertEqual((result.returncode, result.stdout.splitlines()), (0, [*common, *options]), result.stderr)
