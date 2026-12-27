@@ -6,6 +6,7 @@ import re
 import sqlite3
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -99,8 +100,9 @@ def _representative(rows):
     first, *others = sorted(rows, key=rank)
     extra = "".join(
         f" Also: {row['test']['name']} ({row['origin']}, old: {row['test']['old']}, new: reproduced). {row['detail']}"
-        for row in others
         if "test" in row
+        else f" {row['detail']}"
+        for row in others
     )
     return dict(first, detail=first["detail"] + extra) if extra else first
 
@@ -117,7 +119,8 @@ def markdown(report):
         evidence = ""
         if test := bug.get("test"):
             evidence = f" Test: {test['name']} (old: {test['old']}, new: {test['new']})."
-        lines.append(f"{number}. **{bug['title']}** — `{bug['origin']}`  \n   {bug['detail']}{evidence}")
+        label = f" (`{bug['id']}`)" if "id" in bug else ""
+        lines.append(f"{number}. **{bug['title']}** — `{bug['origin']}`{label}  \n   {bug['detail']}{evidence}")
     if report.get("notes"):
         lines.append(report["notes"])
     return "\n\n".join(lines) + "\n"
@@ -132,7 +135,14 @@ def _stage_report(folder, result, report):
     text = markdown({**report, "bugs": result["bugs"]})
     if result["verdict"] == "INCOMPLETE":
         text = "INCOMPLETE\n" + (text if result["bugs"] else "")
-    _stage(folder, result, text + "".join(f"\nWarning: {w}\n" for w in result.get("warnings", [])))
+    for warning in result.get("warnings", []):
+        text += f"\nWarning: {warning}\n"
+    if report.get("ignored"):
+        text += "\n## Ignored findings\n"
+        for entry in report["ignored"]:
+            note = f"Ignored {entry['id']} by {entry['actor']} at {entry['time']}: {entry['reason']}"
+            text += "\n    " + "\n    ".join(note.splitlines()) + "\n"
+    _stage(folder, result, text)
 
 
 def _publish_files(folder, run):
@@ -141,11 +151,15 @@ def _publish_files(folder, run):
         (folder / name).replace(run / name)
 
 
+def _version(ci):
+    return {k: ci[k] for k in ("base", "revision", "pr", "pr_base")}
+
+
 def _result(run, ci, verdict, bugs):
     return {
         "version": 1,
         "run_id": run.name,
-        **{k: ci[k] for k in ("base", "revision", "pr", "pr_base")},
+        **_version(ci),
         "verdict": verdict,
         "bugs": bugs,
     }
@@ -169,7 +183,7 @@ def _identity(run, ci):
     return {
         "path": str(run.resolve()),
         "attempt": ci.get("attempt"),
-        **{k: ci[k] for k in ("base", "revision", "pr", "pr_base")},
+        **_version(ci),
     }
 
 
@@ -180,8 +194,8 @@ def begin(run, ci, *, db=None, recheck=False):
     with transaction as db, TemporaryDirectory(dir=run) as folder:
         scope = f"last:{ci['pr']}"
         previous = _load(db, "last:None")
+        latest = previous if ci["pr"] is None else _load(db, scope)
         if recheck:
-            latest = previous if ci["pr"] is None else _load(db, scope)
             expected = _identity(run, ci)
             if "check" not in latest:
                 # An interruption can leave this run's new attempt in the journal but not in run.json.
@@ -192,10 +206,31 @@ def begin(run, ci, *, db=None, recheck=False):
         identity = _identity(run, dict(ci, attempt=attempt))
         if ci["pr"]:
             identity["branch_attempt"] = previous.get("attempt")
+            identity["branch_check"] = previous.get("check", 0)
+            # A later push changes which decisions apply, not what this PR reported.
+            for field in ("reviewed", "verified"):
+                if latest.get(field):
+                    identity[field] = latest[field]
+        if latest.get("dismissed") and _same_version(latest, ci, previous):
+            identity["dismissed"] = latest["dismissed"]
         _store(db, scope, identity)
         _stage(Path(folder), _result(run, ci, "INCOMPLETE", []), "INCOMPLETE\n")
         _publish_files(Path(folder), run)
     ci["attempt"] = attempt
+    ci.pop("check", None)
+
+
+def _same_version(latest, ci, branch):
+    if not _version(ci).items() <= latest.items():
+        return False
+    if not ci["pr"]:
+        return True
+    # Feedback changes a verdict, not the code already reviewed.
+    return latest.get("branch_attempt") == branch.get("attempt")
+
+
+def _bug_id(key):
+    return "BUG-" + hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 def resume(run, ci):
@@ -211,11 +246,12 @@ def resume(run, ci):
         with TemporaryDirectory(dir=run) as folder:
             _stage_report(Path(folder), result, report)
             _publish_files(Path(folder), run)
+        ci["check"] = current["check"]
         return result
 
 
 def _finding(key, title, origin, detail, fail=False):
-    fid = "BUG-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+    fid = _bug_id(key)
     return {"id": fid, "title": title, "origin": origin, "effect": "fail" if fail else "warning", "detail": detail}
 
 
@@ -247,21 +283,37 @@ def _rows(db, scope):
     return evidence
 
 
-def _merge(*layers):
-    """Later observations supersede only the same input, including closures."""
+def _combine(*layers):
+    """Keep each input, including inferences, until decisions have been applied."""
     result = {}
     for layer in layers:
         for key, rows in layer.items():
-            current = result.setdefault(key, {})
-            current.update(rows)
-            # A reproduction replaces an inference. A fix for some other input cannot.
-            if "" in current and any(_open(current)):
-                current.pop("")
+            result.setdefault(key, {}).update(rows)
+    return result
+
+
+def _merge(*layers):
+    """A visible reproduction replaces an inference. A fix for some other input cannot."""
+    result = _combine(*layers)
+    for rows in result.values():
+        if "" in rows and any(_open(rows)):
+            rows.pop("")
     return result
 
 
 def _open(rows):
     return {name: row for name, row in rows.items() if not row.get("fixed")}
+
+
+def _hide_reviewed(evidence, dismissed):
+    """Hide only the reviewed inputs, never a fix or another input for that key."""
+    for key in dismissed.keys() & evidence.keys():
+        rows = evidence[key]
+        for name in dismissed[key]:
+            if name in rows and not rows[name].get("fixed"):
+                del rows[name]
+        if not rows:
+            del evidence[key]
 
 
 def _unresolved(evidence):
@@ -275,7 +327,9 @@ def _findings(history, inferred, changed):
         if opened := _open(rows):
             finding = _representative(opened.values())
             if key in inferred and finding["effect"] != "fail":
-                finding = inferred[key]
+                # The new inference describes the bug, not a rerun of these inputs.
+                detail = f"{inferred[key]['detail']} Earlier inputs: {', '.join(opened)}."
+                finding = dict(inferred[key], detail=detail)
             reported = key in history.known and key not in changed and finding["effect"] != "fail"
             public = dict(finding, reported_before=reported)
             public.pop("observed", None)
@@ -298,17 +352,35 @@ def _checked(db, source):
     return db.execute("SELECT 1 FROM snapshots WHERE scope = ?", (source,)).fetchone() is not None
 
 
+def _titles(evidence):
+    # Carry the input and title, not a claim that this revision was tested.
+    return {key: {name: {"title": row["title"]} for name, row in rows.items()} for key, rows in evidence.items()}
+
+
 def _baseline(db, source, *, branch=False):
     tip = _load(db, "branch-tip")
     # A batch after a merge can start before the target moved. PRs against
     # historical bases, on the other hand, must still see their own snapshot.
-    if _checked(db, source) and not (branch and _checked(db, "pending-merge")):
-        if source != tip:
-            return _unresolved(_rows(db, source))
-        base = _rows(db, source)
+    checked = _checked(db, source)
+    if checked and not (branch and _checked(db, "pending-merge")):
+        base = _unresolved(_rows(db, source))
+        ignored = _load(db, "ignored:" + source)
     else:
-        base = _merge(_rows(db, tip) if tip else {}, _rows(db, "skipped"))
-    return _merge(_rows(db, "pending-merge"), _unresolved(base))
+        base = _unresolved(_merge(_rows(db, tip) if tip else {}, _rows(db, "skipped")))
+        ignored = _load(db, "ignored:" + tip) if tip else {}
+    if branch or not checked:
+        ignored = _combine(ignored, _load(db, "ignored:skipped"))
+    if branch or not checked or source == tip:
+        base = _merge(_rows(db, "pending-merge"), base)
+    return base, _titles(ignored)
+
+
+def _save_ignored(db, revision, inputs):
+    # Keep names for validating an explicit fix without adding them to agent hints.
+    if inputs:
+        _store(db, "ignored:" + revision, inputs)
+    else:
+        db.execute("DELETE FROM snapshots WHERE scope = ?", ("ignored:" + revision,))
 
 
 @dataclass
@@ -320,6 +392,8 @@ class _History:
     local: dict
     previous: dict
     known: set
+    ignored: dict
+    reviewed: dict
 
 
 def _carry(evidence, *, private=False):
@@ -341,13 +415,18 @@ def _carry(evidence, *, private=False):
 
 def _history(db, ci):
     _init(db)
+    latest = _load(db, f"last:{ci['pr']}")
+    dismissed = latest.get("dismissed", {})
+    if dismissed and not _same_version(latest, ci, _load(db, "last:None")):
+        dismissed = {}
     source = "rev:" + (ci["pr_base"] or ci["base"])
     target = "rev:" + ci["revision"]
     tip = _load(db, "branch-tip")
     # A repeated batch must not revive findings from before a merged PR.
     baseline = target if not ci["pr"] and target == tip else source
-    base = _baseline(db, baseline, branch=not ci["pr"])
+    base, ignored = _baseline(db, baseline, branch=not ci["pr"])
     known = set(base)
+    reviewed = latest.get("reviewed", {}) if ci["pr"] else {}
     previous = {}
     if ci["pr"]:
         # An identical revision is not evidence that another PR was merged.
@@ -356,9 +435,18 @@ def _history(db, ci):
         previous = _rows(db, scope)
         # A confirmed fix makes the next reproduction new, even on a different input.
         fixed = {key for key, rows in previous.items() if not _open(rows)}
+        fixed.update(latest.get("verified", ()))
         known.difference_update(fixed)
         prior = _carry(previous, private=True)
-        local = _merge(prior, _rows(db, target))
+        exact = _rows(db, target)
+        _hide_reviewed(exact, dismissed)
+        # Revisiting a reviewed head must not revive its original blocking verdict.
+        for key in exact.keys() & reviewed.keys():
+            for name, row in _open(exact[key]).items():
+                prior_review = reviewed[key].get(name)
+                if prior_review and row.get("observed", 0) <= prior_review.get("observed", 0):
+                    row["effect"] = "warning"
+        local = _merge(prior, exact)
         # Reusing a head must not backdate an observation or let a stale pass
         # cancel a failure on a later push.
         for key, rows in prior.items():
@@ -375,16 +463,29 @@ def _history(db, ci):
         skipped = _rows(db, "skipped")
         local = _merge(_carry(skipped), _rows(db, target))
         known.update(skipped)
+        # Only a real test on this exact tree can prove a silent recurrence.
+        closed = _load(db, "branch-fixes")
+        for key, rows in _load(db, "ignored:" + target).items():
+            fixes = closed.get(key, {})
+            for name, row in rows.items():
+                if name in ignored.get(key, {}):
+                    ignored[key][name] = row
+                elif "test" in row and (
+                    name in base.get(key, {}) or name in skipped.get(key, {}) or name in fixes or "" in fixes
+                ):
+                    local.setdefault(key, {}).setdefault(name, row)
         # The same tree can land again. Its original failure is not a recurrence
         # if the branch continued to report that key between the two checks.
         if target != tip or source == target:
             for key, rows in local.items():
                 # An unfinished check is not a prior report for its own retry.
-                if key in base and not any(row.get("effect") == "fail" for row in skipped.get(key, {}).values()):
+                if (key in base or key in ignored) and not any(
+                    row.get("effect") == "fail" for row in skipped.get(key, {}).values()
+                ):
                     for row in _open(rows).values():
                         row["effect"] = "warning"
     # Branch fixes apply to the tip and skipped bases, not historical targets.
-    candidates = local.keys() - known
+    candidates = (local.keys() | reviewed.keys()) - known - ignored.keys()
     if candidates and (baseline == tip or not _checked(db, baseline)):
         closed = _load(db, "branch-fixes")
         fixed.update(key for key in candidates if "" in closed.get(key, {}))
@@ -396,15 +497,21 @@ def _history(db, ci):
                 row["effect"] = "fail"
                 # Date the recurrence on this check, not the report that was fixed.
                 row.pop("observed", None)
-    active = _merge(_carry(base), local)
-    known.intersection_update(_unresolved(active))
-    return _History(source, target, base, active, local, previous, known)
+    inherited = _carry(base)
+    _hide_reviewed(inherited, dismissed)
+    _hide_reviewed(local, dismissed)
+    active = _merge(inherited, local)
+    known.intersection_update(_unresolved(active).keys() | dismissed.keys())
+    # A review counts on this PR only. It is neither an open finding nor a fix.
+    known.update((ignored.keys() | reviewed.keys()) - fixed)
+    return _History(source, target, base, active, local, previous, known, ignored, reviewed)
 
 
-def prior(ci):
+def prior(ci, *, include_reviewed=False):
     """Use a single name for one trigger, a list for several, and null for an inference."""
     with closing(_connect(ci)) as db:
-        active = _history(db, ci).active
+        history = _history(db, ci)
+    active = _merge(history.reviewed, history.active) if include_reviewed else history.active
     prior_keys = {}
     for key, rows in sorted(active.items()):
         if names := list(_open(rows)):
@@ -414,7 +521,7 @@ def prior(ci):
 
 def hints(ci, findings, work):
     """Bound prior context, not history. Prefer symbols in the current findings."""
-    prior_keys = prior(ci)
+    prior_keys = prior(ci, include_reviewed=True)
     symbols = set(re.findall(r"[a-z0-9_]+", findings.lower()))
     keys = sorted(prior_keys, key=lambda k: re.split(r"[./]", k.split(":")[0])[-1] not in symbols)
     lines = ["# Prior keys/tests (not evidence)"]
@@ -452,19 +559,22 @@ def _assess(report, history, comparable, allow_fixes, warnings):
             try:
                 _test(test, fixed=True)
                 name = test["name"]
-                if key not in active:
+                if key not in active and key not in history.ignored:
                     raise ValueError("No matching unresolved bug")
-                if name not in active[key]:
+                original = active.get(key, {}).get(name) or history.ignored.get(key, {}).get(name)
+                if original is None:
                     raise ValueError("The test does not match the original trigger")
-                if "test" in active[key][name]:
+                if "test" in original:
                     raise ValueError("Conflicting test results on the same revision")
             except ValueError as error:
                 warnings.append(f"Ignored fix for {key}: {error}.")
                 continue
-            closed = {"fixed": True, "title": active[key][name]["title"]}
+            closed = {"fixed": True, "title": original["title"]}
             own = history.local.setdefault(key, {})
-            own.pop("", None)
-            own[name] = active[key][name] = closed
+            # A pass for a hidden input doesn't resolve a separate, visible inference.
+            if "" not in active.get(key, {}):
+                own.pop("", None)
+            own[name] = active.setdefault(key, {})[name] = closed
             # Closing a PR-only trigger cannot close an unverified branch finding.
             if not _open(active[key]) and (prior := history.base.get(key, {}).get("")):
                 active[key][""] = _finding(key, prior["title"], "PRE_EXISTING", "Unresolved on the target branch.")
@@ -503,54 +613,90 @@ def _assess(report, history, comparable, allow_fixes, warnings):
     return inferred
 
 
-def _advance(db, history, target, *, merged=None):
+def _save_base(db, history):
     if not _checked(db, history.source):
         _store(db, history.source, history.base)
+        _save_ignored(db, history.source, _titles(history.ignored))
+
+
+def _remaining(inputs, observations):
+    """Only a matching input supersedes a review decision."""
+    remaining = {}
+    for key, rows in inputs.items():
+        other = observations.get(key, {})
+        kept = {name: row for name, row in rows.items() if name not in other and (name or not any(other))}
+        if kept:
+            remaining[key] = kept
+    return remaining
+
+
+def _advance(db, history, target, *, merged=None, dismissed):
+    _save_base(db, history)
     if merged is None:
         # A branch batch can also verify fixes for earlier incomplete checks.
         prior = _merge(history.base, _rows(db, "skipped"))
-        active = history.active
+        assessed = active = history.active
     else:
         prior = history.base
-        active = _carry(_merge(prior, merged))
+        assessed = _combine(prior, merged)
+        # Observations superseded by a branch fix cannot undo that fix.
+        dismissed = {key: rows for key, rows in dismissed.items() if _open(assessed.get(key, {}))}
+        _hide_reviewed(assessed, dismissed)
+        active = _carry(_merge(assessed))
     # Later snapshots omit closed rows. Remember which already-published PR
     # checks a confirmed fix supersedes, even after the branch moves again.
     closed = _load(db, "branch-fixes")
     cutoff = db.execute("SELECT max(rowid) FROM checks").fetchone()[0] or 0
-    for key, rows in prior.items():
+    ignored = _remaining(_combine(history.ignored, dismissed), assessed)
+    # A verified fix supersedes earlier observations whether or not the
+    # input was visible. An ignored input has no such cutoff.
+    for key, rows in _combine(history.ignored, prior).items():
         remaining = _open(active.get(key, {}))
-        if not remaining:
+        if not remaining and key not in ignored:
             closed[key] = {"": cutoff}  # The entire key was fixed.
-        elif names := rows.keys() - remaining.keys() - {""}:
+        elif names := rows.keys() - remaining.keys() - ignored.get(key, {}).keys() - {""}:
             closed.setdefault(key, {}).update(dict.fromkeys(names, cutoff))
     _store(db, "branch-fixes", closed)
     _store(db, target, active)
+    _save_ignored(db, target, ignored)
     _store(db, "branch-tip", target)
     _store(db, "skipped", {})
+    _save_ignored(db, "skipped", ())
     db.execute("DELETE FROM snapshots WHERE scope = 'pending-merge'")
 
 
-def _record(db, ci, history, complete, check_id):
+def _record(db, ci, history, complete, check_id, dismissed):
     if ci["pr"]:
         # A quiet push carries evidence; it does not refresh its date.
         for rows in history.local.values():
             for row in rows.values():
                 row.setdefault("observed", check_id)
-        _store(db, history.target, history.local)
+        # Keep exact-tree observations for a future comparison against a
+        # different target. They must not re-enter the PR's pending list.
+        snapshot = history.local
+        if dismissed:
+            original = _rows(db, history.target)
+            hidden = {k: {n: r for n, r in original.get(k, {}).items() if n in names} for k, names in dismissed.items()}
+            snapshot = _combine(_unresolved(hidden), snapshot)
+        _store(db, history.target, snapshot)
         # Partial passes are evidence on this head only. Carry all previously
         # failing inputs to the next push until one head clears the whole key.
         pending = _merge(history.previous, _unresolved(history.local))
+        still_ignored = _remaining(history.ignored, history.local)
         for key, rows in history.local.items():
             # The empty input is an inference, not an outstanding failing test.
             if not (_open(history.active[key]).keys() - {""}):
-                pending[key] = rows
+                if key not in dismissed and (key not in still_ignored or _open(rows)):
+                    pending[key] = rows
         _store(db, f"pr:{ci['pr']}", pending)
     elif complete:
-        _advance(db, history, history.target)
+        _advance(db, history, history.target, dismissed=dismissed)
     else:
         # Carry positive evidence through skipped commits, never a closure or tip.
-        db.execute("INSERT OR IGNORE INTO snapshots VALUES (?, ?)", (history.source, json.dumps(history.base)))
+        _save_base(db, history)
         observed = _unresolved(history.active)
+        if not _checked(db, history.target):
+            _save_ignored(db, history.target, history.ignored)
         _store(db, history.target, _merge(_rows(db, history.target), observed))
         _store(db, "skipped", _merge(_rows(db, "skipped"), observed))
 
@@ -558,6 +704,9 @@ def _record(db, ci, history, complete, check_id):
 def _merged_reports(db, latest):
     """Return the checked PR's own evidence, excluding observations superseded on main."""
     reports = _rows(db, f"pr:{latest['pr']}:rev:{latest['revision']}")
+    # An exact merge applies the decision in _advance. Otherwise retain the
+    # evidence observed on the PR, not the decision made for a different tree.
+    reports = _combine(latest.get("reviewed", {}), reports)
     closed = _load(db, "branch-fixes")
     for key, rows in reports.items():
         fixed = closed.get(key, {})
@@ -565,7 +714,7 @@ def _merged_reports(db, latest):
             observed = rows[name].get("observed", latest["check"])
             if observed <= max(fixed.get("", 0), fixed.get(name, 0)):
                 del rows[name]
-    return reports
+    return {key: rows for key, rows in reports.items() if rows}
 
 
 def record_merge(directory, pr, base, revision, *, pr_revision=None):
@@ -593,7 +742,8 @@ def record_merge(directory, pr, base, revision, *, pr_revision=None):
         reusable = not moved and not unfinished and revision == latest["revision"]
         if reusable:
             history = _history(db, ci)
-            _advance(db, history, "rev:" + revision, merged=reports)
+            dismissed = latest.get("dismissed", {}) if _same_version(latest, ci, branch) else {}
+            _advance(db, history, "rev:" + revision, merged=reports, dismissed=dismissed)
         else:
             # A branch check is still needed. Carry reports without promoting
             # either the PR tree or its verdict to the branch tip.
@@ -633,6 +783,10 @@ def publish(run, ci, report, *, review, incomplete=False, tlc_incomplete=False, 
         # A timed-out model check cannot prove a fix, but it does not invalidate
         # a reproduced regression in the real code. Invalid models stay incomplete.
         comparable = ci["pr_base"] in (None, ci["base"]) and not incomplete
+        if ci["pr"]:
+            # A later push can verify a dismissed input. These private
+            # observations don't make the key known on the target branch.
+            history.ignored = _combine(history.ignored, _titles(history.reviewed), current.get("dismissed", {}))
         inferred = _assess(
             report,
             history,
@@ -647,11 +801,122 @@ def publish(run, ci, report, *, review, incomplete=False, tlc_incomplete=False, 
         result = _result(run, ci, verdict, bugs)
         if warnings:
             result["warnings"] = warnings
-        _stage_report(Path(folder), result, report)
-        check = db.execute("INSERT INTO checks VALUES (?, ?, ?)", (run.name, json.dumps(result), json.dumps(report)))
-        _record(db, ci, history, complete, check.lastrowid)
-        current.update(check=check.lastrowid, complete=complete)
-        _store(db, scope, current)
-        db.commit()
-        _publish_files(Path(folder), run)
-        return result
+        current["complete"] = complete
+        # Recovery can restore a check number, but cannot add inputs an old report omitted.
+        current["all_inputs_shown"] = True
+        # Once fixed on this PR, a new reproduction is a recurrence even
+        # if the developer subsequently dismissed an intervening report.
+        verified = {k for k, rows in history.previous.items() if not _open(rows)}
+        if verified:
+            current["verified"] = sorted(verified.union(current.get("verified", ())))
+        if "dismissed" in current:
+            current["dismissed"] = _remaining(current["dismissed"], history.active)
+        if current.get("reviewed"):
+            # Partial passes on separate pushes cannot prove the key fixed.
+            outstanding = _remaining(history.ignored, history.local)
+            current["reviewed"] = {
+                key: rows
+                for key, rows in current["reviewed"].items()
+                if key in outstanding or _open(history.active.get(key, {}))
+            }
+        return _save_check(db, Path(folder), run, ci, current, result, report, history)
+
+
+def _save_check(db, folder, run, ci, current, result, report, history=None):
+    _stage_report(folder, result, report)
+    check = db.execute("INSERT INTO checks VALUES (?, ?, ?)", (run.name, json.dumps(result), json.dumps(report)))
+    if history is not None:
+        _record(db, ci, history, current["complete"], check.lastrowid, current.get("dismissed", {}))
+    current["check"] = check.lastrowid
+    _store(db, f"last:{ci['pr']}", current)
+    db.commit()
+    _publish_files(folder, run)
+    ci["check"] = check.lastrowid
+    return result
+
+
+def _dismiss(db, ci, current, history, key):
+    target = history.target
+    pending = f"pr:{ci['pr']}" if ci["pr"] else "skipped"
+    # Keep the PR's own observations for a possible changed-tree merge.
+    # Do not archive inherited branch inputs as if the PR reproduced them.
+    snapshot = _rows(db, target)
+    reviewed = _open(snapshot.get(key, {}))
+    if ci["pr"] and reviewed:
+        current["reviewed"] = _merge(current.get("reviewed", {}), {key: reviewed})
+    inputs = _open(history.active[key])
+    # A reproduction supersedes the same bug's earlier inference. Ignoring
+    # that finding must not bring the inference back on an identical recheck.
+    if "" in history.base.get(key, {}):
+        inputs.setdefault("", history.base[key][""])
+    current["dismissed"] = _combine(current.get("dismissed", {}), {key: inputs})
+    if not ci["pr"]:
+        decision = {key: current["dismissed"][key]}
+        _hide_reviewed(snapshot, decision)
+        _save_ignored(db, target, _combine(_load(db, "ignored:" + target), decision))
+        if not current["complete"]:
+            _save_ignored(db, "skipped", _combine(_load(db, "ignored:skipped"), decision))
+        _store(db, target, snapshot)
+    carry = _rows(db, pending)
+    if _open(carry.get(key, {})):
+        _hide_reviewed(carry, {key: inputs})
+        _store(db, pending, carry)
+
+
+def ignore(run, ci, bug_id, actor, reason):
+    """Dismiss one open finding in the latest saved check. The caller authenticates the actor."""
+    if not actor.strip() or not reason.strip():
+        raise ValueError("An actor and a reason are required")
+    feedback = {"id": bug_id, "actor": actor, "reason": reason}
+    with TemporaryDirectory(dir=run) as folder, starting(ci) as db:
+        current = _load(db, f"last:{ci['pr']}")
+        if not ci.get("attempt") or "check" not in current or not _identity(run, ci).items() <= current.items():
+            raise ValueError("Use the latest finished CI check for this revision")
+        row = db.execute("SELECT result, report FROM checks WHERE rowid = ?", (current["check"],)).fetchone()
+        result, report = map(json.loads, row)
+        if current.get("previous") == ci.get("check", 0):
+            # The journal committed, but a report or run.json was not saved.
+            if not feedback.items() <= report["ignored"][-1].items():
+                raise ValueError("Retry the original dismissal before submitting different feedback")
+            _stage_report(Path(folder), result, report)
+            _publish_files(Path(folder), run)
+            ci["check"] = current["check"]
+            return result
+        branch = _load(db, "last:None")
+        # New feedback must be based on the latest result as well as the
+        # same code. Older journals recorded only the PR's check number.
+        checked = current.get("branch_check", current["check"])
+        if ci["pr"] and (
+            ci["base"] != ci["pr_base"]
+            or ci["revision"] == ci["base"]
+            or (branch and "check" not in branch)
+            or branch.get("check", 0) > checked
+            or not _same_version(current, ci, branch)
+        ):
+            raise ValueError("Check the PR against the current target before ignoring a finding")
+        if ci.get("check", current["check"]) != current["check"] or result != json.loads(
+            (run / "ci-bugs.json").read_text()
+        ):
+            raise ValueError("Cannot use a stale CI result")
+        if not any(b["id"] == bug_id for b in result["bugs"]):
+            raise ValueError("Expected an open bug ID from this check")
+        history = _history(db, ci)
+        keys = [key for key in history.active if _bug_id(key) == bug_id]
+        if len(keys) != 1:
+            raise ValueError("Bug evidence changed. Check again before ignoring a finding.")
+        (key,) = keys
+        # Pre-feedback reports could omit carried inputs. Don't let one
+        # visible test dismiss other inputs on the same key.
+        if not current.get("all_inputs_shown"):
+            opened = _open(history.active[key])
+            inferred = any(b["key"] == key and "test" not in b for b in report["bugs"])
+            if (inferred and any(opened)) or (len(opened) > 1 and any("test" not in row for row in opened.values())):
+                raise ValueError("Older reports may omit inputs. Check again before ignoring this finding.")
+
+        _dismiss(db, ci, current, history, key)
+        current["previous"] = ci.get("check", 0)
+        report.setdefault("ignored", []).append(dict(feedback, time=datetime.now(timezone.utc).isoformat()))
+        result["bugs"] = [b for b in result["bugs"] if b["id"] != bug_id]
+        if result["verdict"] != "INCOMPLETE":
+            result["verdict"] = _verdict(result["bugs"], result.get("warnings"), not current["complete"])
+        return _save_check(db, Path(folder), run, ci, current, result, report)

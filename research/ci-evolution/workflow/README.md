@@ -74,7 +74,7 @@ Read [`ci-bugs.json`](ci-bugs.schema.json) from the finished run. Verify the run
 
 The final agent reports once. Python renders `bugs.md` and saves the evidence separately from the model in `bugs.sqlite3`. In `ci-bugs.json`, `reported_before` distinguishes a known bug from an unverified first report, which can both produce warnings. The `origin` label explains where the bug came from. It does not decide the verdict.
 
-Use the bug key to decide whether the target branch or a merged PR already reported the bug. A different input for the same open bug does not by itself fail the check. An uncertain match, a much easier trigger or a recurrence after a confirmed fix counts as new.
+Use the bug key to recognize a bug reported on the target branch, reported by a merged PR or ignored on this PR. A different input for the same open bug does not by itself fail the check. An uncertain match, a much easier trigger or a recurrence after a confirmed fix counts as new.
 
 Use inputs to verify a fix. For example, if both `handle(1,0)` and `handle(2,0)` crash, fixing only the first does not close the bug. On a PR, confirm all failing inputs on the same revision, using the recorded input names. A matching pass or verified feature removal counts. Silence does not. Checking the old code is optional: one passing test there does not establish that a previously reported bug was fixed.
 
@@ -97,6 +97,25 @@ python3 run.py record-merge --ci-dir /data/my-project/main \
 If the branch advanced, its latest check was incomplete, or the merged tree differs, `record-merge` keeps the PR's findings but does not apply its fixes. Run a branch check on the merged code. The PR check itself must be complete and match the head that was merged.
 
 Keep pre-change prototype journals for reference and start a fresh history: those journals mixed unmerged findings with branch reports.
+
+### Ignore a finding
+
+Use the bug ID in `bugs.md` or `ci-bugs.json` from the latest finished check. For example:
+
+```sh
+python3 run.py ignore /path/to/run BUG-7ce9ea1112f604ac \
+  --actor alice --reason "The retry uses the same request ID. The server ignores duplicates."
+```
+
+This updates `bugs.md`, `ci-bugs.json` and the run status without calling an agent or TLC. The journal keeps the original result, the bug ID, the code revision, who made the decision, when and why. Other findings, review warnings and incomplete checks still count. If saving the result was interrupted, repeat the same command.
+
+The decision covers the reviewed inputs for that bug. Ignoring it on a PR does not change other PRs or the target branch. Only a verified merge of the exact checked tree against the same target carries the decision to the branch. If the target moved or the merged code differs, the branch check still has to account for the PR's findings.
+
+Ignoring a bug is not proof of a fix. If a later push to the same PR reproduces it, even with a different input, the finding returns as a warning. For example, ignoring `handle(1,0)` does not hide a later crash at `handle(2,0)`. The check still fails if the bug was fixed and returned, is now much easier to trigger, or the match is uncertain.
+
+This is a local command, not a GitHub comment handler. A trusted caller must check write access, supply the authenticated actor and verify the current PR head and target. Serialize the entire command, including retries, with checks, repairs and merge recording for that branch.
+
+For delayed requests, pass `--attempt` with the `ci.attempt` value from `run.json` **at review time**. This rejects feedback after a recheck, even if it used the same directory and bug ID. Older reports can omit inputs. Recheck those runs before dismissing a bug with multiple inputs.
 
 ## Read the check, or run it again
 
