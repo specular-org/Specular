@@ -8,7 +8,7 @@ import subprocess
 import time
 import unittest
 from contextlib import redirect_stdout, suppress
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -59,8 +59,8 @@ class Fixture(unittest.TestCase):
 
     def rollout(self, session, totals, root="main", model="known", age=0, requests=()):
         """The session file of Codex: one running total per request, and in new versions one record too."""
-        when = datetime.fromtimestamp(self.started, timezone.utc) + timedelta(seconds=1 - age)
-        stamp = when.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        when = datetime.fromtimestamp(time.time() - age, timezone.utc)
+        stamp = when.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         path = self.root / f"codex/sessions/2026/12/26/rollout-{session}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
         records = [] if path.exists() else [("session_meta", {"id": session, "session_id": root})]

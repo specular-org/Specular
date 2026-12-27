@@ -100,6 +100,10 @@ jobs:
         env:
           PYTHONPATH: tools/trace_debugger/src
         run: uv run python tools/trace_debugger/tests/test_basic.py
+      - name: Incremental workflow tests
+        env:
+          TLA2TOOLS: ${{ github.workspace }}/lib/tla2tools.jar
+        run: uv run pytest research/ci-evolution/workflow -q -rs
       - name: tests
         # Bound concurrency on the standard runner and balance slow end-to-end tests.
         run: uv run pytest tests/ -q -rs -n 4 --dist worksteal --durations=20
@@ -139,6 +143,10 @@ jobs:
         env:
           PYTHONPATH: tools/trace_debugger/src
         run: uv run python tools/trace_debugger/tests/test_basic.py
+      - name: Incremental workflow tests
+        env:
+          TLA2TOOLS: ${{ github.workspace }}/lib/tla2tools.jar
+        run: uv run pytest research/ci-evolution/workflow -q -rs
       - name: tests
         # Bound concurrency on the standard runner and balance slow end-to-end tests.
         run: uv run pytest tests/ -q -rs -n 4 --dist worksteal --durations=20
