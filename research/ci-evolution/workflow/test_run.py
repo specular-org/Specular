@@ -376,6 +376,63 @@ class WorkflowTest(unittest.TestCase):
         branch = run.bug_records.context(directory, "newer", "landed", None, None)
         self.assertEqual(run.bug_records.prior(branch), {"handle:zero": "handle(1,0)"})
 
+    def test_ignore_is_audited_and_does_not_launch_an_agent(self):
+        self.tested = "tested"
+        self.report = '{"bugs":[{"key":"x","title":"Retry","origin":"UNKNOWN","detail":"Possible race."}]}'
+        args = [*self.start[:3], "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        self.assertEqual(self.run_all(None, *args), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        bug_id = result["bugs"][0]["id"]
+        self.assertIn(bug_id, (self.out / "bugs.md").read_text())
+        ignore = ["ignore", str(self.out), bug_id, "--actor", "maintainer", "--reason", "Retries are idempotent"]
+        attempt = json.loads((self.out / "run.json").read_text())["ci"]["attempt"]
+        with self.assertRaises(SystemExit):
+            run.main([*ignore, "--attempt", "older-check"])
+        with patch.object(run.subprocess, "run", side_effect=AssertionError("unexpected process")):
+            self.assertEqual(run.main([*ignore, "--attempt", attempt]), 0)
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "PASS")
+        self.assertIn("Retries are idempotent", (self.out / "bugs.md").read_text())
+        self.assertEqual(json.loads((self.out / "run.json").read_text())["status"], "completed")
+        self.assertEqual(run.bug_records.prior(run.bug_records.context(self.root / "ci", "b", "c", None, None)), {})
+        with self.assertRaises(SystemExit):
+            run.main(ignore)
+        self.assertEqual(self.run_all(None, "check", str(self.out)), 2)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "WARNING")
+
+    def test_ignore_after_resume_uses_the_recovered_check(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        self.report = json.dumps({"bugs": [bug(), bug(name="handle(2,0)")]})
+        args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        with patch.object(run, "validate", side_effect=KeyboardInterrupt):
+            self.assertEqual(run.main(args), 130)
+        resume = ["resume", str(self.out)]
+        with patch.object(run.bug_records, "_publish_files", side_effect=KeyboardInterrupt):
+            self.assertEqual(run.main(resume), 130)
+        self.assertEqual(run.main(resume), 2)
+        result = json.loads((self.out / "ci-bugs.json").read_text())
+        bug_id = result["bugs"][0]["id"]
+        self.assertIn("check", json.loads((self.out / "run.json").read_text())["ci"])
+        self.assertEqual(run.main(["ignore", str(self.out), bug_id, "--actor", "alice", "--reason", "By design"]), 0)
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "PASS")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_ignore_recovers_interrupted_state_save_with_another_bug_still_open(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+        bugs = [{"key": key, "title": key, "origin": "UNKNOWN", "detail": "Maybe a race."} for key in ("one", "two")]
+        self.report = json.dumps({"bugs": bugs})
+        self.assertEqual(run.main(args), 2)
+        first, second = json.loads((self.out / "ci-bugs.json").read_text())["bugs"]
+        ignore = ["ignore", str(self.out), first["id"], "--actor", "maintainer", "--reason", "Already checked"]
+        with patch.object(run, "save", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            run.main(ignore)
+        self.assertEqual(run.main(ignore), 2)
+        self.assertEqual((self.out / "bugs.md").read_text().count("Already checked"), 1)
+        ignore[2] = second["id"]
+        self.assertEqual(run.main(ignore), 0)
+        self.assertEqual(len(self.calls), 2)
+
     def test_recheck_retains_review_status_and_invalidates_stale_results(self):
         self.tested = "tested"
         self.report = json.dumps(

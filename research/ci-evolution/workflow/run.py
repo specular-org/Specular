@@ -605,6 +605,12 @@ def main(argv=None):
     start.add_argument("--claude-alias", help="Claude configuration directory ~/.NAME for --agent claude-code")
     check = commands.add_parser("check", help="Check a finished run again in a fresh workspace")
     check.add_argument("run", type=Path)
+    ignore = commands.add_parser("ignore", help="Dismiss a finding without running the agent again")
+    ignore.add_argument("run", type=Path)
+    ignore.add_argument("bug_id")
+    ignore.add_argument("--actor", required=True, help="Developer verified by the caller")
+    ignore.add_argument("--reason", required=True)
+    ignore.add_argument("--attempt", help="Reject feedback if the run has been checked again since review")
     repair = commands.add_parser("repair")
     repair.add_argument("run", type=Path)
     repair.add_argument("role", choices=ROLES)
@@ -656,6 +662,20 @@ def main(argv=None):
                 state = json.loads((run / "run.json").read_text())
             except (OSError, ValueError) as error:
                 parser.error(str(error))
+            if args.action == "ignore":
+                if not state.get("ci") or state["status"] != "needs_review":
+                    parser.error("Expected a finished CI run with open findings")
+                if args.attempt is not None and state["ci"].get("attempt") != args.attempt:
+                    parser.error("The check has changed. Review the latest result before ignoring a finding.")
+                try:
+                    result = bug_records.ignore(run, state["ci"], args.bug_id, args.actor, args.reason)
+                    if result["verdict"] == "PASS":
+                        state["status"] = "completed"
+                    save(run, state)
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    parser.error(str(error))
+                print(result["verdict"], run / "ci-bugs.json")
+                return 0 if result["verdict"] == "PASS" else 2
             finished = state["status"] in ("completed", "needs_review")
             if args.action == "resume" and finished:
                 parser.error("The run is finished. Use check or repair")

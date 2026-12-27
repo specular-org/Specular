@@ -98,6 +98,25 @@ If the branch advanced, its latest check was incomplete, or the merged tree diff
 
 Keep pre-change prototype journals for reference and start a fresh history: those journals mixed unmerged findings with branch reports.
 
+### Ignore a finding
+
+Use the bug ID in `bugs.md` or `ci-bugs.json` from the latest finished check. For example:
+
+```sh
+python3 run.py ignore /path/to/run BUG-7ce9ea1112f604ac \
+  --actor alice --reason "The retry uses the same request ID. The server ignores duplicates."
+```
+
+This updates `bugs.md`, `ci-bugs.json` and the run status without calling an agent or TLC. The journal keeps the original result, the bug ID, the code revision, who made the decision, when and why. Other findings, review warnings and incomplete checks still count. If saving the result was interrupted, repeat the same command.
+
+The decision covers the reviewed inputs for that bug. Ignoring it on a PR does not change other PRs or the target branch. Only a verified merge of the exact checked tree against the same target carries the decision to the branch. If the target moved or the merged code differs, the branch check still has to account for the PR's findings.
+
+Ignoring a bug is not proof of a fix. If a branch or a merged PR already reported it, reproducing it again normally gives a warning. The rules for a verified fix, a much easier trigger or an uncertain match still apply.
+
+This is a local command, not a GitHub comment handler. A trusted caller must check write access, supply the authenticated actor and verify the current PR head and target. Serialize the entire command, including retries, with checks, repairs and merge recording for that branch.
+
+For delayed requests, pass `--attempt` with the `ci.attempt` value from `run.json` **at review time**. This rejects feedback after a recheck, even if it used the same directory and bug ID. Older reports can omit inputs. Recheck those runs before dismissing a bug with multiple inputs.
+
 ## Read the check, or run it again
 
 Read the latest `checking-NN/report.md`, `.runs/evidence.csv` and `.runs/report.json` inside the indicated directory. To check a finished run again, use the following command. The bug step follows if the config has one.
