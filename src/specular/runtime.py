@@ -406,7 +406,7 @@ def prerequisites(required: frozenset[str]) -> None:
 
 
 def wsl2_space_note(release: Path = KERNEL_RELEASE) -> str | None:
-    """Explain that free space under WSL2 is measured inside its virtual disk."""
+    """Warn that the Windows drive can fill up before the WSL2 virtual disk."""
     try:
         kernel = release.read_text().lower()
     except OSError:
@@ -414,8 +414,8 @@ def wsl2_space_note(release: Path = KERNEL_RELEASE) -> str | None:
     if "wsl2" not in kernel and "microsoft-standard" not in kernel:
         return None
     return (
-        "  WSL2: this is free space in the Linux virtual disk. "
-        "The Windows drive that stores it can fill up first, so also check that drive in Windows."
+        "  WSL2: If the tools are on the Linux virtual disk, the Windows drive that stores it "
+        "can fill up first. Check that drive in Windows too."
     )
 
 
