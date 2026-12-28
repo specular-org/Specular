@@ -85,7 +85,7 @@ jobs:
       # Single source of truth for deps: the dev extra in pyproject.toml.
       - name: Install deps
         run: uv sync --locked --extra dev
-      # The TLC observer uses the JDK's internal ASM package, removed in Java 25.
+      # Exercise the minimum supported JDK. The Class-File observer runs in tlc-java-25.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -113,6 +113,26 @@ jobs:
         # Bound concurrency on the standard runner and balance slow end-to-end tests.
         run: uv run pytest tests/ -q -rs -n 4 --dist worksteal --durations=20
 
+  tlc-java-25:
+    name: TLC observer (Java 25)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Download the TLA+ tools
+        run: python scripts/infra/setup_jars.py lib
+      - name: Exercise the Class-File observer with TLC
+        env:
+          TLA2TOOLS: ${{ github.workspace }}/lib/tla2tools.jar
+        run: python -m unittest discover -s research/ci-evolution/workflow -p test_checking.py -v
+
   # macOS is a supported platform. To keep PR checks short, this job runs on pushes
   # to main and manual runs, not on every PR (#306). Keep its steps the same as in `test`.
   test-macos:
@@ -133,7 +153,7 @@ jobs:
       # Single source of truth for deps: the dev extra in pyproject.toml.
       - name: Install deps
         run: uv sync --locked --extra dev
-      # The TLC observer uses the JDK's internal ASM package, removed in Java 25.
+      # Keep the full suite on the minimum supported JDK, as on Linux.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
