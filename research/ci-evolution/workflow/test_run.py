@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import run
+import stats
 from test_bug_records import FIXED, bug
 
 
@@ -323,6 +324,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(run.main(resume), 2)
         self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "FAIL")
         self.assertIn("PRE_EXISTING: 1", (self.out / "bugs.md").read_text())
+        self.assertEqual(len(json.loads((self.out / "run.json").read_text())["bugs"]), 1)
         self.assertEqual(len(self.calls), 2)
         with closing(run.bug_records._connect({"directory": self.root / "ci"})) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM checks").fetchone()[0], 1)
@@ -399,6 +401,50 @@ class WorkflowTest(unittest.TestCase):
             run.main(ignore)
         self.assertEqual(self.run_all(None, "check", str(self.out)), 2)
         self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "WARNING")
+
+    def test_a_run_keeps_when_it_found_each_bug(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        ci = ["--ci-dir", str(self.root / "ci")]
+        pr = [*ci, "--pr", "7", "--pr-base", "a", "--base", "a"]
+        race = {"key": "race", "title": "Race", "origin": "UNKNOWN", "detail": "Maybe a race."}
+        zero, retry = bug(), bug(key="retry")
+
+        def step(started, *args, bugs=None):
+            self.report = json.dumps({"bugs": bugs})
+            with patch.object(run.cost.time, "time", return_value=started):
+                run.main([str(arg) for arg in args])
+
+        def noted(out):
+            return json.loads((out / "run.json").read_text())["bugs"]
+
+        def found():
+            return sorted(stats.find_bugs(stats.find([self.root])))
+
+        start, push, after = self.start, self.root / "push", self.root / "after"
+        with patch.object(run, "find_bugs", side_effect=KeyboardInterrupt):
+            step(50, *start, *pr, "--revision", "b")
+        self.assertEqual(noted(self.out), {})
+        step(100, "resume", self.out, bugs=[zero, race])
+        zero_id, race_id = (run.bug_records._bug_id(key) for key in ("handle:zero", "race"))
+        first = {
+            zero_id: {"reported": 100, "reproduced": 100, "reported_before": False},
+            race_id: {"reported": 100, "reported_before": False},
+        }
+        self.assertEqual(noted(self.out), first)
+        with patch.object(run, "find_bugs", side_effect=KeyboardInterrupt):
+            step(150, "repair", self.out, "model", "Check again.")
+        self.assertEqual(noted(self.out), first)
+        step(200, "resume", self.out, bugs=[zero, dict(race, test=zero["test"])])
+        first[race_id]["reproduced"] = 200
+        self.assertEqual(noted(self.out), first)
+        step(250, "ignore", self.out, zero_id, "--actor", "alice", "--reason", "By design")
+        self.assertEqual(noted(self.out), first)
+        self.assertEqual(found(), [(100, True), (200, True)])
+        step(300, *start[:2], push, *start[3:], *pr, "--revision", "c", bugs=[zero, retry])
+        step(350, "record-merge", *ci, "--pr", "7", "--base", "a", "--revision", "c")
+        step(400, *start[:2], after, *start[3:], *ci, "--base", "c", "--revision", "d", bugs=[retry])
+        self.assertTrue(all(entry["reported_before"] for entry in noted(after).values()))
+        self.assertEqual(found(), [(100, True), (200, True), (300, True)])
 
     def test_ignore_after_resume_uses_the_recovered_check(self):
         self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))

@@ -15,3 +15,14 @@ trigger:
   ignore_paths:
     - "docs/**"
     - "*.md"
+
+# Optional, only for checks with the update workflow (SPECULAR_CI_WORKFLOW=1).
+# Set any of these limits. Costs are estimated from list prices. A check that
+# reaches a limit stops as incomplete and can be resumed. The limits per week,
+# month and year cover all checks in the CI directory; when one is used up, no
+# new check starts until the next period.
+# cost_limit_usd:
+#   per_run: 20
+#   per_week: 100
+#   per_month: 300
+#   per_year: 3000

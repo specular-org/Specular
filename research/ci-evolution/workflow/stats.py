@@ -1,4 +1,4 @@
-"""Summarize the runs, time and cost of a period."""
+"""Summarize the runs, time, cost and bugs of a period."""
 
 import argparse
 import json
@@ -36,9 +36,29 @@ def find(folders):
     return list(runs.values())
 
 
+def find_bugs(runs):
+    """When each bug was found, and whether a test reproduced it. A bug counts once per bug history."""
+    reports, found = {}, []
+    for state in runs:
+        for name, bug in state.get("bugs", {}).items():
+            reports.setdefault((state["ci"]["directory"], name), []).append(bug)
+    for bugs in reports.values():
+        first = min(bugs, key=lambda bug: bug["reported"])
+        # Otherwise the run that found it is not in the folders.
+        if not first["reported_before"]:
+            reproduced = [bug["reproduced"] for bug in bugs if "reproduced" in bug]
+            found.append((min(reproduced, default=first["reported"]), bool(reproduced)))
+    return found
+
+
 def summarize(runs, since=None, until=None):
     """Add up the turns that started in the period. A run belongs to it if it has such a turn."""
-    statuses, counted, undated = Counter(), [], 0
+
+    def within(started):
+        day = datetime.fromtimestamp(started).date()
+        return (since or day) <= day <= (until or day)
+
+    statuses, counted, undated, recorded = Counter(), [], 0, []
     for state in runs:
         inside = []
         for usage in cost.turns(state):
@@ -46,20 +66,24 @@ def summarize(runs, since=None, until=None):
                 if "started" not in usage:
                     undated += 1
                     continue
-                day = datetime.fromtimestamp(usage["started"]).date()
-                if day < (since or day) or day > (until or day):
+                if not within(usage["started"]):
                     continue
             inside.append(usage)
         if inside:
             statuses[state["status"].split()[0]] += 1
             counted += inside
+            recorded.append("bugs" in state)
     times = [usage.get("seconds") for usage in counted]
+    bugs = Counter(reproduced for started, reproduced in find_bugs(runs) if within(started))
     return {
         "runs": dict(statuses),
         "seconds": math.fsum(time for time in times if time is not None),
         "time_complete": None not in times,
         "cost": cost.add(counted) if counted else {"usd": 0, "complete": True},
         "undated": undated,
+        "bugs": bugs[True] if any(recorded) or not recorded else None,
+        "bugs_complete": all(recorded),
+        "unconfirmed": bugs[False],
     }
 
 
@@ -72,6 +96,16 @@ def describe(summary):
         f"Time: {minutes // 60}h {minutes % 60:02}m" + ("" if summary["time_complete"] else " (incomplete)"),
         cost.describe(summary["cost"]),
     ]
+    if (bugs := summary["bugs"]) is None:
+        lines.append("Bugs found: unknown")
+    else:
+        lines.append(f"Bugs found: {bugs}" + ("" if summary["bugs_complete"] else " (incomplete)"))
+    if summary["unconfirmed"]:
+        lines.append(f"Possible bugs, not reproduced: {summary['unconfirmed']}")
+    if bugs:
+        usd, complete = summary["cost"]["usd"], summary["cost"]["complete"] and summary["bugs_complete"]
+        share = {"usd": None if usd is None else usd / bugs, "complete": complete}
+        lines.append(cost.describe(share).replace("Cost", "Cost per bug", 1))
     if summary["undated"]:
         lines.append(f"Turns without a start date, not counted: {summary['undated']}")
     return "\n".join(lines)

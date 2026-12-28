@@ -14,6 +14,10 @@ on:
         description: Resume run ID (leave empty to check a revision)
         required: false
         type: string
+      cost_limit:
+        description: Cost limit in USD for the resumed run, or none (empty uses per_run of .specular/ci.yml)
+        required: false
+        type: string
       branch:
         description: Target branch (empty uses the configured/default branch)
         required: false
@@ -57,6 +61,7 @@ jobs:
       TARGET_REVISION: ${{ inputs.revision }}
       FORCE_CHECK: ${{ inputs.force }}
       RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+      COST_LIMIT: ${{ inputs.cost_limit }}
     steps:
       - name: Reject repository variables from before the Specular rename
         if: >-
@@ -88,6 +93,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ -z "$TARGET_BRANCH" ]] || args+=(--branch="$TARGET_BRANCH")
           fi
+          [[ -z "$COST_LIMIT" ]] || args+=(--cost-limit="$COST_LIMIT")
           [[ -z "$TARGET_REVISION" ]] || args+=(--revision="$TARGET_REVISION")
           [[ "$FORCE_CHECK" != true ]] || args+=(--force)
           # Use the trusted Specular installation on the runner, not PR-provided scripts.

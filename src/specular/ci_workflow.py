@@ -31,7 +31,7 @@ from specular.ci_store import CIError, CIStore, freeze_source, git, read_json, w
 from specular.context_control import CONFIRMATION_REQUEST, CONFIRMATION_YIELD_RC
 from specular.finding_reports import CONFIRMATION, record_path
 from specular.output_index import BYOM_REPORT_FILENAME
-from specular.pipelinelib import CHECKER_HELP, Pipeline, _valid_run_id
+from specular.pipelinelib import CHECKER_HELP, PHASE_TIME_LIMIT_RC, Pipeline, _valid_run_id
 from specular.snapshotlib import load_sources
 
 INCREMENTAL_PHASE_OPTIONS = frozenset({"--legacy-confirm", "--max-repair-rounds"})
@@ -50,6 +50,17 @@ def resume_command(ci_dir: Path, run_id: str) -> str:
     return f"specular run --ci-dir={shlex.quote(str(ci_dir))} --run-id={run_id}"
 
 
+def can_resume_update_workflow(run_dir: Path) -> bool:
+    with contextlib.suppress(OSError, ValueError, CIError):
+        if read_json(run_dir / "ci-result.json").get("complete") is True:
+            return False
+    return update_workflow.can_resume(run_dir / "workflow")
+
+
+def can_resume(run_dir: Path) -> bool:
+    return resumelib.can_resume_conversations(run_dir) or can_resume_update_workflow(run_dir)
+
+
 def failure_result(
     run_id: str,
     exit_code: int,
@@ -57,9 +68,12 @@ def failure_result(
     candidate: bool,
     resume: str | None,
     usage: dict[str, Any] | None = None,
+    cost_limit: str | None = None,
 ) -> dict[str, Any]:
-    reason = PROVIDER_FAILURES.get(exit_code)
-    if reason is not None:
+    reason = cost_limit or PROVIDER_FAILURES.get(exit_code)
+    if cost_limit is not None:
+        failure = "cost_limit"
+    elif reason is not None:
         failure = "provider"
     elif exit_code in INTERRUPTED_EXIT_CODES:
         failure = "interrupted"
@@ -112,6 +126,8 @@ Options:
                          Stop the check when a phase has run for MIN minutes (default: no limit).
                          Phases: incremental, confirm. On --run-id, a new value replaces all earlier limits
   --workflow             Check the update with research/ci-evolution/workflow instead of the Agent conversation
+  --cost-limit=USD       Stop a --workflow check when it has cost this much; on --run-id, replace
+                         the limit of the run (none removes it)
   --artifact=PATH        Source checkout (default: reuse the initialized path)
   --guidance=PATH        Modeling guidance (default: reuse the current CI guidance)
   --tlc-memory-limit=SIZE
@@ -140,6 +156,8 @@ class CIPipeline(Pipeline):
         self._checker_changed = False
         self._agy_project_unrecorded = False
         self.use_update_workflow = False
+        self.cost_limit: str | None = None
+        self._cost_limit_stop: str | None = None
 
     def parse_args(self, argv: list[str]) -> int | None:
         ordinary: list[str] = []
@@ -148,6 +166,12 @@ class CIPipeline(Pipeline):
                 self.incremental = True
             elif arg == "--workflow":
                 self.use_update_workflow = True
+            elif arg.startswith("--cost-limit="):
+                try:
+                    self.cost_limit = update_workflow.check_cost_limit(arg.split("=", 1)[1])
+                except ValueError as exc:
+                    print(f"ERROR: {exc}", file=sys.stderr)
+                    return 1
             elif arg == "--ci-candidate":
                 self.candidate = self._candidate_given = True
             elif arg.startswith("--ci-dir="):
@@ -191,6 +215,9 @@ class CIPipeline(Pipeline):
             return 1
         if self.use_update_workflow and not self.incremental:
             print("ERROR: --workflow requires --incremental", file=sys.stderr)
+            return 1
+        if self.cost_limit is not None and not (self.use_update_workflow or self._run_id_given):
+            print("ERROR: --cost-limit requires --workflow", file=sys.stderr)
             return 1
         if self.candidate and (self.ci_init or not (self.incremental or self._run_id_given)):
             print("ERROR: --ci-candidate requires an incremental run", file=sys.stderr)
@@ -255,6 +282,7 @@ class CIPipeline(Pipeline):
             "incremental": self.incremental,
             "revision": self.revision,
             "candidate": self.candidate,
+            "workflow": update_workflow.digest() if self.use_update_workflow else None,
         }
 
     def _restore_resume_configuration(self, raw: dict[str, Any], *, allow_overrides: bool = False) -> None:
@@ -274,6 +302,9 @@ class CIPipeline(Pipeline):
             raise resumelib.ResumeError("candidate publication mode cannot change on resume")
         self.candidate = candidate
         self.revision = raw.get("revision")
+        self.use_update_workflow = raw.get("workflow") is not None
+        if self.cost_limit is not None and not self.use_update_workflow:
+            raise resumelib.ResumeError("--cost-limit only works for runs of the update workflow")
         super()._restore_resume_configuration(raw, allow_overrides=allow_overrides)
         self._agy_project_unrecorded = self._uses_agy() and "agy_project" not in raw
         if self.ci_init == self.incremental:
@@ -365,11 +396,15 @@ class CIPipeline(Pipeline):
             # resumable but never cache a mixed result, even after a downgrade.
             saved = resumelib.load_configuration(self.run_dir)
             self._checker_changed = saved.get("checker_changed") is True
-            if not self._checker_changed and saved.get("checker_version") != self.checker_version:
+            workflow = update_workflow.digest() if self.use_update_workflow else None
+            if not self._checker_changed and (
+                saved.get("checker_version") != self.checker_version or saved.get("workflow") != workflow
+            ):
                 self._checker_changed = True
                 resumelib.save_configuration(self.run_dir, {**saved, "checker_changed": True})
             if self._checker_changed:
-                print("Checker version changed since the run started. This result will not be reused.")
+                changed = "Checker version" if workflow is None else "Checker version or update workflow"
+                print(f"{changed} changed since the run started. This result will not be reused.")
         if self._agy_project_unrecorded:
             print("The original Antigravity project was not recorded. This result will not be reused.")
         record = self.run_dir / "ci-input.json"
@@ -560,22 +595,45 @@ class CIPipeline(Pipeline):
     def _run_update_workflow(self, work: Path) -> None:
         assert self.run_dir is not None and self.inputs is not None and self.store is not None
         case, output = self.run_dir / "case", self.run_dir / "workflow"
-        if case.exists():
-            raise CIError("the update workflow cannot resume a run; start a new run")
-        update_workflow.build_case(
-            case,
-            self.store.path(self.inputs["source"]),
-            self.store.current()["snapshot_commit"],
-            self.inputs["snapshot_commit"],
-            work,
-            self.run_dir / "source.diff",
-        )
-        selection = self._agent_selection()
-        model, effort = self._resolved_run_tuning(selection)
-        state = update_workflow.run(
-            case, output, agent=selection.agent, model=model, effort=effort, claude_alias=self.claude_alias
-        )
+        update_workflow.prepare()
+        if self._attached_existing_run:
+            arguments = ["resume", str(output)]
+        else:
+            update_workflow.build_case(
+                case,
+                self.store.path(self.inputs["source"]),
+                self.store.current()["snapshot_commit"],
+                self.inputs["snapshot_commit"],
+                work,
+                self.run_dir / "source.diff",
+            )
+            selection = self._agent_selection()
+            model, effort = self._resolved_run_tuning(selection)
+            arguments = update_workflow.start_arguments(
+                case, output, agent=selection.agent, model=model, effort=effort, claude_alias=self.claude_alias
+            )
+        if self.cost_limit is not None:
+            arguments.append(f"--cost-limit={self.cost_limit}")
+        code = 0
+        if not update_workflow.finished(update_workflow.load(output)):
+            try:
+                self._run_launcher("launch_update_workflow.sh", [str(update_workflow.script()), *arguments])
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else 1
+            if code in INTERRUPTED_EXIT_CODES or code == PHASE_TIME_LIMIT_RC:
+                raise SystemExit(code)
+            if code == update_workflow.COST_LIMIT_EXIT_CODE:
+                self._cost_limit_stop = update_workflow.limit_reason(update_workflow.load(output))
+                raise SystemExit(code)
+        try:
+            state = update_workflow.result(output, code)
+        except CIError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
         update_workflow.hand_back(output, state, work)
+
+    def _can_resume_update_workflow(self) -> bool:
+        return self.use_update_workflow and self.run_dir is not None and can_resume_update_workflow(self.run_dir)
 
     def _ci_initialization_complete(self) -> bool:
         # Initialization starts without a current model. A verdict can precede
@@ -590,6 +648,10 @@ class CIPipeline(Pipeline):
     def _resume_command(self) -> tuple[str, str] | None:
         assert self.ci_dir is not None
         resume = resume_command(self.ci_dir, self.run_id)
+        if self._can_resume_update_workflow():
+            if self._cost_limit_stop is not None:
+                resume += " --cost-limit=" + ("none" if self._cost_limit_stop == "unknown_price" else "USD")
+            return "the update workflow", resume
         if self.run_dir is not None and resumelib.active_entries(self.run_dir):
             # A conversation that stopped before saving its session cannot be resumed.
             return ("the conversation", resume) if resumelib.can_resume_conversations(self.run_dir) else None
@@ -601,6 +663,8 @@ class CIPipeline(Pipeline):
         # Only this invocation's tracker has every invocation it launched; the
         # state file can be stale when tracking failed to start or to write.
         with contextlib.suppress(Exception):
+            if self.use_update_workflow and self.run_dir is not None:
+                return update_workflow.usage(self.run_dir / "workflow")
             names = self.extract_names()
             if self.resource_summary is not None and len(names) == 1:
                 usage = self.resource_summary.usage(names[0])
@@ -617,6 +681,7 @@ class CIPipeline(Pipeline):
             candidate=self.candidate,
             resume=resume[1] if resume else None,
             usage=self._usage(),
+            cost_limit=self._cost_limit_stop,
         )
         for path in (self.run_dir / "ci-result.json", self.receipt):
             if path is None:

@@ -156,7 +156,7 @@ A run that reaches its limit ends as `incomplete`, keeps its work and prints the
 
 ### Statistics
 
-Summarize the runs, time and cost of a period:
+Summarize the runs, time, cost and bugs of a period:
 
 ```sh
 python3 stats.py /path/to/runs --since 2026-12-01 --until 2026-12-31
@@ -165,6 +165,13 @@ python3 stats.py /path/to/runs --since 2026-12-01 --until 2026-12-31
 Give it runs or folders that contain runs at any depth. Both days are included, in the time zone of the machine. Without them, all runs count.
 
 Each turn counts on the day it started, so a run that was resumed, checked or repaired later can belong to several periods. The time is the time of the agent turns. The status is the current one of the run. Totals are marked `incomplete` as above, or when the time of a turn is missing. Turns from before the start was recorded are left out of a period, and the command says how many.
+
+The bugs come from runs with [`--ci-dir`](#save-findings-for-ci). A bug found is one that a test reproduced. Findings that no test reproduced are counted separately. The cost per bug is the cost of all runs in the period, also of those without a bug, divided by the bugs found.
+
+- Each bug counts once per `--ci-dir`, on the day of the turn that first reproduced it. Later reports do not count again, not even when the bug returns after a fix.
+- An ignored bug still counts.
+- A bug that was already known at its first report in the given folders is left out, because an earlier run found it.
+- If some runs have no bug records, the bugs and the cost per bug are marked `incomplete`. If none has them, the bugs are `unknown`.
 
 ## Resume
 

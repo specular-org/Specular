@@ -2,23 +2,23 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import math
 import os
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 from specular import jars, layout
-from specular.adapters.utils.run_lock import inherited_run_lock_fds
 from specular.ci_store import CIError, git, read_json
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / "research/ci-evolution/workflow"
 # Tests point this at a fixture workflow.
 RUN_ENV = "SPECULAR_WORKFLOW_RUN"
+COST_LIMIT_EXIT_CODE = 3
 
 
 def script() -> Path:
@@ -61,42 +61,102 @@ def build_case(case: Path, source: Path, old: str, new: str, work: Path, patch: 
     shutil.copyfile(patch, case / "update.patch")
 
 
-def run(
-    case: Path, output: Path, *, agent: str, model: str | None, effort: str | None, claude_alias: str | None
-) -> dict[str, Any]:
-    """Start the workflow; return its run.json, or fail when it did not complete."""
+def prepare() -> None:
     if not script().is_file():
         raise CIError(f"--workflow needs a Specular source checkout; {script()} is missing")
-    command = [sys.executable, str(script()), "start", str(case), str(output)]
+    os.environ.setdefault("TLA2TOOLS", str(layout.runtime_root(ROOT) / "lib" / jars.TLC))
+
+
+def start_arguments(
+    case: Path, output: Path, *, agent: str, model: str | None, effort: str | None, claude_alias: str | None
+) -> list[str]:
+    arguments = ["start", str(case), str(output)]
     if model:
-        command.append(f"--model={model}")
+        arguments.append(f"--model={model}")
     # The workflow calls Codex itself, without an effort setting; other agents
     # go through their Specular adapter.
     if agent != "codex":
-        command.append(f"--agent={agent}")
+        arguments.append(f"--agent={agent}")
         if effort:
-            command.append(f"--effort={effort}")
+            arguments.append(f"--effort={effort}")
         if agent == "claude-code" and claude_alias:
-            command.append(f"--claude-alias={claude_alias}")
-    environment = dict(os.environ)
-    environment.setdefault("TLA2TOOLS", str(layout.runtime_root(ROOT) / "lib" / jars.TLC))
-    # The workflow's agents hold the CI lease, as the Agent conversation does.
-    code = subprocess.run(
-        command, env=environment, stdin=subprocess.DEVNULL, pass_fds=inherited_run_lock_fds(environment)
-    ).returncode
-    state = read_json(output / "run.json") if (output / "run.json").is_file() else {}
-    status = state.get("status")
-    if status not in ("completed", "needs_review"):
-        raise CIError(f"update workflow did not complete (exit {code}, status {status}); see {output}")
-    failed = sorted(name for name, result in state.get("checks", {}).items() if result == "failed")
-    if failed:
+            arguments.append(f"--claude-alias={claude_alias}")
+    return arguments
+
+
+def check_cost_limit(text: str) -> str:
+    """Accept what the workflow accepts: USD, or none to remove the limit."""
+    with contextlib.suppress(ValueError):
+        if text == "none" or 0.01 <= float(text) < math.inf:
+            return text
+    raise ValueError("--cost-limit must be a number of at least 0.01, or none")
+
+
+def load(output: Path) -> dict[str, Any]:
+    """The workflow's run.json, empty if there is none."""
+    path = output / "run.json"
+    return read_json(path) if path.is_file() else {}
+
+
+def failed_checks(state: dict[str, Any]) -> list[str]:
+    return sorted(name for name, result in state.get("checks", {}).items() if result == "failed")
+
+
+def finished(state: dict[str, Any]) -> bool:
+    return state.get("status") in ("completed", "needs_review")
+
+
+def can_resume(output: Path) -> bool:
+    """True if the run can go on, or finished but its result was not used yet."""
+    try:
+        state = load(output)
+    except (OSError, ValueError, CIError):
+        return False
+    return not failed_checks(state) if finished(state) else "todo" in state
+
+
+def limit_reason(state: dict[str, Any]) -> str:
+    unpriced = any(turn.get("unpriced") for turn in state.get("usage", {}).values())
+    return "unknown_price" if unpriced else "reached"
+
+
+def result(output: Path, code: int) -> dict[str, Any]:
+    """Return the finished run.json, or fail when the workflow did not complete."""
+    state = load(output)
+    if not finished(state):
+        raise CIError(f"update workflow did not complete (exit {code}, status {state.get('status')}); see {output}")
+    if failed := failed_checks(state):
         raise CIError(f"update workflow checks failed: {', '.join(failed)}; see {output}")
     return state
 
 
+def turns(state: dict[str, Any]) -> list[dict[str, Any]]:
+    return [state.get("usage", {}).get(turn) or {} for turn in state.get("turns", [])]
+
+
+def usage(output: Path) -> dict[str, Any] | None:
+    """The time, tokens and cost of all turns so far, in the form of RunUsage.to_object()."""
+    used = turns(load(output))
+    if not used:
+        return None
+
+    def total(*keys: str) -> float | None:
+        values = [turn[key] for turn in used for key in keys if turn.get(key) is not None]
+        return sum(values) if values else None
+
+    return {
+        "complete": all(turn.get("complete") and turn.get("seconds") is not None for turn in used),
+        "runtime_seconds": total("seconds"),
+        "total_tokens": total("input_tokens", "output_tokens"),
+        "cached_input_tokens": total("cached_input_tokens"),
+        "cost_usd": total("cost_usd"),
+        "phases": {},
+    }
+
+
 def hand_back(output: Path, state: dict[str, Any], work: Path) -> None:
     """Make the workflow's suite the new model and its bug list the CI report."""
-    shutil.rmtree(work / "spec")
+    shutil.rmtree(work / "spec", ignore_errors=True)  # It is missing if an earlier attempt stopped here.
     shutil.copytree(output / "properties/spec", work / "spec")
     report = ["# Update workflow result", "", (output / "bugs.md").read_text().strip(), ""]
     reasons = state.get("round3", {}).get("review", [])
