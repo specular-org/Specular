@@ -3,21 +3,24 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import tempfile
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 FILE = ".specular/ci.yml"
+COST_LIMITS = {"per_run", "per_week", "per_month", "per_year"}
 
 
 @dataclass(frozen=True)
 class Config:
     mode: str
     ignore_paths: tuple[str, ...]
+    cost_limits: dict[str, float] = field(default_factory=dict)  # USD
 
 
 # Used when a branch has no configuration file, so checks run as they did before it existed.
@@ -43,8 +46,8 @@ def parse(text: str) -> Config:
         raise _error(f"not valid YAML: {error}") from None
     if not isinstance(data, dict):
         raise _error("must be a mapping")
-    _check_keys(data, "", {"trigger"}, {"trigger"})
-    trigger = data["trigger"]
+    _check_keys(data, "", {"trigger", "cost_limit_usd"}, set())
+    trigger = data.get("trigger", {"mode": "auto"})
     if not isinstance(trigger, dict):
         raise _error("trigger must be a mapping")
     _check_keys(trigger, "trigger.", {"mode", "ignore_paths"}, {"mode"})
@@ -57,7 +60,18 @@ def parse(text: str) -> Config:
         isinstance(item, str) and item.strip() and "\n" not in item for item in patterns
     ):
         raise _error("trigger.ignore_paths must be a list of patterns")
-    return Config("auto", tuple(patterns))
+    limits = _cost_limits(data["cost_limit_usd"]) if "cost_limit_usd" in data else {}
+    return Config("auto", tuple(patterns), limits)
+
+
+def _cost_limits(value: Any) -> dict[str, float]:
+    if not isinstance(value, dict) or not value:
+        raise _error("cost_limit_usd must be a mapping with at least one limit")
+    _check_keys(value, "cost_limit_usd.", COST_LIMITS, set())
+    for key, limit in value.items():
+        if type(limit) not in (int, float) or not 0.01 <= limit <= sys.float_info.max:
+            raise _error(f"cost_limit_usd.{key} must be a number of at least 0.01")
+    return {key: float(limit) for key, limit in value.items()}
 
 
 def only_ignored(paths: Iterable[str], patterns: Iterable[str]) -> bool:

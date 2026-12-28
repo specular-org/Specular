@@ -160,6 +160,7 @@ LAUNCHER_PHASES = {
     "launch_review.sh": "review",
     "launch_single_session.sh": "main",
     "launch_incremental.sh": "incremental",
+    "launch_update_workflow.sh": "incremental",
 }
 # Skip options that make a fresh-context run start at each phase.
 FRESH_START_SKIPS = {
@@ -1897,6 +1898,9 @@ class Pipeline:
             and not self._ci_initialization_complete()
         )
 
+    def _can_resume_update_workflow(self) -> bool:
+        return False
+
     def finalize_ci_run(self, exit_code: int) -> tuple[str | None, int]:
         """Publish persistent CI state after output and log finalization."""
         if self.ci_init and not self.dry_run and exit_code == 0:
@@ -2094,6 +2098,8 @@ class Pipeline:
                         self._manual_resume_phase = self._resume_phase(blocked)
                         launch_entries = blocked
                         self._position_at_manual_resume_phase(blocked)
+                    elif not active and self._can_resume_update_workflow():
+                        self._manual_resume_phase = "incremental"
                     elif not active:
                         if not self._can_resume_ci_post_confirmation():
                             if self.ci_init:

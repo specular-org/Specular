@@ -21,13 +21,23 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from specular import ci_config, ci_init, ci_verdict, rename_check, resumelib, runtime, summary_view
+from specular import (
+    ci_config,
+    ci_cost_limits,
+    ci_init,
+    ci_verdict,
+    rename_check,
+    resumelib,
+    runtime,
+    summary_view,
+    update_workflow,
+)
 from specular.adapters.utils.run_lock import CI_EVENT_LOCK_FD_ENV
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.ci_identity import check_key
 from specular.ci_inheritance import candidate_for, inherit, matches_source, result_key
 from specular.ci_store import CIError, CIStore, git, read_json, write_json
-from specular.ci_workflow import INTERRUPTED_EXIT_CODES, CIPipeline, failure_result, resume_command
+from specular.ci_workflow import INTERRUPTED_EXIT_CODES, CIPipeline, can_resume, failure_result, resume_command
 from specular.pipelinelib import Pipeline, _valid_run_id
 from specular.resource_summary import format_brief_usage
 
@@ -129,6 +139,7 @@ class GitHubCI:
         self.artifact = artifact.resolve()
         self.reports = reports.resolve()
         self.options = options
+        self.cost_limits: dict[str, float] = {}
         self.directory = self.store.root / ".github-ci"
         self.source = self.directory / "source"
         self.fd: int | None = None
@@ -192,6 +203,11 @@ class GitHubCI:
         if git(self.source, "status", "--porcelain"):
             raise CIError("managed CI checkout was modified outside the workflow")
         git(self.source, "fetch", "--quiet", str(self.artifact), event.target)
+        self._fetch_branches()
+        git(self.source, "checkout", "--quiet", "--detach", event.target)
+        ci_init._directory(self.store.root, ".github-ci/attempts")
+
+    def _fetch_branches(self) -> None:
         git(
             self.source,
             "fetch",
@@ -200,8 +216,6 @@ class GitHubCI:
             "+refs/heads/*:refs/remotes/input/heads/*",
             "+refs/remotes/origin/*:refs/remotes/input/origin/*",
         )
-        git(self.source, "checkout", "--quiet", "--detach", event.target)
-        ci_init._directory(self.store.root, ".github-ci/attempts")
 
     @contextlib.contextmanager
     def prepared(self, event: Event) -> Iterator[None]:
@@ -248,7 +262,9 @@ class GitHubCI:
         )
         return self.directory / "attempts" / f"{result_key(identity, '', '')}.json"
 
-    def _invoke(self, *, candidate: bool, resume_run_id: str | None = None) -> tuple[int, dict[str, Any]]:
+    def _invoke(
+        self, *, candidate: bool, resume_run_id: str | None, cost_limit: str | None
+    ) -> tuple[int, dict[str, Any]]:
         arguments = ["--incremental", f"--ci-dir={self.store.root}"]
         if candidate:
             arguments.append("--ci-candidate")
@@ -256,6 +272,8 @@ class GitHubCI:
             arguments.append(f"--run-id={resume_run_id}")
         else:
             arguments.extend([f"--artifact={self.source}", *self.options])
+        if cost_limit is not None:
+            arguments.append(f"--cost-limit={cost_limit}")
         request = secrets.token_hex(16)
         previous = os.environ.get("SPECULAR_CI_RECEIPT")
         prior_borrow = os.environ.get("SPECULAR_CI_BORROW_LEASE")
@@ -342,7 +360,7 @@ class GitHubCI:
             # Legacy completion receipts have no bug verdict; run a fresh check.
         return self._run_check(commit, candidate=candidate, configuration=configuration, attempt_path=attempt_path)
 
-    def resume(self, event: Event, run_id: str) -> int:
+    def resume(self, event: Event, run_id: str, cost_limit: str | None = None) -> int:
         if not _valid_run_id(run_id):
             raise CIError("--resume-run-id must be a valid Specular run ID")
         with self.serialized():
@@ -357,8 +375,17 @@ class GitHubCI:
             candidate = self._resume_candidate(run)
             if inputs.get("previous") != self.store.current_token():
                 raise CIError("current model advanced since this run started; start a new incremental run")
-            # The saved run already has its own source snapshot. Do not fetch or
-            # check out the dispatch revision, or apply new model options.
+            self._fetch_branches()
+            tip = self._branch_tip(event.branch, self.store.current()["source_commit"])
+            self.cost_limits = dict(self._configuration_file(tip).cost_limits)
+            if self.cost_limits and not (run / "workflow").is_dir():
+                raise CIError(f"{ci_config.FILE}: cost_limit_usd only works for runs with --workflow")
+            if cost_limit is not None:
+                self.cost_limits.pop("per_run", None)
+                if cost_limit != "none":
+                    self.cost_limits["per_run"] = float(cost_limit)
+            # The saved run already has its own source snapshot. Do not check
+            # out the dispatch revision or apply new model options.
             return self._run_check(sha(inputs.get("source_commit")), candidate=candidate, resume_run_id=run_id)
 
     def _resume_candidate(self, run: Path) -> bool:
@@ -372,7 +399,7 @@ class GitHubCI:
                 saved.get("ci_directory") == str(self.store.root)
                 and saved.get("incremental") is True
                 and isinstance(candidate, bool)
-                and resumelib.can_resume_conversations(run)
+                and can_resume(run)
             ):
                 return candidate
             raise CIError(f"CI run '{run.name}' has no saved resume checkpoint") from None
@@ -401,7 +428,7 @@ class GitHubCI:
                     return saved
             result = failure_result(run_id, code, candidate=candidate, resume=None)
         # The active record is written before the agent saves its session.
-        command = resume_command(self.store.root, run_id) if resumelib.can_resume_conversations(run) else None
+        command = resume_command(self.store.root, run_id) if can_resume(run) else None
         result = {**result, "resume": command}
         if result != receipt:
             write_json(path, result)
@@ -422,17 +449,34 @@ class GitHubCI:
                 pipeline = CIPipeline()
                 if pipeline.parse_args(["--incremental", f"--ci-dir={self.store.root}", *self.options]) is not None:
                     raise CIError("invalid incremental execution options")
+                if self.cost_limits and not pipeline.use_update_workflow:
+                    raise CIError(f"{ci_config.FILE}: cost_limit_usd only works with --workflow")
+            run = self.store.path(f"runs/{resume_run_id}") if resume_run_id is not None else None
+            limit, period = ci_cost_limits.allowed(self.cost_limits, self.store.path("runs"), run)
+            if limit is not None and limit < ci_cost_limits.MINIMUM:
+                # Without an attempt record, so re-running the job starts the check once it may cost something.
+                print(f"Not started: the checks reached cost_limit_usd.{period} in {ci_config.FILE}")
+                reason = f"{period}, not started"
+                self.rows.append({**result, "run_id": resume_run_id, "failure": "cost_limit", "reason": reason})
+                return update_workflow.COST_LIMIT_EXIT_CODE
+            if attempt_path is not None:
                 try:
                     runtime.preflight(stack, *pipeline.runtime_requirements(), interactive=False)
                 except SystemExit as exc:
                     raise CIError(str(exc)) from exc
                 write_json(attempt_path, result)
-            code, receipt = self._invoke(candidate=candidate, resume_run_id=resume_run_id)
+            cost_limit = str(round(limit, 6)) if limit is not None else None
+            if cost_limit is None and run is not None and (run / "workflow").is_dir():
+                cost_limit = "none"  # The run would keep its earlier limit.
+            code, receipt = self._invoke(candidate=candidate, resume_run_id=resume_run_id, cost_limit=cost_limit)
         run_id = receipt.get("run_id", resume_run_id)
         if resume_run_id is not None and run_id != resume_run_id:
             raise CIError("resume receipt does not match the requested run ID")
         if code in INTERRUPTED_EXIT_CODES and isinstance(run_id, str) and _valid_run_id(run_id):
             receipt = self._interrupted_result(run_id, candidate, code, receipt)
+        if period is not None and receipt.get("failure") == "cost_limit" and receipt.get("reason") == "reached":
+            receipt["reason"] = period
+            write_json(self.store.path(f"runs/{run_id}/ci-result.json"), receipt)
         result.update({"run_id": run_id, "exit_code": code})
         usage = None
         if code in {0, ci_verdict.BUG_EXIT_CODE} and receipt.get("complete") is True:
@@ -460,7 +504,6 @@ class GitHubCI:
         elif code == 0:
             raise CIError("incremental command did not return a completed result receipt")
         else:
-            result["status"] = "failed"
             if receipt.get("complete") is False and receipt.get("exit_code") == code:
                 result.update({key: receipt[key] for key in ("failure", "reason", "resume") if key in receipt})
                 usage = receipt.get("usage")
@@ -480,9 +523,9 @@ class GitHubCI:
                 continue
         return fallback
 
-    def _trigger_settings(self, tip: str) -> ci_config.Config:
+    def _configuration_file(self, tip: str) -> ci_config.Config:
         # Read from the target branch, never from the checked-out PR head, so a
-        # PR cannot change how its own check is triggered.
+        # PR cannot change how its own check is triggered or what it may cost.
         try:
             text = git(self.source, "show", f"{tip}:{ci_config.FILE}")
         except CIError:
@@ -501,9 +544,9 @@ class GitHubCI:
             return False
         return True
 
-    def _only_ignored(self, base: str, target: str, trigger: ci_config.Config) -> bool:
+    def _only_ignored(self, base: str, target: str, config: ci_config.Config) -> bool:
         changed = git(self.source, "diff", "--name-only", "--no-renames", "-z", base, target).split("\0")
-        return ci_config.only_ignored(filter(None, changed), trigger.ignore_paths)
+        return ci_config.only_ignored(filter(None, changed), config.ignore_paths)
 
     def _not_run(self, event: Event, reason: str) -> int:
         print(f"Not run: {reason}")
@@ -513,7 +556,8 @@ class GitHubCI:
     def process(self, event: Event, *, force: bool = False, revision: str | None = None) -> int:
         with self.prepared(event):
             current = self.store.current()
-            trigger = self._trigger_settings(self._branch_tip(event.branch, current["source_commit"]))
+            config = self._configuration_file(self._branch_tip(event.branch, current["source_commit"]))
+            self.cost_limits = config.cost_limits
             if event.kind == "pr":
                 if event.draft:
                     return self._not_run(event, "draft")
@@ -540,11 +584,11 @@ class GitHubCI:
                             git(self.source, "merge", "--abort")
                         raise
                     target = git(self.source, "rev-parse", "HEAD")
-                    if self._only_ignored(base, target, trigger):
+                    if self._only_ignored(base, target, config):
                         return self._not_run(event, "only ignored paths changed")
                 else:
                     target = event.target
-                    if self._only_ignored(current["source_commit"], target, trigger):
+                    if self._only_ignored(current["source_commit"], target, config):
                         return self._not_run(event, "only ignored paths changed since the current model")
                 return self.check(event, target, candidate=True, force=force)
             target = event.target
@@ -575,7 +619,7 @@ class GitHubCI:
                     return ci_verdict.exit_code(current.get("verdict"))
             # Skipped changes stay in the diff from the current model, so the
             # next check that runs covers them.
-            if event.kind == "push" and self._only_ignored(current["source_commit"], target, trigger):
+            if event.kind == "push" and self._only_ignored(current["source_commit"], target, config):
                 return self._not_run(event, "only ignored paths changed since the current model")
             # The incremental runner diffs from the last completed snapshot to
             # this target, including all intervening net changes in one run.
@@ -591,9 +635,12 @@ class GitHubCI:
         ]
         resumes: list[str] = []
         needs_fresh_check = False
+        stopped: set[str] = set()
         for row in self.rows:
             status = str(row["status"])
-            if row.get("failure"):
+            if row.get("failure") == "cost_limit":
+                stopped.add(str(row.get("reason")).partition(",")[0])
+            if row.get("failure") not in (None, "incomplete"):
                 status += f" ({row['failure']}{': ' + str(row['reason']) if row.get('reason') else ''})"
             lines.append(
                 f"| {html.escape(str(row['commit']))} | {html.escape(status)} | {html.escape(str(row.get('verdict') or '-'))} | {html.escape(str(row.get('run_id') or '-'))} | {format_brief_usage(row.get('usage'))} |"
@@ -637,11 +684,26 @@ class GitHubCI:
         if resumes:
             lines += [
                 "",
-                "In Actions, use **Run workflow** and enter the Specular run ID in **Resume run ID**.",
+                "In Actions, use **Run workflow** and enter the Specular run ID in **Resume run ID**."
+                + (" Enter a higher limit in **Cost limit**, or `none`." if "reached" in stopped else ""),
                 "",
                 "Resume an unfinished check on the runner with:",
                 "",
                 *resumes,
+            ]
+        for period in ci_cost_limits.PERIODS:
+            if period in stopped:
+                lines += [
+                    "",
+                    f"The checks reached the limit per {period[4:]}. When the next {period[4:]} starts, or after raising "
+                    f"`cost_limit_usd.{period}` in `{ci_config.FILE}`, re-run a job that was not started and resume a "
+                    "check that was stopped.",
+                ]
+        if "unknown_price" in stopped:
+            lines += [
+                "",
+                "Cost limits do not work without a known price for the model. Enter `none` in **Cost limit**, and remove "
+                f"any limit per week, month or year from `{ci_config.FILE}`.",
             ]
         if needs_fresh_check:
             lines += ["", "An interrupted check has no usable resume checkpoint. Start a new check for that revision."]
@@ -677,6 +739,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--branch", help="Target branch for scheduled or manual checks")
     parser.add_argument("--revision", help="Specific revision on the branch for a manual dispatch")
     parser.add_argument("--resume-run-id", help="Resume a saved GitHub check by its Specular run ID (manual dispatch)")
+    parser.add_argument("--cost-limit", help="New cost limit in USD for the resumed check, or none")
     args, options = parser.parse_known_args(argv)
     runner = GitHubCI(args.ci_dir, args.artifact, args.reports_dir, options)
     error: str | None = None
@@ -702,6 +765,10 @@ def main(argv: list[str] | None = None) -> int:
                 raise CIError("--resume-run-id is only available for a manual dispatch")
             if args.force or args.revision is not None or options:
                 raise CIError("--resume-run-id cannot be combined with --force, --revision, or incremental run options")
+        if args.cost_limit is not None:
+            if args.resume_run_id is None:
+                raise CIError(f"--cost-limit requires --resume-run-id; set the limit of new checks in {ci_config.FILE}")
+            update_workflow.check_cost_limit(args.cost_limit)
         if event is None:
             print("Event skipped: no authorized source update to execute")
             runner.rows.append(
@@ -709,7 +776,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             code = 0
         elif args.resume_run_id is not None:
-            code = runner.resume(event, args.resume_run_id)
+            code = runner.resume(event, args.resume_run_id, args.cost_limit)
         else:
             code = runner.process(event, force=args.force, revision=args.revision)
     except (OSError, ValueError, CIError, ci_init.CIInitError, resumelib.ResumeError) as exc:
