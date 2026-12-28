@@ -22,4 +22,4 @@ The observer covers state invariants. It cannot certify action or liveness prope
 
 The tool does not generate targets, choose search strategies, compare the implementation with the model, edit action notes, modify the candidate, or decide that a product defect exists. Automatic replay across arbitrary abstractions, state projection, transition diversity, distributed exploration and release scheduling are outside this scope.
 
-Use Linux, Python 3.10+ and OpenJDK 21. The listener uses an internal JDK ASM interface. It has been exercised on TLC2 2026.12.11.044615 (308bdb6), one worker, top-level local modules. Run the integration tests before adopting a different TLC build. Only run trusted inputs.
+Use Linux, Python 3.10+ and OpenJDK 21 or later. The listener uses the internal ASM interface on JDK 21–23 and the public Class-File API on JDK 24 and later. It has been exercised on TLC2 2026.12.11.044615 (308bdb6), one worker, top-level local modules. Run the integration tests before adopting a different TLC build. Only run trusted inputs.

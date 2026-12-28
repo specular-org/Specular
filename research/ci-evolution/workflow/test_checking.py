@@ -127,6 +127,62 @@ class PipelineTest(unittest.TestCase):
             self.assertTrue((self.out / f"checking-{n}/.runs/evidence.csv").exists())
         self.assertEqual((self.out / "checking-05/report.md").read_text().strip(), "CHECKED")
 
+    def test_build_failure_precedes_paid_turns_and_can_resume(self):
+        with (
+            patch.object(self, "setup_tools", side_effect=ValueError("Cannot build the TLC observer")),
+            self.assertRaisesRegex(SystemExit, "Cannot build the TLC observer"),
+        ):
+            self.run_case(self.opts)
+        self.assertEqual(self.invocations, [])
+        state = json.loads((self.out / "run.json").read_text())
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["turns"], [])
+        with patch.object(self, "setup_tools", wraps=self.setup_tools) as build:
+            self.assertEqual(self.run_case(["resume", str(self.out)]), 0)
+            build.assert_called_once()
+        self.assertEqual(self.invocations, ["model", "properties", "checking-03"])
+
+    def test_only_prepare_tools_when_checking_is_pending(self):
+        with patch.object(self, "setup_tools", wraps=self.setup_tools) as build:
+            self.assertEqual(self.run_case(self.opts[:-1]), 0)
+            build.assert_not_called()
+            self.assertEqual(self.run_case(["check", str(self.out)]), 0)
+            build.assert_called_once()
+        with (
+            patch.object(self, "setup_tools", side_effect=ValueError("No compiler")),
+            self.assertRaisesRegex(SystemExit, "No compiler"),
+        ):
+            self.run_case(["repair", str(self.out), "model", "fix"])
+        self.assertEqual(self.invocations, ["model", "properties", "checking-03"])
+
+    @unittest.skipUnless(os.environ.get("TLA2TOOLS"), "set TLA2TOOLS to run against TLC")
+    def test_resume_after_replacing_invalid_jar(self):
+        def edit(run_dir, state, role, feedback="", workspace=None):
+            self.invocations.append(role)
+            state["turns"].append(role)
+            if role == "properties":
+                (run_dir / "properties/spec/base.cfg").write_text(CFG)
+            if role == "checking":
+                self.assertIn("First", (workspace / "obligations.json").read_text())
+                (workspace / "work/list").write_text("fails :: First :: x=1\n")
+                cmd = ["./tlc", "--watch", "work/list", "-config", "spec/base.cfg", "spec/base.tla"]
+                result = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True, timeout=18)
+                self.assertEqual(result.returncode, 12, result.stdout + result.stderr)
+                (workspace / "report.md").write_text("CHECKED")
+
+        (self.case / "spec/base.tla").write_text(MODEL)
+        with patch.object(run, "edit", side_effect=edit), redirect_stdout(io.StringIO()):
+            with (
+                patch.dict(os.environ, TLA2TOOLS=str(self.case / "spec/base.tla")),
+                self.assertRaisesRegex(SystemExit, "Cannot build the TLC observer"),
+            ):
+                run.main(self.opts)
+            self.assertEqual(self.invocations, [])
+            self.assertEqual(run.main(["resume", str(self.out)]), 2)
+        review = json.loads((self.out / "run.json").read_text())["round3"]
+        self.assertEqual(review["violations"], ["First"])
+        self.assertFalse(review["incomplete"])
+
     def test_existing_run_can_be_checked_again(self):
         self.assertEqual(self.run_case(self.opts[:-1]), 0)
         self.assertEqual(self.run_case(["check", str(self.out)]), 0)
@@ -156,6 +212,49 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual((self.out / "properties/spec/base.tla").read_text(), "new")
 
 
+class JdkTest(unittest.TestCase):
+    def test_java_version(self):
+        for tool, text, version in [
+            ("java", "Picked up JAVA_TOOL_OPTIONS: -Xmx1g\nopenjdk 25.0.1 2025-10-21 LTS", 25),
+            ("java", "java 21 2023-09-19 LTS", 21),
+            ("javac", "javac 24-ea", 24),
+        ]:
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text)):
+                self.assertEqual(checking.java_version(tool), version)
+        with (
+            patch.object(subprocess, "run", side_effect=FileNotFoundError),
+            self.assertRaisesRegex(ValueError, "Cannot run javac.*JDK"),
+        ):
+            checking.java_version("javac")
+
+    def test_incompatible_toolchain(self):
+        for versions in [(17, 17), (21, 25), (25, 21)]:
+            with (
+                TemporaryDirectory() as tmp,
+                patch.object(checking, "java_version", side_effect=versions),
+                self.assertRaisesRegex(ValueError, "same JDK"),
+            ):
+                checking.install(Path(tmp), __file__)
+
+    def test_resuming_requires_a_compatible_runtime(self):
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "tools").mkdir()
+            with patch.object(checking, "java_version", return_value=25):
+                with self.assertRaisesRegex(ValueError, "--fresh-context"):
+                    checking.check_runtime(work)  # Old workspace with no JDK marker.
+                (work / "tools/jdk-version").write_text("21")
+                with self.assertRaisesRegex(ValueError, "--fresh-context"):
+                    checking.check_runtime(work)
+                (work / "tools/jdk-version").write_text("24")
+                checking.check_runtime(work)
+            with (
+                patch.object(checking, "java_version", return_value=21),
+                self.assertRaisesRegex(ValueError, "--fresh-context"),
+            ):
+                checking.check_runtime(work)
+
+
 @unittest.skipUnless(os.environ.get("TLA2TOOLS"), "set TLA2TOOLS to run against TLC")
 class TlcTest(unittest.TestCase):
     @classmethod
@@ -170,6 +269,7 @@ class TlcTest(unittest.TestCase):
         (spec / "base.tla").write_text(MODEL)
         (spec / "base.cfg").write_text(CFG)
         checking.install(cls.template, os.environ["TLA2TOOLS"])
+        checking.inventory(cls.template)
 
     def setUp(self):
         self.w = self.root / self._testMethodName

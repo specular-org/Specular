@@ -24,8 +24,12 @@ def wrapper(module, name, watches):
 
 
 def vmflags(tools, path, rows):
+    # Only the JDK 21–23 observer needs access to the JDK's internal ASM classes.
+    exports = []
+    if (tools / "classes/CheckObserver.class").is_file():
+        exports.append("--add-exports=java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED")
     return [
-        "--add-exports=java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED",
+        *exports,
         "-javaagent:" + str(tools / "check-observer.jar"),
         "-Dwatch.log=" + str(path / "events.tsv"),
         "-Dwatch.associations=" + ";".join(",".join(r["properties"]) for r in rows.values()),

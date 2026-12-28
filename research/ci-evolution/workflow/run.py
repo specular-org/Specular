@@ -11,9 +11,10 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
+from functools import partial
 from pathlib import Path
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 
 import bug_records
 import checking
@@ -478,12 +479,17 @@ def validate(run, state):
         print(name, state["checks"][name], log, flush=True)
 
 
-def check_candidate(run, state):
+def check_candidate(run, state, *, prepared=None):
     """Review the suite in a fresh workspace. Its fixes become part of the candidate."""
     work, new = open_workspace(run, state, "checking", run / "properties/spec")
     if new:
-        state["round3"] = {"workspace": work.name, "report": f"{work.name}/report.md"}
-        state["round3"]["tlc_sha256"] = checking.install(work, state.get("tla2tools"))
+        staging, digest = prepared
+        for item in staging.iterdir():
+            shutil.move(item, work / item.name)
+        checking.inventory(work)
+        state["round3"] = {"workspace": work.name, "report": f"{work.name}/report.md", "tlc_sha256": digest}
+    else:
+        checking.check_runtime(work)
     edit(run, state, "checking", workspace=work)
     checking.inventory(work)
     state["round3"].update(checking.finalize(work, (work / "report.md").read_text()))
@@ -542,17 +548,25 @@ def run_steps(run, state):
         "model": update_model,
         "actions": test_actions,
         "properties": update_properties,
-        "checking": check_candidate,
         "bugs": find_bugs,
         "validate": validate,
     }
-    while state["todo"]:
-        if state["todo"][0] != "validate" and not state.get("step", {}).get("done"):
-            cost.enforce(state)
-        steps[state["todo"][0]](run, state)
-        del state["todo"][0]
-        state.pop("step", None)
-        save(run, state)
+    with ExitStack() as stack:
+        if state.get("step", {}).get("role") == "checking":
+            steps["checking"] = check_candidate  # An interrupted review already has its own tools.
+        while state["todo"]:
+            if state["todo"][0] != "validate" and not state.get("step", {}).get("done"):
+                cost.enforce(state)
+                # Build once, before paying for any turns. Keep the run resumable during the build.
+                if "checking" in state["todo"] and "checking" not in steps:
+                    save(run, state)
+                    staging = Path(stack.enter_context(TemporaryDirectory()))
+                    digest = checking.install(staging, state.get("tla2tools"))
+                    steps["checking"] = partial(check_candidate, prepared=(staging, digest))
+            steps[state["todo"][0]](run, state)
+            del state["todo"][0]
+            state.pop("step", None)
+            save(run, state)
 
 
 def needs_review(run, state):

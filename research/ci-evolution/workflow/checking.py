@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,11 +12,29 @@ from watch.history import history, report
 
 HERE = Path(__file__).resolve().parent
 WATCH = HERE / "watch"
+JDK_HELP = "Put java, javac and jar from the same JDK (21 or later) on PATH."
+
+
+def java_version(tool):
+    try:
+        result = subprocess.run([tool, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    except OSError as error:
+        raise ValueError(f"Cannot run {tool}: {error}. {JDK_HELP}") from error
+    match = re.search(r"^(?:openjdk|java|javac)\s+(\d+)", result.stdout, re.MULTILINE)
+    if result.returncode or not match:
+        raise ValueError(f"Cannot determine the version of {tool}. {JDK_HELP}")
+    return int(match[1])
 
 
 def install(work, jar):
     if not jar or not Path(jar).is_file():
         raise ValueError("The TLC review needs TLA2TOOLS pointing to the tested tla2tools.jar")
+    version = java_version("java")
+    compiler = java_version("javac")
+    if version < 21 or version != compiler:
+        raise ValueError(f"Found java {version} and javac {compiler}. {JDK_HELP}")
+    observer = "CheckObserverClassFile" if version >= 24 else "CheckObserver"
+    exports = [] if version >= 24 else ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
     tools = work / "tools"
     tools.mkdir()
     (work / ".runs").mkdir()
@@ -27,34 +46,34 @@ def install(work, jar):
         shutil.copyfile(modules, tools / "CommunityModules-deps.jar")
     classes = tools / "classes"
     classes.mkdir()
-    with (tools / "build.log").open("w") as log:
-        subprocess.run(
-            [
-                "javac",
-                "--add-exports",
-                "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED",
-                "-cp",
-                str(target),
-                "-d",
-                str(classes),
-                str(WATCH / "CheckObserver.java"),
-                str(WATCH / "WatchEvents.java"),
-                str(WATCH / "ConfigList.java"),
-            ],
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            check=True,
-        )
-        manifest = tools / "agent.mf"
-        manifest.write_text("Premain-Class: CheckObserver\n\n")
-        subprocess.run(
-            ["jar", "cfm", str(tools / "check-observer.jar"), str(manifest), "-C", str(classes), "."],
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            check=True,
-        )
-    inventory(work)
+    manifest = tools / "agent.mf"
+    manifest.write_text(f"Premain-Class: {observer}\n\n")
+    sources = [WATCH / f"{name}.java" for name in (observer, "WatchEvents", "ConfigList")]
+    log = tools / "build.log"
+    try:
+        with log.open("w") as stream:
+            for cmd in (
+                ["javac", *exports, "-cp", target, "-d", classes, *sources],
+                ["jar", "cfm", tools / "check-observer.jar", manifest, "-C", classes, "."],
+            ):
+                subprocess.run(cmd, stdout=stream, stderr=subprocess.STDOUT, check=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        detail = log.read_text(errors="replace").strip()[:1500] if log.is_file() else ""
+        raise ValueError(
+            f"Cannot build the TLC observer with JDK {version} and {jar}. {JDK_HELP}\n{detail or error}"
+        ) from error
+    (tools / "jdk-version").write_text(str(version))
     return hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+def check_runtime(work):
+    """Never replace the observer or its evidence in an interrupted workspace."""
+    marker = work / "tools/jdk-version"
+    version = java_version("java")
+    # Workspaces created before the marker used the internal ASM package, removed in JDK 25.
+    built = int(marker.read_text()) if marker.is_file() else 21
+    if version < built or (version >= 25 and built < 24):
+        raise ValueError("The TLC observer was built for a different JDK. Restore it or resume with --fresh-context.")
 
 
 def inventory(work):

@@ -33,7 +33,9 @@ export TLA2TOOLS=/path/to/tla2tools.jar
 python3 run.py start /path/to/case /path/to/new-run
 ```
 
-Choose a fresh output directory outside the case. Add `--model NAME` to select the LLM for all steps. `TLA2TOOLS` needs an absolute path, and the TLC steps need the full JDK. Set `TLC_COMMUNITY_MODULES` if a suite needs the extra modules.
+Choose a fresh output directory outside the case. Add `--model NAME` to select the LLM for all steps. `TLA2TOOLS` needs an absolute path. Set `TLC_COMMUNITY_MODULES` if a suite needs the extra modules.
+
+For TLC review, put `java`, `javac` and `jar` from the same JDK (21 or later) on `PATH`. The workflow builds the observer before the first agent turn. If the build fails, fix the setup and use `resume`. If you switch to an incompatible JDK during an interrupted TLC review, restore the original JDK or use `resume --fresh-context` to restart that step.
 
 To run every step with Claude Code instead, add `--agent claude-code`. Each turn then goes through Specular's adapter, `scripts/launch/adapters/claude-code.sh`. The run directory keeps the prompt of each turn in `NN-role.prompt.md`, its log, final answer and usage in `NN-role.log`, `NN-role.last-message.txt` and `NN-role.usage.json`, and the session in `role.resume.json` for the model and property steps, which `repair` resumes, or in `NN-role.resume.json` for the others. `--effort` sets the reasoning effort, `high` by default. `--claude-alias NAME` uses the Claude configuration in `~/.NAME`, so that your own settings, hooks and plugins stay out of the run. Claude Code still reads `.claude/` and `CLAUDE.md` in the folders above the run directory, so choose one outside your projects. Unlike Codex, this path does not limit writes to the workspace. A failed adapter call fails the run.
 

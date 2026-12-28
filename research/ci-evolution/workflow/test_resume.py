@@ -56,6 +56,7 @@ class ResumeTest(unittest.TestCase):
             patch.dict(os.environ, TLA2TOOLS=str(jar), CLAUDE_MODEL="", CLAUDE_ALIAS="", **home),
             patch.object(run.subprocess, "run", side_effect=self.fake),
             patch.object(run.checking, "install", side_effect=self.install),
+            patch.object(run.checking, "java_version", return_value=21),
             patch.object(run.checking, "inventory"),
             patch.object(run.checking, "finalize", return_value={"review": []}),
         ):
@@ -64,6 +65,7 @@ class ResumeTest(unittest.TestCase):
 
     def install(self, work, jar):
         (work / "tools").mkdir()
+        (work / "tools/jdk-version").write_text(str(run.checking.java_version("java")))
         (work / "tools/tool").write_text("tool")
         return "stub"
 
@@ -264,6 +266,16 @@ class ResumeTest(unittest.TestCase):
         self.assertIn("its inputs were changed", self.output.getvalue())
         self.check_result(self.resume("--fresh-context"))
         self.assertNotIn("resume", [how for _, how in self.roles()])
+
+    def test_switching_jdk_during_review(self):
+        self.interrupt("checking")
+        before = self.roles()
+        with patch.object(run.checking, "java_version", return_value=25):
+            with self.assertRaisesRegex(SystemExit, "--fresh-context"):
+                run.main(["resume", str(self.out)])
+            self.assertEqual(self.roles(), before)
+            self.check_result(self.resume("--fresh-context"))
+        self.assertEqual(self.roles(), [*before, ("checking", "start"), ("bugs", "start")])
 
     def test_a_kill_while_a_step_starts_over(self):
         with patch.object(run, "hand_back", side_effect=[None, KeyboardInterrupt]):
