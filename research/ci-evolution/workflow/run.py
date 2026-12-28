@@ -11,6 +11,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import time
 from contextlib import ExitStack, contextmanager, suppress
 from functools import partial
 from pathlib import Path
@@ -695,6 +696,8 @@ def main(argv=None):
                     result = bug_records.ignore(run, state["ci"], args.bug_id, args.actor, args.reason)
                     if result["verdict"] == "PASS":
                         state["status"] = "completed"
+                    if noted := state.get("bugs", {}).get(args.bug_id):
+                        noted["ignored"] = time.time()
                     save(run, state)
                 except (OSError, ValueError, sqlite3.Error) as error:
                     parser.error(str(error))
