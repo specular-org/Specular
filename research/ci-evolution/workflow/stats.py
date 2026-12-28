@@ -37,7 +37,7 @@ def find(folders):
 
 
 def find_bugs(runs):
-    """When each bug was found, and whether a test reproduced it. A bug counts once per bug history."""
+    """When each bug was found, if a test reproduced it, and if it was then ignored. Once per bug history."""
     reports, found = {}, []
     for state in runs:
         for name, bug in state.get("bugs", {}).items():
@@ -47,7 +47,9 @@ def find_bugs(runs):
         # Otherwise the run that found it is not in the folders.
         if not first["reported_before"]:
             reproduced = [bug["reproduced"] for bug in bugs if "reproduced" in bug]
-            found.append((min(reproduced, default=first["reported"]), bool(reproduced)))
+            started = min(reproduced, default=first["reported"])
+            ignored = any(bug.get("ignored", 0) >= started for bug in bugs)
+            found.append((started, bool(reproduced), ignored))
     return found
 
 
@@ -74,7 +76,11 @@ def summarize(runs, since=None, until=None):
             counted += inside
             recorded.append("bugs" in state)
     times = [usage.get("seconds") for usage in counted]
-    bugs = Counter(reproduced for started, reproduced in find_bugs(runs) if within(started))
+    bugs, ignored = Counter(), Counter()
+    for started, reproduced, dismissed in find_bugs(runs):
+        if within(started):
+            bugs[reproduced] += 1
+            ignored[reproduced] += dismissed
     return {
         "runs": dict(statuses),
         "seconds": math.fsum(time for time in times if time is not None),
@@ -83,8 +89,17 @@ def summarize(runs, since=None, until=None):
         "undated": undated,
         "bugs": bugs[True] if any(recorded) or not recorded else None,
         "bugs_complete": all(recorded),
+        "ignored": ignored[True],
         "unconfirmed": bugs[False],
+        "unconfirmed_ignored": ignored[False],
     }
+
+
+def bug_count(count, ignored, complete=True):
+    notes = [f"{ignored} ignored"] if ignored else []
+    if not complete:
+        notes.append("incomplete")
+    return f"{count} ({', '.join(notes)})" if notes else str(count)
 
 
 def describe(summary):
@@ -99,9 +114,10 @@ def describe(summary):
     if (bugs := summary["bugs"]) is None:
         lines.append("Bugs found: unknown")
     else:
-        lines.append(f"Bugs found: {bugs}" + ("" if summary["bugs_complete"] else " (incomplete)"))
+        lines.append(f"Bugs found: {bug_count(bugs, summary['ignored'], summary['bugs_complete'])}")
     if summary["unconfirmed"]:
-        lines.append(f"Possible bugs, not reproduced: {summary['unconfirmed']}")
+        possible = bug_count(summary["unconfirmed"], summary["unconfirmed_ignored"])
+        lines.append(f"Possible bugs, not reproduced: {possible}")
     if bugs:
         usd, complete = summary["cost"]["usd"], summary["cost"]["complete"] and summary["bugs_complete"]
         share = {"usd": None if usd is None else usd / bugs, "complete": complete}

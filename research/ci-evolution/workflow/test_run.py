@@ -438,13 +438,14 @@ class WorkflowTest(unittest.TestCase):
         first[race_id]["reproduced"] = 200
         self.assertEqual(noted(self.out), first)
         step(250, "ignore", self.out, zero_id, "--actor", "alice", "--reason", "By design")
+        first[zero_id]["ignored"] = 250
         self.assertEqual(noted(self.out), first)
-        self.assertEqual(found(), [(100, True), (200, True)])
+        self.assertEqual(found(), [(100, True, True), (200, True, False)])
         step(300, *start[:2], push, *start[3:], *pr, "--revision", "c", bugs=[zero, retry])
         step(350, "record-merge", *ci, "--pr", "7", "--base", "a", "--revision", "c")
         step(400, *start[:2], after, *start[3:], *ci, "--base", "c", "--revision", "d", bugs=[retry])
         self.assertTrue(all(entry["reported_before"] for entry in noted(after).values()))
-        self.assertEqual(found(), [(100, True), (200, True), (300, True)])
+        self.assertEqual(found(), [(100, True, True), (200, True, False), (300, True, False)])
 
     def test_ignore_after_resume_uses_the_recovered_check(self):
         self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
@@ -475,9 +476,22 @@ class WorkflowTest(unittest.TestCase):
             run.main(ignore)
         self.assertEqual(run.main(ignore), 2)
         self.assertEqual((self.out / "bugs.md").read_text().count("Already checked"), 1)
+        state = json.loads((self.out / "run.json").read_text())
+        self.assertEqual([name for name, entry in state["bugs"].items() if "ignored" in entry], [first["id"]])
         ignore[2] = second["id"]
         self.assertEqual(run.main(ignore), 0)
         self.assertEqual(len(self.calls), 2)
+
+    def test_ignore_in_a_run_without_bug_records(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        self.report = json.dumps({"bugs": [bug()]})
+        self.assertEqual(
+            run.main([*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]), 2
+        )
+        state = json.loads((self.out / "run.json").read_text())
+        (bug_id,) = state.pop("bugs")
+        (self.out / "run.json").write_text(json.dumps(state))
+        self.assertEqual(run.main(["ignore", str(self.out), bug_id, "--actor", "alice", "--reason", "By design"]), 0)
 
     def test_recheck_retains_review_status_and_invalidates_stale_results(self):
         self.tested = "tested"

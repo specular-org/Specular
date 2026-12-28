@@ -20,9 +20,9 @@ def turn(start, usd=1.0, seconds=60.0, **extra):
     return {"started": started, "seconds": seconds, "cost_usd": usd, "complete": usd is not None, **extra}
 
 
-def bug(reported, reproduced=None, before=False):
+def bug(reported, reproduced=None, before=False, ignored=None):
     """What a run keeps about a bug, with local times."""
-    times = {"reported": reported, "reproduced": reproduced}
+    times = {"reported": reported, "reproduced": reproduced, "ignored": ignored}
     dates = {name: datetime.strptime(at, "%Y-%m-%d %H:%M").timestamp() for name, at in times.items() if at}
     return {**dates, "reported_before": before}
 
@@ -149,6 +149,35 @@ class StatsTest(unittest.TestCase):
         self.write("b", turn("2026-12-01 10:00"), bugs={"BUG-1": known})
         self.assertEqual(self.main("--until", "2026-11-30")[3:], ["Bugs found: 0"])
         self.assertEqual(self.main("--since", "2026-12-01")[3:], ["Bugs found: 1", "Cost per bug: $1.00"])
+
+    def test_ignored_bugs_are_marked(self):
+        day, later = "2026-12-01 10:00", "2027-01-05 10:00"
+        self.write("a", turn(day, 6), bugs={"BUG-1": bug(day, day), "BUG-2": bug(day, day, ignored=later)})
+        self.write("b", turn(day, 0), bugs={"BUG-3": bug(day), "BUG-4": bug(day, ignored=later)})
+        found = ["Bugs found: 2 (1 ignored)", "Possible bugs, not reproduced: 2 (1 ignored)", "Cost per bug: $3.00"]
+        self.assertEqual(self.main()[3:], found)
+        self.assertEqual(self.main("--until", "2026-12-31")[3:], found)
+        self.assertEqual(self.main("--since", "2027-01-01")[3:], ["Bugs found: 0"])
+        self.write("c", turn(day, 0))
+        self.assertEqual(self.main()[3], "Bugs found: 2 (1 ignored, incomplete)")
+
+    def test_a_bug_ignored_in_any_run_stays_marked(self):
+        day, ignored, push = "2026-12-01 10:00", "2026-12-01 12:00", "2026-12-02 10:00"
+        self.write("b", turn(day), bugs={"BUG-1": bug(day, day, ignored=ignored)})
+        self.write("a", turn(push), bugs={"BUG-1": bug(push, push, before=True)})
+        self.assertEqual(self.main()[3], "Bugs found: 1 (1 ignored)")
+        other = {"directory": "/ci/release"}
+        self.write("c", turn(push), bugs={"BUG-1": bug(push, push)}, ci=other)
+        self.assertEqual(self.main()[3], "Bugs found: 2 (1 ignored)")
+
+    def test_ignoring_a_finding_before_a_test_reproduced_it(self):
+        day, ignored, push = "2026-12-01 10:00", "2026-12-01 12:00", "2026-12-02 10:00"
+        self.write("a", turn(day), bugs={"BUG-1": bug(day, ignored=ignored)})
+        self.assertEqual(self.main()[3:], ["Bugs found: 0", "Possible bugs, not reproduced: 1 (1 ignored)"])
+        self.write("b", turn(push), bugs={"BUG-1": bug(push, push, before=True)})
+        self.assertEqual(self.main()[3], "Bugs found: 1")
+        self.write("c", turn(push), bugs={"BUG-1": bug(push, push, before=True, ignored="2026-12-02 12:00")})
+        self.assertEqual(self.main()[3], "Bugs found: 1 (1 ignored)")
 
     def test_histories_are_separate(self):
         day = "2026-12-01 10:00"
