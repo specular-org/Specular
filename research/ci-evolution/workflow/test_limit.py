@@ -129,6 +129,18 @@ class ClaudeLimitTest(LimitTest):
             raise subprocess.CalledProcessError(1, command)
         (self.out / f"{turn}.last-message.txt").write_text("NO BUGS")
 
+    def test_a_rejected_result_is_not_corrected_beyond_the_limit(self):
+        ci = ["--ci-dir", self.root / "ci", "--base", "a", "--revision", "b"]
+        with patch.object(cost, "session_saved", return_value=True):
+            code, output, state = self.main(*self.start, *ci, "--cost-limit", 0.8)
+            self.assertEqual((code, state["status"], state["cost"]["usd"]), (3, "incomplete", 1.0))
+            self.assertEqual(self.turns, ["01-model", "02-bugs"])
+            with self.assertRaisesRegex(SystemExit, "Expecting value"):
+                run.main([*self.printed(output)[2:-1], "5"])
+        self.assertEqual(self.turns[2:], ["03-bugs"])
+        self.assertIn("rejected: Expecting value", (self.out / "03-bugs.prompt.md").read_text())
+        self.assertEqual(self.state()["cost"], {"usd": 1.5, "complete": True})
+
     def test_stop_before_the_next_step_and_continue_with_a_higher_limit(self):
         code, output, state = self.main(*self.start, "--cost-limit", 0.3)
         self.assertEqual((code, state["status"], state["todo"]), (3, "incomplete", ["bugs", "validate"]))

@@ -89,6 +89,20 @@ def parse(text):
     return report
 
 
+def explain(text, error):
+    """Name the problems inside the JSON too when text around it was rejected."""
+    if not isinstance(error, json.JSONDecodeError):
+        return str(error)
+    problem = "Expected only JSON, without other text"
+    try:
+        parse(text[text.find("{") : text.rfind("}") + 1])
+    except json.JSONDecodeError:
+        return str(error)
+    except ValueError as inner:
+        return f"{problem}. {inner}"
+    return problem
+
+
 def _representative(rows):
     """Count one bug, but retain the evidence for each reproduced input."""
 

@@ -189,6 +189,8 @@ Finished steps are not run again. The interrupted step continues in its own sess
 
 The interrupted step starts over in a new session and a fresh workspace if its session was not saved or if its inputs were changed. Use `--fresh-context` to start it over yourself, for example when the session fails again and again. The old workspace stays in the run directory: as `NN-role.interrupted/` for the model and property steps, and under its own name for the others. `NN-role.before/` holds the suite that a step started with.
 
+If a step finishes but its result cannot be used, for example because the bug report has text before the JSON, the runner tells the agent why and continues the step once by itself, as a new turn. The run stops if that result is rejected too, or if the session was not saved. `resume` then continues it as usual.
+
 `resume` refuses while the run or its agent is still working, because an agent can outlive a killed runner. A TLC call that was killed counts as incomplete, so the TLC review can then end with `needs_review`.
 
 ## Review the changes

@@ -525,10 +525,11 @@ def find_bugs(run, state):
         (work / "known.md").write_text("\n".join(known))
     edit(run, state, "bugs", workspace=work)
     if state.get("ci"):
+        report = (work / "report.md").read_text()
         try:
-            state["ci_report"] = bug_records.parse((work / "report.md").read_text())
+            state["ci_report"] = bug_records.parse(report)
         except ValueError as error:
-            raise RejectedResult(str(error)) from error
+            raise RejectedResult(bug_records.explain(report, error)) from error
     hand_back(run, work)
     if not state.get("ci"):
         shutil.copyfile(work / "report.md", run / "bugs.md")
@@ -563,10 +564,27 @@ def run_steps(run, state):
                     staging = Path(stack.enter_context(TemporaryDirectory()))
                     digest = checking.install(staging, state.get("tla2tools"))
                     steps["checking"] = partial(check_candidate, prepared=(staging, digest))
-            steps[state["todo"][0]](run, state)
+            try:
+                steps[state["todo"][0]](run, state)
+            except RejectedResult as error:
+                if not can_retry(run, state, error):
+                    raise
+                print(f"The result of {state['step']['turn']} was rejected: {error}. Trying once more", flush=True)
+                continue
             del state["todo"][0]
             state.pop("step", None)
             save(run, state)
+
+
+def can_retry(run, state, error):
+    """Note why the result was rejected. The agent can correct it once per step, in the same session."""
+    step = state["step"]
+    step.update(done=False, problem=str(error))
+    session = session_of(run, state, step)
+    if not session or step.get("retried"):
+        return False
+    step.update(session=session, retried=True)
+    return True
 
 
 def needs_review(run, state):
@@ -764,8 +782,6 @@ def execute(run, state, fresh_context=False, recovered=None):
         state["status"] = "needs_review" if review else "completed"
     except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as error:
         state["status"] = "failed"
-        if isinstance(error, RejectedResult):
-            state["step"].update(done=False, problem=str(error))
         raise SystemExit(f"{error} (see {run}). Use resume to continue the run") from error
     except KeyboardInterrupt:
         state["status"] = "interrupted"

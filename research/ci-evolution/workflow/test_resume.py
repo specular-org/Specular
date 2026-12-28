@@ -342,19 +342,16 @@ class ResumeTest(unittest.TestCase):
 
         def empty(work):
             (work / "spec/base.tla").write_text("")
+            self.stop["actions"] = link
 
         def link(work):
             (work / "spec/base.tla").write_text("old\nmodel\nactions\n")
             (work / "spec/Extra.tla").unlink()
             (work / "spec/Extra.tla").symlink_to("base.tla")
 
-        for action, reason, argv in (
-            (empty, "left an empty model", self.start),
-            (link, "replaced spec/Extra.tla with a symlink", ["resume", str(self.out)]),
-        ):
-            self.stop["actions"] = action
-            with self.assertRaisesRegex(SystemExit, reason):
-                run.main(argv)
+        self.stop["actions"] = empty
+        with self.assertRaisesRegex(SystemExit, "replaced spec/Extra.tla with a symlink"):
+            run.main(self.start)
         self.interrupt("actions", "resume", str(self.out), before=lambda work: (work / "spec/Extra.tla").unlink())
         self.check_result(self.resume())
         self.assertEqual([how for role, how in self.roles() if role == "actions"], ["start"] + ["resume"] * 3)
@@ -362,6 +359,78 @@ class ResumeTest(unittest.TestCase):
         self.assertIn("with a symlink", self.turns[3][2])
         self.assertNotIn("empty model", self.turns[3][2])
         self.assertNotIn("rejected", self.turns[4][2])
+
+    def lose_model(self, role, after=lambda: None):
+        def lose(work):
+            base = work / "spec/base.tla"
+            text = base.read_text()
+            base.write_text("")
+            self.stop[role] = lambda work: base.write_text(text)
+            after()
+
+        self.stop[role] = lose
+
+    def test_correct_a_rejected_result_in_the_same_run(self):
+        for index, role in enumerate(ORDER):
+            with self.subTest(role=role):
+                self.turns, self.out = [], self.root / f"run-{role}"
+                self.start[2] = str(self.out)
+                self.lose_model(role)
+                self.check_result(self.main(*self.start))
+                expected = [(name, "start") for name in ORDER]
+                expected.insert(index + 1, (role, "resume"))
+                self.assertEqual(self.roles(), expected)
+                turn = f"{index + 1:02}-{role}"
+                self.assertIn(f"rejected: {turn} left an empty model\n", self.turns[index + 1][2])
+                self.assertNotIn("stopped before it was finished", self.turns[index + 1][2])
+                self.assertIn(f"The result of {turn} was rejected: {turn} left an empty model.", self.output.getvalue())
+
+    def test_correct_a_bug_report_with_text_before_the_json(self):
+        def correct(work):
+            REPORT["bugs"] = '{"bugs":[]}'
+
+        self.stop["bugs"] = lambda work: self.stop.update(bugs=correct)
+        with patch.dict(REPORT, bugs='Final report:\n\n{"bugs":[]}'):
+            state = self.main(*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b")
+        self.assertEqual(self.roles(), [(name, "start") for name in ORDER] + [("bugs", "resume")])
+        self.assertIn("rejected: Expected only JSON, without other text\n", self.turns[-1][2])
+        self.assertEqual((state["status"], state["todo"], "step" in state), ("completed", [], False))
+        self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "PASS")
+
+    def test_correct_a_rejected_result_only_once(self):
+        def empty(work):
+            (work / "spec/base.tla").write_text("")
+            self.stop["model"] = empty
+
+        self.stop["model"] = empty
+        for turns, argv in ((2, self.start), (3, ["resume", str(self.out)])):
+            with self.assertRaisesRegex(SystemExit, "left an empty model .* Use resume"):
+                run.main(argv)
+            self.assertEqual((len(self.turns), self.state()["status"]), (turns, "failed"))
+        self.stop["model"] = lambda work: (work / "spec/base.tla").write_text("old\nmodel\n")
+        self.lose_model("actions")
+        self.check_result(self.resume())
+        self.assertEqual(self.roles()[3:6], [("model", "resume"), ("actions", "start"), ("actions", "resume")])
+
+    def test_an_interrupted_correction_was_the_only_one(self):
+        def stop(work):
+            self.stop["model"] = lambda work: (work / "spec/base.tla").write_text("")
+            raise KeyboardInterrupt
+
+        self.lose_model("model", after=lambda: self.stop.update(model=stop))
+        self.stopped(*self.start)
+        with self.assertRaisesRegex(SystemExit, "left an empty model"):
+            self.resume()
+        self.assertEqual(self.roles(), [("model", "start"), ("model", "resume"), ("model", "resume")])
+
+    def test_no_correction_without_a_saved_session(self):
+        self.lose_model("actions", after=self.forget)
+        with self.assertRaisesRegex(SystemExit, "left an empty model"):
+            run.main(self.start)
+        self.assertEqual(self.roles(), [("model", "start"), ("actions", "start")])
+        self.stop.clear()
+        self.check_result(self.resume())
+        self.assertEqual(self.roles()[2:4], [("actions", "start"), ("properties", "start")])
 
     def test_wait_for_an_agent_that_outlives_the_runner(self):
         """Its input or output stays open."""

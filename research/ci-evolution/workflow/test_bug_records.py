@@ -1151,6 +1151,27 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual(self.publish([], base="c", revision="d", fixed=FIXED)["verdict"], "WARNING")
         self.assertEqual(self.publish([], base="d", revision="e", fixed=FIXED_TWO)["verdict"], "PASS")
 
+    def test_explain_names_a_problem_that_text_around_the_json_hides(self):
+        text = "Expected only JSON, without other text"
+        repeated = "Repeated bug keys require distinct test inputs"
+        twice = json.dumps({"bugs": [bug(proof="unverified"), bug(proof="unverified")]})
+        for report, expected in (
+            ('Final report:\n\n{"bugs":[]}', text),
+            ('{"bugs":[]}\nDone.', text),
+            ('Report:\n```json\n{"bugs":[]}\n```\n', text),
+            (f"Final report:\n\n{twice}", f"{text}. {repeated}"),
+            ('Report: {"bugs":[], "bugs":[]}', f"{text}. Repeated key in CI bug report"),
+            (twice, repeated),
+            ('{"bugs":[}', "Expecting value: line 1 column 10 (char 9)"),
+            ('Report: {"bugs":[}', "Expecting value: line 1 column 1 (char 0)"),
+            ("} NO BUGS {", "Expecting value: line 1 column 1 (char 0)"),
+            ('{"bugs":[]}\n{"bugs":[]}', "Extra data: line 2 column 1 (char 12)"),
+        ):
+            with self.subTest(report=report):
+                with self.assertRaises(ValueError) as stop:
+                    records.parse(report)
+                self.assertEqual(records.explain(report, stop.exception), expected)
+
     def test_first_report_blocks_even_when_revisions_are_identical(self):
         self.assertEqual(self.publish([bug("PRE_EXISTING", "both")], revision="a")["verdict"], "FAIL")
 
