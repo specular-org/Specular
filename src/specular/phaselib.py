@@ -49,6 +49,7 @@ from specular import (
     rename_check,
     resumelib,
     runtime,
+    settle,
     specs_export,
     stop_gate,
     tlc_tasks,
@@ -122,6 +123,7 @@ AGENT_TERMINATION_GRACE_SECONDS = 2.0
 MAX_DEBATE_ROUNDS = 5
 DEFAULT_POLICY_RETRIES = 40
 DEFAULT_TRANSIENT_RESUMES = 20
+WORKFLOWS = ("standard", "frontier")
 # A credential-refresh race clears on the next attempt; a dead login does not,
 # so it must fail in bounded time instead of using the full transient budget.
 AUTH_REFRESH_RESUMES = 2
@@ -1063,6 +1065,10 @@ class Phase:
         """Concurrent-agent default when ``--max-parallel`` is omitted."""
         return 1
 
+    def default_effort(self, agent: str, extra: dict[str, str | bool]) -> str | None:
+        """Effort when the user chose none. None leaves it to the adapter."""
+        return None
+
     def validate_options(self, extra: dict[str, str | bool]) -> str | None:
         """Return a user-facing error for an invalid option combination."""
         return None
@@ -1531,7 +1537,9 @@ class Phase:
         # unspecified Claude run retain its deliberate max-effort default while
         # `--effort=` can still reset the underlying CLI to its own default.
         self._model = model if model is not None else (os.environ.get("SPECULAR_MODEL") or None)
-        self._effort = effort if effort is not None else (os.environ.get("SPECULAR_EFFORT") or None)
+        self._effort = (
+            effort if effort is not None else os.environ.get("SPECULAR_EFFORT") or self.default_effort(agent, extra)
+        )
         self._codex_profile = codex_profile
         self._agy_project = agy_project
         self._policy_retries = policy_retries
@@ -3664,6 +3672,9 @@ Options:
   --dry-run           Print commands without executing
   --check             Run a lightweight prerequisite path check
   --repair            Repair mode: process OPEN repair requests (confirmation back-edge)
+  --workflow=MODE     standard (default), or frontier (experimental, only for frontier LLMs): one agent writes the
+                      models, hunts and proves what it finds on the real code. Needs only the modeling brief
+  --second-look       With --workflow=frontier: a fresh agent looks for what the finished modeling missed
   --max-parallel=N    Max concurrent agents (default: 1)
   --max-turns=N       Max agent turns (default: 0 = unlimited)
   --policy-retries=N  Policy-block recovery retries (default: 40; 0 disables)
@@ -3690,7 +3701,33 @@ Prerequisites:
         if arg == "--repair":
             extra["repair"] = True
             return True
+        if arg.startswith("--workflow="):
+            extra["workflow"] = arg[len("--workflow=") :]
+            return True
+        if arg == "--second-look":
+            extra["second-look"] = True
+            return True
         return False
+
+    def validate_options(self, extra: dict[str, str | bool]) -> str | None:
+        if extra.get("workflow", "standard") not in WORKFLOWS:
+            return f"Invalid options: --workflow must be {' or '.join(WORKFLOWS)}"
+        if extra.get("second-look") and extra.get("workflow") != "frontier":
+            return "Invalid options: --second-look needs --workflow=frontier"
+        if extra.get("repair") and extra.get("workflow") == "frontier":
+            return "Invalid options: --repair and --workflow=frontier cannot be used together"
+        return None
+
+    def default_effort(self, agent: str, extra: dict[str, str | bool]) -> str | None:
+        from specular.confirmlib import ADAPTER_EFFORT_ENV
+
+        chosen = os.environ.get(ADAPTER_EFFORT_ENV.get(agent, ""))
+        return "medium" if extra.get("workflow") == "frontier" and not chosen else None
+
+    def prepare_fresh_outputs(self, ws: Workspace, name: str) -> None:
+        if ws.opts.get("workflow") == "frontier" and not ws.opts.get("second-look"):
+            # New models need a new second look.
+            (ws.work_dir(name) / "second-look.log").unlink(missing_ok=True)
 
     def finalize_outputs(
         self, ws: Workspace, names: list[str], *, adapter: Path, dry_run: bool
@@ -3712,6 +3749,13 @@ Prerequisites:
             spec_dir = ws.work_dir(name) / "spec"
             repo_dir = ws.find_repo_dir(name)
             line = f"  {name:<20}"
+            if ws.opts.get("workflow") == "frontier":
+                needed = ["modeling-brief.md", *(["spec/findings.json"] if ws.opts.get("second-look") else [])]
+                missing = [path for path in needed if not (ws.work_dir(name) / path).is_file()]
+                print(f"{line}{'MISSING ' + ', '.join(missing) if missing else ', '.join(needed) + ' OK'}", end="")
+                print(f"  repo {'OK' if repo_dir else 'MISSING'}")
+                ok = ok and not missing and bool(repo_dir)
+                continue
             base = spec_dir / "base.tla"
             if base.is_file() and (spec_dir / "MC.tla").is_file() and (spec_dir / "Trace.tla").is_file():
                 line += f"specs OK ({_wc_l(base)}L)"
@@ -3769,11 +3813,13 @@ Prerequisites:
     def agent_files(self, ws: Workspace, name: str) -> AgentFiles:
         wd = ws.work_dir(name)
         tag = "spec-repair" if ws.opts.get("repair") else "spec-validation"
+        if ws.opts.get("second-look"):
+            tag = "second-look"
         return {
             "log": wd / f"{tag}.log",
             "pid": wd / "spec-validation.pid",  # bash always writes spec-validation.pid
             "prompt": wd / f".{tag}-prompt.md",
-            "mkdirs": [wd / "traces"],
+            "mkdirs": [wd / "traces"] if ws.opts.get("workflow") != "frontier" else [wd / "spec" / "output"],
         }
 
     def build_prompt(self, ws: Workspace, target: str) -> str:
@@ -3807,6 +3853,21 @@ the existing evidence and repair-request History, write the current violations t
 
 Process ONLY OPEN requests. Do everything those skills specify; do not add, relax, or override any step here.
 """
+        elif ws.opts.get("workflow") == "frontier":
+            folder = wd / "modeling"
+            settle.write_group(folder, Path(repo_dir or "").absolute())
+            paths = {
+                "name": name,
+                "brief": str(wd / "modeling-brief.md"),
+                "repo": str(repo_dir),
+                "folder": str(folder),
+                "spec_dir": str(spec_dir),
+                "work_dir": str(wd),
+                "tlc": str(SPECULAR_ROOT / "scripts" / "tlc" / "run_model_check.sh"),
+            }
+            template = "modeling/second-look" if ws.opts.get("second-look") else "modeling/model"
+            prompt = render(template, outputs=render("modeling/outputs", **paths), **paths)
+            return self._with_extra(ws, name, prompt + notes_section(wd, first=False))
         else:
             prompt = f"""# Spec Validation Task: {name}
 
@@ -3841,7 +3902,12 @@ In `spec/findings.json`, set the top-level boolean `workflow_complete` to true o
         print("========================================")
         for name in names:
             changelog = ws.work_dir(name) / "spec" / "changelog.md"
-            if changelog.is_file() and changelog.stat().st_size > 0:
+            if ws.opts.get("workflow") == "frontier":
+                report = ws.work_dir(name) / "spec" / "bug-report.md"
+                print(
+                    f"  {name}: {f'bug-report.md ({_wc_l(report)} lines)' if report.is_file() else 'no bug report (check log)'}"
+                )
+            elif changelog.is_file() and changelog.stat().st_size > 0:
                 print(f"  {name}: changelog written ({_wc_l(changelog)} lines)")
             elif changelog.is_file():
                 print(f"  {name}: changelog empty (check log)")
@@ -3877,6 +3943,8 @@ Options:
   --dry-run           Print commands without executing
   --check             Only verify prerequisites exist
   --legacy-confirm    Single-agent confirmation (one agent, all findings) instead of parallel
+  --workflow=MODE     standard (default), or frontier (experimental, only for frontier LLMs): one agent settles
+                      several code-analysis findings
   --repair-round=N    Internal: confirm only Phase-3 violations from repair round N
   --repair-token=ID   Internal: durable identity of the committed Phase-3 repair result
   --reconfirm-all     Internal, with --repair-round: also confirm again the violations whose verdict the repair did not change
@@ -3908,6 +3976,9 @@ Prerequisites:
     check_fail_msg = "ERROR: Missing prerequisites. Run full pipeline first."
 
     def parse_flag(self, arg: str, extra: dict[str, str | bool]) -> bool:
+        if arg.startswith("--workflow="):
+            extra["workflow"] = arg[len("--workflow=") :]
+            return True
         if arg == "--legacy-confirm":
             extra["legacy"] = True
             return True
@@ -3937,6 +4008,10 @@ Prerequisites:
     def validate_options(self, extra: dict[str, str | bool]) -> str | None:
         if extra.get("legacy") and extra.get("debate"):
             return "Invalid options: --legacy-confirm and --debate cannot be used together"
+        if extra.get("workflow", "standard") not in WORKFLOWS:
+            return f"Invalid options: --workflow must be {' or '.join(WORKFLOWS)}"
+        if extra.get("legacy") and extra.get("workflow") == "frontier":
+            return "Invalid options: --legacy-confirm and --workflow=frontier cannot be used together"
         if extra.get("legacy") and "repair_round" in extra:
             return "Invalid options: --legacy-confirm and --repair-round cannot be used together"
         if extra.get("scenarios_only") and extra.get("after_scenarios"):
@@ -4047,6 +4122,7 @@ Prerequisites:
                 repair_round=repair_round,
                 repair_token=repair_token,
                 reconfirm_all=bool(ws.opts.get("reconfirm_all")),
+                frontier=ws.opts.get("workflow") == "frontier",
                 scenarios_only=bool(ws.opts.get("scenarios_only")),
                 after_scenarios=bool(ws.opts.get("after_scenarios")),
                 dry_run=dry_run,

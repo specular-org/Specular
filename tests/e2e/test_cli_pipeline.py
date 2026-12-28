@@ -473,6 +473,171 @@ class CliE2E(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("Unknown option: --byom", proc.stdout)
 
+    def test_frontier_settles_a_listed_defect(self) -> None:
+        root, work = self.specroot(), self.workdir()
+        artifact = work / "artifact"
+        artifact.mkdir()
+        (artifact / "report.py").write_text("def count(resume):\n    total = 1\n    return total + int(resume)\n")
+        adapter = root / "scripts/launch/adapters/fake.sh"
+        adapter.write_text(r"""#!/bin/sh
+set -eu
+for arg do case "$arg" in
+    --prompt-file=*) prompt=${arg#*=} ;;
+    --log=*) log=${arg#*=} ;;
+    --resume-state=*) state=${arg#*=} ;;
+esac; done
+answer="${log%.log}.last-message.txt"
+cd "$SPECULAR_WORK_DIR"
+echo "$SPECULAR_PHASE" >> phases
+case "$SPECULAR_PHASE" in
+  code_analysis)
+    echo '# Brief' > modeling-brief.md
+    echo 'Observed a duplicate item.' > analysis-report.md
+    echo '{"defects":[{"id":"D-1","trigger":"resume","location":["report.py:3"],"wrong_behavior":"double count"}]}' > defect-ledger.json
+    ;;
+  bug_confirmation_turn)
+    case "$log" in
+      */.consolidate.log)
+        grep -q D-1 defect-ledger.json
+        echo '{"findings":[{"id":"CR-D-1","source":"code-review","title":"Duplicate item"}]}' > spec/candidates.json
+        ;;
+      */.groups/1/settle.log)
+        # The replay must use the agent's checkout even with a stale environment.
+        cat > "$(dirname "$log")/CR-D-1.sh" <<'TEST'
+cd "$SPECULAR_TARGET_REPO_DIR" || exit 3
+python3 -B -c 'from report import count; print(f"single={count(0)} resumed={count(1)}"); exit(count(1) != 2)'
+TEST
+        SPECULAR_TARGET_REPO_DIR="$PWD/missing" sh "$(dirname "$log")/replay.sh" CR-D-1
+        cat > "$answer" <<'ANSWER'
+{"bugs":[{"id":"CR-D-1","answer":"real","title":"Resume duplicates an item","proof":"Every caller of count gets one item too many",
+"novelty":"NEW","search":"No local reports","impact":"Wrong total","trigger":"Resume the count","cause":"Resume adds one",
+"expected":"One item","fix":"Leave total unchanged","sites":["report.py:1-3"],"method":"Public API","trials":"1/1",
+"wrong":"resumed=2","normal":"single=1"}]}
+ANSWER
+        ;;
+      *) exit 98 ;;
+    esac
+    ;;
+  *) exit 97 ;;
+esac
+""")
+        adapter.chmod(0o755)
+        proc = self.run_cli(
+            root,
+            [
+                "run",
+                "--agent=fake",
+                "--workflow=frontier",
+                "--confirm-first=only",
+                "--skip-classification",
+                f"--artifact={artifact}",
+                "footest|owner/repo|Python|reference",
+            ],
+            cwd=work,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        target = self.sole_run_dir(root) / "footest/.specular-output"
+        self.assertEqual(
+            (target / "phases").read_text().split(),
+            ["code_analysis", "bug_confirmation_turn", "bug_confirmation_turn"],
+        )
+        self.assertIn("double count", (target / "defect-ledger.json").read_text())
+        self.assertEqual((target / "repro/test_bugCR-D-1_run.log").read_text(), "single=1 resumed=2\n\n[exit 0]\n")
+        self.assertIn("| 1 | CR-D-1 | REPRODUCED | yes |", (target / ".confirmed-bugs.md").read_text())
+        report = (target / "confirmed-bugs.md").read_text()
+        self.assertIn("Resume duplicates an item", report)
+        self.assertIn("resumed=2", report)
+        self.assertIn("test_bugCR-D-1_settled.sh", report)
+        issue = json.loads((target / "confirmation/CR-D-1/issue.json").read_text())
+        self.assertEqual(issue["dependencies"][0]["end"], "    return total + int(resume)")
+
+    def test_frontier_models_looks_again_and_confirms_without_more_agents(self) -> None:
+        root, work = self.specroot(), self.workdir()
+        artifact = work / "artifact"
+        artifact.mkdir()
+        (artifact / "report.py").write_text("def count(resume):\n    total = 1\n    return total + int(resume)\n")
+        adapter = root / "scripts/launch/adapters/fake.sh"
+        adapter.write_text(r"""#!/bin/sh
+set -eu
+for arg do case "$arg" in
+    --log=*) log=${arg#*=} ;;
+esac; done
+cd "$SPECULAR_WORK_DIR"
+echo "$SPECULAR_PHASE $(basename "$log")" >> phases
+echo working > "$log"
+case "$SPECULAR_PHASE" in
+  code_analysis)
+    echo '# Brief' > modeling-brief.md
+    echo 'Can a resume count twice?' > analysis-report.md
+    echo '{"defects":[]}' > defect-ledger.json
+    ;;
+  spec_validation)
+    # The first agent finds MC-1, the second adds MC-2.
+    case "$log" in */spec-validation.log) id=MC-1 ;; */second-look.log) id=MC-2 ;; *) exit 96 ;; esac
+    echo '---- MODULE MC ----' > spec/MC.tla
+    echo 'Invariant Total is violated.' > "spec/output/$id.out"
+    echo "$id breaks Total" >> spec/bug-report.md
+    cat > "modeling/$id.sh" <<'TEST'
+cd "$SPECULAR_TARGET_REPO_DIR" || exit 3
+python3 -B -c 'from report import count; print(f"single={count(0)} resumed={count(1)}"); exit(count(1) != 2)'
+TEST
+    sh modeling/replay.sh "$id"
+    python3 - "$id" <<'ADD'
+import json, pathlib, sys
+fid, path = sys.argv[1], pathlib.Path("spec/findings.json")
+found = json.loads(path.read_text())["findings"] if path.is_file() else []
+found.append({"id": fid, "source": "model-checking", "invariant": "Total", "config": "spec/MC.cfg",
+    "counterexample": f"spec/output/{fid}.out", "affected_code": ["report.py:3"], "sites": ["report.py:1-3"],
+    "summary": "Resume, then count", "answer": "real", "title": f"Resume duplicates an item ({fid})",
+    "proof": "Every caller gets one item too many", "impact": "Wrong total", "trigger": "Resume the count",
+    "cause": "Resume adds one", "expected": "One item", "fix": "Leave total unchanged", "novelty": "NEW",
+    "search": "No local reports", "method": "Public API", "trials": "1/1", "wrong": "resumed=2", "normal": "single=1"})
+path.write_text(json.dumps({"schema_version": "2", "workflow_complete": True, "findings": found}))
+ADD
+    ;;
+  bug_confirmation_turn)
+    case "$log" in */.consolidate.log) ;; *) exit 98 ;; esac
+    cp spec/findings.json spec/candidates.json
+    ;;
+  *) exit 97 ;;
+esac
+""")
+        adapter.chmod(0o755)
+        proc = self.run_cli(
+            root,
+            [
+                "run",
+                "--agent=fake",
+                "--workflow=frontier",
+                "--skip-classification",
+                f"--artifact={artifact}",
+                "footest|owner/repo|Python|reference",
+            ],
+            cwd=work,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        target = self.sole_run_dir(root) / "footest/.specular-output"
+        self.assertEqual(
+            (target / "phases").read_text().splitlines(),
+            [
+                "code_analysis agent.log",
+                "spec_validation spec-validation.log",
+                "spec_validation second-look.log",
+                "bug_confirmation_turn .consolidate.log",
+            ],
+        )
+        report = (target / "confirmed-bugs.md").read_text()
+        self.assertIn("Specular confirmed 2 bugs", report)
+        for fid in ("MC-1", "MC-2"):
+            self.assertIn(f"test_bug{fid}_settled.sh", report)
+        summary = (self.sole_run_dir(root) / "pipeline-summary.md").read_text()
+        self.assertIn("- **Phases 2–3 (Modeling)**: OK (2 findings, with a second look)", summary)
+        self.assertNotIn("MISSING", summary)
+        index = (target / "index.md").read_text()
+        self.assertIn("[Second look](second-look.log)", index)
+        self.assertIn("[modeling/](modeling)", index)
+        self.assertNotIn("Instrumentation map", index)
+
     def test_byom_fake_adapter_completes_phase2_through_final_report(self) -> None:
         root = self.specroot()
         work = self.workdir()
