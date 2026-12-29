@@ -15,6 +15,7 @@ import stat
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from specular import (
     ci_cost_limits,
     ci_init,
     ci_verdict,
+    pr_comment,
     rename_check,
     resumelib,
     runtime,
@@ -723,6 +725,25 @@ class GitHubCI:
             with Path(summary).open("a") as stream:
                 stream.write(content)
 
+    def comment(self, event: Event | None) -> None:
+        """Hand the text of the PR comment to the job that may post it."""
+        output = os.environ.get("GITHUB_OUTPUT")
+        row = self.rows[-1] if self.rows else None
+        if not output or event is None or event.pr_number is None:
+            return
+        if row is not None and str(row["status"]).startswith("not run"):
+            return  # Keep the result of the last check.
+        run_id = row.get("run_id") if row is not None else None
+        run = self.store.path(f"runs/{run_id}") if isinstance(run_id, str) and _valid_run_id(run_id) else None
+        month = None
+        if "--workflow" in self.options:
+            start = ci_cost_limits.period_start("per_month", datetime.now())
+            month = ci_cost_limits.usage_since(self.store.path("runs"), start)
+        text = pr_comment.body(event.target, row, run, month, self.cost_limits.get("per_month"))
+        delimiter = secrets.token_hex(16)
+        with Path(output).open("a") as stream:
+            stream.write(f"comment<<{delimiter}\n{text}\n{delimiter}\n")
+
 
 def main(argv: list[str] | None = None) -> int:
     rename_check.exit_on_legacy_settings()
@@ -744,6 +765,7 @@ def main(argv: list[str] | None = None) -> int:
     runner = GitHubCI(args.ci_dir, args.artifact, args.reports_dir, options)
     error: str | None = None
     code = 1
+    event = None
     report_safe = False
     try:
         runner.validate_reports()
@@ -789,6 +811,10 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, CIError) as exc:
             print(f"ERROR: could not publish CI report: {exc}", file=sys.stderr)
             code = 1
+        try:
+            runner.comment(event)
+        except (OSError, ValueError, CIError) as exc:
+            print(f"ERROR: could not write the PR comment: {exc}", file=sys.stderr)
     return code
 
 

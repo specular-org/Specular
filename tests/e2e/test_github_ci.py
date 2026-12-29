@@ -1347,6 +1347,77 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
         self.assertEqual(len(self.workflow_calls()), 2)
 
+    def commented(self, *options: str, **kwargs: Any) -> str:
+        """The PR comment that a PR event hands to the comment job, without its first line; empty if none."""
+        output = self.fixture.work / f"output-{secrets.token_hex(4)}"
+        kwargs["extra_env"] = {**kwargs.get("extra_env", {}), "GITHUB_OUTPUT": str(output)}
+        self.open_pr(*options, **kwargs)
+        if not output.exists():
+            return ""
+        first, marker, *body, last = output.read_text().splitlines()
+        self.assertEqual(first, f"comment<<{last}")
+        self.assertRegex(marker, r"^<!-- specular-ci \d+ -->$")
+        return "\n".join(body)
+
+    def test_pr_comment_shows_the_result_bugs_and_cost(self) -> None:
+        environment = self.workflow()
+        self.prepare_pr()
+        head = self.fixture.git("rev-parse", "feature")
+        self.assertEqual(
+            self.commented("--workflow", extra_env=environment),
+            f"### Specular CI: Passed\n\nChecked commit: {head}\n\n"
+            "This check: 1m 0s, $1.00. All checks this month: $1.00.",
+        )
+        bug = {"id": "BUG-7ce9ea1112f604ac", "title": "Stale lease", "reported_before": True}
+        path = self.fixture.latest() / "workflow/ci-bugs.json"
+        path.write_text(json.dumps({"version": 1, "bugs": [bug]}))
+        shown = self.commented("--workflow", extra_env=environment)
+        self.assertIn("**Reported before (1)**\n\n- BUG-7ce9ea1112f604ac: `Stale lease`\n", shown)
+        self.assertIn("This check: 1m 0s, $1.00, reused at no new cost. All checks this month: $1.00.", shown)
+        self.assertEqual(len(self.workflow_calls()), 1)
+        path.write_text("{")
+        output = self.fixture.work / "unused"
+        result, _ = self.open_pr("--workflow", extra_env={**environment, "GITHUB_OUTPUT": str(output)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("could not write the PR comment", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_pr_comment_shows_the_limit_of_the_month(self) -> None:
+        environment = self.workflow()
+        self.write_config("cost_limit_usd:\n  per_month: 5\n")
+        self.prepare_pr()
+        shown = self.commented("--workflow", extra_env=environment)
+        self.assertIn("All checks this month: $1.00 of $5.00.", shown)
+
+    def test_pr_comment_of_a_check_without_the_update_workflow(self) -> None:
+        self.prepare_pr()
+        shown = self.commented()
+        self.assertTrue(shown.startswith("### Specular CI: Passed\n"), shown)
+        self.assertNotIn("this month", shown)
+
+    def test_pr_comment_of_a_stopped_and_a_resumed_check(self) -> None:
+        environment, _ = self.stop_at_limit()
+        stopped = self.commented("--workflow", extra_env=environment)
+        self.assertIn("### Specular CI: Incomplete\n", stopped)
+        self.assertIn("The check stopped: it reached the cost limit of a check. It can be resumed.", stopped)
+        self.assertIn("This check: 2m 0s, $2.00, reused at no new cost.", stopped)
+        self.resume_workflow(self.fixture.latest(), "--cost-limit=none")
+        resumed = self.commented("--workflow", extra_env=environment)
+        self.assertNotIn("Incomplete", resumed)
+        self.assertIn("This check: 3m 0s, $3.00, reused at no new cost. All checks this month: $3.00.", resumed)
+
+    def test_pr_comment_of_a_check_that_stopped_on_an_error(self) -> None:
+        self.write_config("trigger: 1\n")
+        self.prepare_pr()
+        self.assertIn("The check stopped on an error. The Actions run shows what to do.", self.commented())
+
+    def test_no_pr_comment_when_the_pr_was_not_run_or_for_a_push(self) -> None:
+        self.prepare_pr()
+        self.assertEqual(self.commented(draft=True), "")
+        output = self.fixture.work / "push-output"
+        self.push(extra_env={"GITHUB_OUTPUT": str(output)})
+        self.assertFalse(output.exists())
+
     def test_a_resume_reads_the_limits_again(self) -> None:
         self.stop_at_limit()
         run = self.fixture.latest()

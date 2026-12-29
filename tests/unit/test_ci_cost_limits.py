@@ -42,14 +42,14 @@ def test_spending_counts_each_turn_since_the_start_once(tmp_path: Path) -> None:
     add_run(tmp_path, "b", (after, 8), (after, None), (None, 16))
     (tmp_path / "latest").symlink_to(tmp_path / "b")
     (tmp_path / "agent-conversation").mkdir()
-    assert ci_cost_limits.spent(tmp_path, since) == 14
+    assert ci_cost_limits.usage_since(tmp_path, since)["cost_usd"] == 14
 
 
 def test_an_unreadable_run_is_reported(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     now = datetime.now()
     (add_run(tmp_path, "broken", (now, 1)) / "workflow/run.json").write_text("{")
     add_run(tmp_path, "good", (now, 2))
-    assert ci_cost_limits.spent(tmp_path, now - timedelta(hours=1)) == 2
+    assert ci_cost_limits.usage_since(tmp_path, now - timedelta(hours=1))["cost_usd"] == 2
     assert "Cost of broken not counted" in capsys.readouterr().err
 
 
@@ -78,3 +78,15 @@ def test_a_check_may_cost_what_every_limit_leaves(
     run = add_run(tmp_path, "stopped", (now, 4))
     assert ci_cost_limits.allowed(limits, tmp_path) == new
     assert ci_cost_limits.allowed(limits, tmp_path, run) == resumed
+
+
+def test_a_period_with_an_unmeasured_turn_is_incomplete(tmp_path: Path) -> None:
+    now = datetime.now()
+    run = add_run(tmp_path, "a", (now, 1), (now, 2))
+    since = now - timedelta(hours=1)
+    assert ci_cost_limits.usage_since(tmp_path, since) == {"complete": False, "cost_usd": 3}
+    state = json.loads((run / "workflow/run.json").read_text())
+    for turn in state["usage"].values():
+        turn["complete"] = True
+    (run / "workflow/run.json").write_text(json.dumps(state))
+    assert ci_cost_limits.usage_since(tmp_path, since) == {"complete": True, "cost_usd": 3}
