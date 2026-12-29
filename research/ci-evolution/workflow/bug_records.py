@@ -920,7 +920,7 @@ def _dismiss(db, ci, current, history, key):
         _store(db, pending, carry)
 
 
-def ignore(run, ci, bug_id, actor, reason):
+def ignore(run, ci, bug_id, actor, reason, *, retry=False):
     """Dismiss one open finding in the latest saved check. The caller authenticates the actor."""
     if not actor.strip() or not reason.strip():
         raise ValueError("An actor and a reason are required")
@@ -955,6 +955,9 @@ def ignore(run, ci, bug_id, actor, reason):
         ):
             raise ValueError("Cannot use a stale CI result")
         if not any(b["id"] == bug_id for b in result["bugs"]):
+            # The caller may have stopped after saving run.json but before reporting the verdict.
+            if retry and report.get("ignored") and feedback.items() <= report["ignored"][-1].items():
+                return result
             raise ValueError("Expected an open bug ID from this check")
         history = _history(db, ci)
         keys = [key for key in history.active if _bug_id(key) == bug_id]

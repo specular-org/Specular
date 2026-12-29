@@ -722,16 +722,19 @@ def main(argv=None):
             except (OSError, ValueError) as error:
                 parser.error(str(error))
             if args.action == "ignore":
-                if not state.get("ci") or state["status"] != "needs_review":
+                retry = bool(args.attempt)
+                if not state.get("ci") or not (
+                    state["status"] == "needs_review" or (retry and state["status"] == "completed")
+                ):
                     parser.error("Expected a finished CI run with open findings")
                 if args.attempt is not None and state["ci"].get("attempt") != args.attempt:
                     parser.error("The check has changed. Review the latest result before ignoring a finding.")
                 try:
-                    result = bug_records.ignore(run, state["ci"], args.bug_id, args.actor, args.reason)
+                    result = bug_records.ignore(run, state["ci"], args.bug_id, args.actor, args.reason, retry=retry)
                     if result["verdict"] == "PASS":
                         state["status"] = "completed"
                     if noted := state.get("bugs", {}).get(args.bug_id):
-                        noted["ignored"] = time.time()
+                        noted.setdefault("ignored", time.time())
                     save(run, state)
                 except (OSError, ValueError, sqlite3.Error) as error:
                     parser.error(str(error))

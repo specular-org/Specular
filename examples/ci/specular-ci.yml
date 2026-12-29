@@ -9,6 +9,7 @@ on:
   merge_group:
     types: [checks_requested]
   # In manual mode (.specular/ci.yml), a `/specular run` PR comment starts a check.
+  # With the update workflow, writers can also comment /specular ignore BUG-<id> <reason>.
   issue_comment:
     types: [created]
   workflow_dispatch:
@@ -57,6 +58,7 @@ jobs:
       head: ${{ steps.authorize.outputs.head }}
       branch: ${{ steps.authorize.outputs.branch }}
       requested_by: ${{ steps.authorize.outputs.requested_by }}
+      feedback_base: ${{ steps.authorize.outputs.feedback_base }}
     steps:
       - id: authorize
         env:
@@ -68,7 +70,7 @@ jobs:
   # Marks a requested check as running, so an unfinished one blocks merging.
   start:
     needs: authorize
-    if: needs.authorize.outputs.head != ''
+    if: needs.authorize.outputs.head != '' && needs.authorize.outputs.feedback_base == ''
     runs-on: ubuntu-latest
     permissions:
       statuses: write
@@ -116,6 +118,7 @@ jobs:
       REQUESTED_HEAD: ${{ needs.authorize.outputs.head }}
       REQUESTED_BRANCH: ${{ needs.authorize.outputs.branch }}
       REQUESTED_BY: ${{ needs.authorize.outputs.requested_by }}
+      FEEDBACK_BASE: ${{ needs.authorize.outputs.feedback_base }}
       COST_LIMIT: ${{ inputs.cost_limit }}
     steps:
       - name: Reject repository variables from before the Specular rename
@@ -126,6 +129,7 @@ jobs:
           echo 'Rename the SPECULA_* repository variables to SPECULAR_* (see "Switching from Specula" in docs/Usage.md).' >&2
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: needs.authorize.outputs.feedback_base == ''
         with:
           ref: ${{ needs.authorize.outputs.head || github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
@@ -139,7 +143,10 @@ jobs:
           set -euo pipefail
           : "${CI_DIR:?Set the SPECULAR_CI_DIR repository variable}"
           args=(--ci-dir="$CI_DIR" --artifact="$GITHUB_WORKSPACE" --reports-dir="$REPORTS")
-          if [[ -n "$RESUME_RUN_ID" ]]; then
+          if [[ -n "$FEEDBACK_BASE" ]]; then
+            [[ "$SPECULAR_CI_WORKFLOW" == 1 ]] || { echo "Feedback requires SPECULAR_CI_WORKFLOW=1" >&2; exit 1; }
+            args+=(--workflow --requested-base="$FEEDBACK_BASE")
+          elif [[ -n "$RESUME_RUN_ID" ]]; then
             args+=(--resume-run-id="$RESUME_RUN_ID")
           else
             : "${SPECULAR_MODEL:?Set an explicit SPECULAR_MODEL repository variable}"
@@ -167,7 +174,7 @@ jobs:
           path: ${{ runner.temp }}/specular-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
 
-  # Manual mode reports a PR's result as a commit status on its head. This job
+  # Manual checks and update-workflow reviews report a status on the PR head. This job
   # writes it, besides the pending status of the start job; it runs no Specular
   # code. A PR from a fork is not checked, so it passes as not run instead of
   # waiting for the status. Jobs of different runs are not ordered, so a run that
@@ -178,7 +185,7 @@ jobs:
   # A failure also goes to the PR's current head: a push made while the check ran
   # was handled before the failure was known.
   status:
-    needs: check
+    needs: [check, authorize]
     if: >-
       !cancelled() && (needs.check.outputs.status_sha != '' || (
       github.event_name == 'pull_request_target' &&
@@ -191,6 +198,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.issue.number }}
+          FEEDBACK_BASE: ${{ needs.authorize.outputs.feedback_base }}
           SHA: ${{ needs.check.outputs.status_sha || github.event.pull_request.head.sha }}
           STATE: ${{ needs.check.outputs.status_state || 'success' }}
           DESCRIPTION: "${{ needs.check.outputs.status_description || 'not run: PRs from forks are not checked' }}"
@@ -207,6 +215,10 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/commits/$1/statuses?per_page=100" \
               --jq '.[] | select(.context == "Specular CI") | "\(.state) \(.description)"' | head -n 1
           }
+          if [[ -n "$FEEDBACK_BASE" ]]; then
+            live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.state, .head.sha, .base.sha] | join(" ")')
+            [[ "$live" == "open $SHA $FEEDBACK_BASE" ]] || exit 0
+          fi
           if [[ "$GITHUB_EVENT_NAME" == issue_comment || -z "$(latest "$SHA")" ]]; then
             post "$SHA" "$STATE" "$DESCRIPTION"
           fi
@@ -226,7 +238,7 @@ jobs:
     if: >-
       !cancelled() && (github.event_name == 'pull_request_target' || github.event_name == 'issue_comment') &&
       needs.check.result != 'skipped' &&
-      (needs.check.outputs.comment != '' || needs.check.result != 'success')
+      (needs.check.outputs.comment != '' || (needs.check.result != 'success' && needs.authorize.outputs.feedback_base == ''))
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -238,11 +250,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
           HEAD: ${{ github.event.pull_request.head.sha || needs.authorize.outputs.head }}
+          FEEDBACK_BASE: ${{ needs.authorize.outputs.feedback_base }}
           COMMENT: ${{ needs.check.outputs.comment }}
           REPORT: ${{ needs.check.outputs.report }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          if [[ -n "$FEEDBACK_BASE" ]]; then
+            live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.state, .head.sha, .base.sha] | join(" ")')
+            [[ "$live" == "open $HEAD $FEEDBACK_BASE" ]] || exit 0
+          fi
           if [[ -z "$COMMENT" ]]; then
             COMMENT="<!-- specular-ci $(date +%s) -->
           ### Specular CI: Incomplete

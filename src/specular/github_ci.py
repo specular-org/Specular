@@ -13,9 +13,10 @@ import secrets
 import shutil
 import stat
 import sys
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -38,7 +39,7 @@ from specular import (
 from specular.adapters.utils.run_lock import CI_EVENT_LOCK_FD_ENV
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.ci_identity import check_key
-from specular.ci_inheritance import candidate_for, inherit, matches_source, result_key
+from specular.ci_inheritance import candidate_for, inherit, matches_source, result_key, reviewed_verdict
 from specular.ci_store import CIError, CIStore, git, read_json, write_json
 from specular.ci_workflow import INTERRUPTED_EXIT_CODES, CIPipeline, can_resume, failure_result, resume_command
 from specular.pipelinelib import DISK_FULL_RC, MINIMUM_FREE_BYTES, Pipeline, _valid_run_id, disk_is_full
@@ -290,6 +291,105 @@ class GitHubCI:
         """Where the tree of a PR's latest check with the update workflow is kept."""
         return self.directory / "prs" / f"{pr_number}.json"
 
+    def _record_review(self, number: int, row: dict[str, Any], *, resume: bool = False) -> None:
+        """Pin the attempt shown to the developer, not the one on disk when a comment arrives."""
+        path = self._pr_checked_tree_path(number)
+        if not path.is_file() or not row.get("run_id"):
+            return
+        review = read_json(path)
+        if resume and review.get("run_id") != row["run_id"]:
+            return
+        review["run_id"] = row["run_id"]
+        if row.get("complete"):
+            output = self.store.path(f"runs/{row['run_id']}/workflow")
+            review.update(attempt=update_workflow.load(output)["ci"]["attempt"], reviewed_at=time.time())
+        write_json(path, review)
+
+    def _reused_review(self, event: Event, run_id: str, base: str | None) -> None:
+        """A rebase or empty commit can reuse a check but needs a new feedback cutoff."""
+        if event.pr_number is None or not self.use_update_workflow:
+            return
+        path = self._pr_checked_tree_path(event.pr_number)
+        review = read_json(path)
+        if (
+            review.get("run_id") == run_id
+            and review.get("base") == base
+            and review.get("head") != event.target
+            and review.get("attempt")
+        ):
+            write_json(path, {**review, "head": event.target, "reviewed_at": time.time()})
+
+    def ignore(self, event: Event, base: str, payload: dict[str, Any]) -> int:
+        """Apply feedback to a saved PR check without touching the source checkout."""
+        assert event.pr_number is not None and event.requested_by
+        comment = mapping(payload.get("comment"))
+        feedback = ci_request.dismissal(ci_request.command(str(comment.get("body"))) or "")
+        if (
+            not self.use_update_workflow
+            or not feedback
+            or payload.get("action") != "created"
+            or not isinstance(mapping(payload.get("issue")).get("pull_request"), dict)
+            or mapping(comment.get("user")).get("login") != event.requested_by
+        ):
+            raise CIError("expected an authorized /specular ignore comment on a PR checked with --workflow")
+        bug, reason = feedback
+        created = datetime.strptime(str(comment.get("created_at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        with self.serialized():
+            self._bind_branch(event, create=False)
+            path = self._pr_checked_tree_path(event.pr_number)
+            review = read_json(path) if path.is_file() else {}
+            run_id = review.get("run_id")
+            if (
+                review.get("head") != event.target
+                or review.get("base") != base
+                or not review.get("attempt")
+                or not isinstance(run_id, str)
+                or not _valid_run_id(run_id)
+                or created.timestamp() <= review.get("reviewed_at", float("inf"))
+            ):
+                raise CIError("Review the latest completed check of this PR and target, then post a new comment.")
+            run = self.store.path(f"runs/{run_id}")
+            inputs = read_json(run / "ci-input.json")
+            receipt = read_json(run / "ci-result.json")
+            revisions = mapping(inputs.get("revisions"))
+            output = self.store.path(f"runs/{run_id}/workflow")
+            ci = mapping(update_workflow.load(output).get("ci"))
+            if not (
+                receipt.get("run_id") == run_id and receipt.get("complete") is True and receipt.get("candidate") is True
+            ):
+                raise CIError("Feedback requires a finished PR check.")
+            if (
+                inputs.get("artifact") != str(self.source)
+                or inputs.get("previous") != self.store.current_token()
+                or revisions.get("pr") != event.pr_number
+                or revisions.get("revision") != review.get("tree")
+            ):
+                raise CIError("The PR check no longer matches the current model or revision.")
+            if (
+                not revisions.items() <= ci.items()
+                or ci.get("directory") != str(self.store.root / update_workflow.BUG_HISTORY)
+                or ci.get("attempt") != review["attempt"]
+            ):
+                raise CIError("The PR check has changed. Review the latest result before ignoring a finding.")
+            self.cost_limits = self._configuration_file(base).cost_limits
+            target = inputs["target"].split("|", 1)[0].strip()
+            work = self.store.path(f"runs/{run_id}/{target}/.specular-output")
+            verdict = update_workflow.ignore(output, review["attempt"], bug, event.requested_by, reason)
+            update_workflow.write_report(output, update_workflow.load(output), work)
+            write_json(run / "ci-result.json", {**receipt, "verdict": verdict, "feedback": review["attempt"]})
+            row = {
+                "commit": event.target,
+                "status": f"ignored {bug}",
+                "ignored": bug,
+                "complete": True,
+                "verdict": verdict,
+                "run_id": run_id,
+            }
+            self._save_pr_result(event, row)
+            self.rows.append(row)
+            self.commit_status = self._status_of(event.target, row)
+            return ci_verdict.exit_code(verdict)
+
     def _attempt_path(self, event: Event, commit: str, configuration: str | None) -> Path:
         # Do not automatically retry a failed task. Native resume can supply a
         # completed result; newer targets include its changes cumulatively.
@@ -403,6 +503,8 @@ class GitHubCI:
                     "run_id": evidence.get("evidence_run_id", evidence["run_id"]),
                 }
                 write_json(attempt_path, result)
+                if not from_current:
+                    self._reused_review(event, result["run_id"], pr_base)
                 self.rows.append(result)
                 return ci_verdict.exit_code(evidence["verdict"])
         if not candidate and not force:
@@ -433,6 +535,9 @@ class GitHubCI:
                 self.rows.append({**outcome, "status": status})
                 return update_workflow.COST_LIMIT_EXIT_CODE
             if previous.get("verdict") in ("PASS", "WARNING", "FAIL"):
+                if history_pr is not None and previous.get("run_id"):
+                    previous["verdict"] = reviewed_verdict(self.store, previous["run_id"], previous["verdict"])
+                    self._reused_review(event, previous["run_id"], pr_base)
                 self.rows.append({**previous, "status": f"already attempted ({previous['status']})"})
                 return ci_verdict.exit_code(previous["verdict"])
             # Legacy completion receipts have no bug verdict; run a fresh check.
@@ -445,10 +550,15 @@ class GitHubCI:
                 # The bug history keeps a PR's findings apart until its merge; a merge queue group has no single PR.
                 return self._not_run(event, "the update workflow does not check merge queue groups")
             pr = (event.pr_number, pr_base)
-            write_json(self._pr_checked_tree_path(event.pr_number), {"tree": tree})
-        return self._run_check(
+            write_json(
+                self._pr_checked_tree_path(event.pr_number), {"tree": tree, "head": event.target, "base": pr_base}
+            )
+        code = self._run_check(
             commit, candidate=candidate, configuration=configuration, attempt_path=attempt_path, pr=pr
         )
+        if pr is not None:
+            self._record_review(pr[0], self.rows[-1])
+        return code
 
     def resume(self, event: Event, run_id: str, cost_limit: str | None = None) -> int:
         if not _valid_run_id(run_id):
@@ -476,7 +586,11 @@ class GitHubCI:
                     self.cost_limits["per_run"] = float(cost_limit)
             # The saved run already has its own source snapshot. Do not check
             # out the dispatch revision or apply new model options.
-            return self._run_check(sha(inputs.get("source_commit")), candidate=candidate, resume_run_id=run_id)
+            code = self._run_check(sha(inputs.get("source_commit")), candidate=candidate, resume_run_id=run_id)
+            number = mapping(inputs.get("revisions")).get("pr")
+            if candidate and number is not None:
+                self._record_review(number, self.rows[-1], resume=True)
+            return code
 
     def _resume_candidate(self, run: Path) -> bool:
         try:
@@ -712,10 +826,12 @@ class GitHubCI:
         self.commit_status = self._status_of(event.target, self.rows[-1])
         return code
 
-    def _unrequested_pr(self, event: Event, target: str) -> int:
+    def _unrequested_pr(self, event: Event, target: str, base: str) -> int:
         """A new PR head in manual mode: its status shows a result only a check produced."""
         assert event.pr_number is not None
-        code = self.check(event, target, candidate=True, reuse_only=True, not_run_reason="no check was requested")
+        code = self.check(
+            event, target, candidate=True, reuse_only=True, not_run_reason="no check was requested", pr_base=base
+        )
         row = self.rows[-1]
         if not str(row["status"]).startswith("not run:"):
             self.commit_status = self._status_of(event.target, row)
@@ -801,7 +917,7 @@ class GitHubCI:
                             event, target, base, current["source_commit"], force=force, pr_base=pr_base
                         )
                     if manual:
-                        return self._unrequested_pr(event, target)
+                        return self._unrequested_pr(event, target, base)
                     if self._only_ignored(base, target, config):
                         return self._not_run(event, "only ignored paths changed")
                 else:
@@ -810,7 +926,10 @@ class GitHubCI:
                         return self._manual_merge_queue(event, current, config)
                     if self._only_ignored(current["source_commit"], target, config):
                         return self._not_run(event, "only ignored paths changed since the current model")
-                return self.check(event, target, candidate=True, force=force, pr_base=pr_base)
+                code = self.check(event, target, candidate=True, force=force, pr_base=pr_base)
+                if event.kind == "pr" and self.use_update_workflow:
+                    self.commit_status = self._status_of(event.target, self.rows[-1])
+                return code
             target = event.target
             if event.kind in {"schedule", "workflow_dispatch"}:
                 target = self._branch_tip(event.branch, event.target)
@@ -1045,6 +1164,8 @@ def authorize_comment(event_name: str | None, event_path: Path | None, branch: s
         return 0
     print(f"Check requested by @{result.requested_by} at {result.head}")
     _append("GITHUB_OUTPUT", f"head={result.head}\nbranch={result.branch}\nrequested_by={result.requested_by}\n")
+    if result.feedback_base:
+        _append("GITHUB_OUTPUT", f"feedback_base={result.feedback_base}\n")
     return 0
 
 
@@ -1074,6 +1195,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--requested-head", help="PR head that `--authorize` accepted for a comment event")
     parser.add_argument("--requested-branch", help="Target branch of that PR")
     parser.add_argument("--requested-by", help="GitHub user who asked for the check")
+    parser.add_argument("--requested-base", help="Target commit authorized for feedback on a PR check")
     parser.add_argument("--cost-limit", help="New cost limit in USD for the resumed check, or none")
     args, options = parser.parse_known_args(argv)
     if args.authorize:
@@ -1096,10 +1218,13 @@ def main(argv: list[str] | None = None) -> int:
             if not all(requested):
                 raise CIError("a comment event needs --requested-head, --requested-branch and --requested-by")
             assert args.requested_head and args.requested_branch and args.requested_by
+            line = ci_request.command(str(mapping(payload.get("comment")).get("body") or ""))
+            if not args.requested_base and line != ci_request.COMMAND:
+                raise CIError("only /specular run can start a requested check")
             event = Event.requested(
                 payload, dict(os.environ), args.requested_head, args.requested_branch, args.requested_by
             )
-        elif any(requested):
+        elif any(requested) or args.requested_base:
             raise CIError("--requested-head, --requested-branch and --requested-by are only for a comment event")
         else:
             event = Event.parse(args.event_name, payload, dict(os.environ))
@@ -1126,6 +1251,8 @@ def main(argv: list[str] | None = None) -> int:
                 {"commit": "-", "status": "skipped (external fork or irrelevant event)", "complete": False}
             )
             code = 0
+        elif args.requested_base:
+            code = runner.ignore(event, sha(args.requested_base), payload)
         elif args.resume_run_id is not None:
             code = runner.resume(event, args.resume_run_id, args.cost_limit)
         else:
@@ -1142,7 +1269,8 @@ def main(argv: list[str] | None = None) -> int:
             code = 1
         runner.write_status_outputs()
         try:
-            runner.comment(event)
+            if not args.requested_base or runner.rows:
+                runner.comment(event)
         except (OSError, ValueError, CIError) as exc:
             print(f"ERROR: could not write the PR comment: {exc}", file=sys.stderr)
     return code

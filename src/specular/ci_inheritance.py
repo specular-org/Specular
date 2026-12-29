@@ -37,6 +37,24 @@ def register_candidate(store: CIStore, token: str) -> None:
     write_json(directory / f"{key}.json", {"snapshot": token})
 
 
+def reviewed_verdict(store: CIStore, run_id: str, original: str, *, snapshot: str | None = None) -> str:
+    """Feedback changes a PR verdict, not the immutable model that was checked."""
+    path = store.path(f"runs/{run_id}/ci-result.json")
+    if not path.is_file():
+        return original
+    receipt = read_json(path)
+    if (
+        receipt.get("feedback")
+        and receipt.get("run_id") == run_id
+        and receipt.get("candidate") is True
+        and receipt.get("complete") is True
+        and (snapshot is None or receipt.get("snapshot") == snapshot)
+        and receipt.get("verdict") in ("FAIL", "WARNING", "PASS")
+    ):
+        return str(receipt["verdict"])
+    return original
+
+
 def candidate_for(store: CIStore, current: dict[str, Any], tree: str, configuration: str) -> dict[str, Any] | None:
     key = result_key(current["token"], tree, configuration)
     path = store.path(f".github-ci/candidates/{key}.json")
@@ -51,6 +69,10 @@ def candidate_for(store: CIStore, current: dict[str, Any], tree: str, configurat
         raise CIError("candidate index does not match its immutable check inputs")
     if not matches_source(store, candidate, tree, configuration):
         return None
+    if (candidate.get("revisions") or {}).get("pr") is not None:
+        candidate["verdict"] = reviewed_verdict(
+            store, candidate["run_id"], candidate["verdict"], snapshot=candidate["token"]
+        )
     return candidate
 
 

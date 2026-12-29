@@ -1,14 +1,10 @@
-"""PR comments that ask Specular CI for a check, such as `/specular run`.
-
-`specular ci --authorize` runs this in its own workflow job, with a read-only token and no checkout. It
-decides whether the comment asks for a check of an open same-repository PR into the checked branch, whose
-configuration uses manual mode, by someone with write access. The check job then gets the PR head and target branch; its read-only token is not passed to `specular ci`.
-"""
+"""Authorize PR checks and feedback in a read-only job that checks out no PR code."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,6 +26,15 @@ class Request:
     head: str
     branch: str
     requested_by: str
+    # Only a dismissal must match a specific target commit, not just the branch.
+    feedback_base: str | None = None
+
+
+def dismissal(line: str) -> tuple[str, str] | None:
+    match = re.fullmatch(r"/specular ignore (BUG-[0-9a-f]{16}) +([^\x00]{1,1000})", line)
+    if not match or not match[2].strip():
+        return None
+    return match[1], match[2].strip()
 
 
 def command(body: str) -> str | None:
@@ -59,7 +64,10 @@ def authorize(payload: dict[str, Any], repository: str, branch: str, get: Get) -
     line = command(str(comment.get("body") or ""))
     if line is None:
         return "not a /specular command"
-    if line != COMMAND:
+    feedback = dismissal(line)
+    if line.startswith("/specular ignore") and not feedback:
+        return "use /specular ignore BUG-<id> <reason> on the first line"
+    if line != COMMAND and not feedback:
         return f"unknown command: {line}"
     number = issue.get("number")
     user = (comment.get("user") or {}).get("login")
@@ -75,7 +83,21 @@ def authorize(payload: dict[str, Any], repository: str, branch: str, get: Get) -
     # Comment events cannot be filtered by branch, and the CI directory models one branch.
     if target != branch:
         return f"PR targets {target}, not {branch}"
-    # The target branch's configuration, as for every other PR check.
+    if feedback:
+        if not isinstance(base.get("sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", base["sha"]):
+            return "the PR has no target commit"
+    else:
+        reason = _manual_only(get, repository, branch)
+        if reason:
+            return reason
+    if not has_write_access(get, repository, user):
+        return f"@{user} has no write access"
+    if (head.get("repo") or {}).get("full_name") != repository:
+        return "PRs from forks are not checked"
+    return Request(sha, branch, user, base["sha"] if feedback else None)
+
+
+def _manual_only(get: Get, repository: str, branch: str) -> str | None:
     try:
         text = get(f"repos/{repository}/contents/{ci_config.FILE}?ref={urllib.parse.quote(branch)}", True).decode()
     except urllib.error.HTTPError as error:
@@ -86,11 +108,7 @@ def authorize(payload: dict[str, Any], repository: str, branch: str, get: Get) -
         raise ValueError(f"cannot read {ci_config.FILE} on {branch}: {error}") from None
     if ci_config.parse(text).mode != "manual":
         return "manual commands are off"
-    if not has_write_access(get, repository, user):
-        return f"@{user} has no write access"
-    if (head.get("repo") or {}).get("full_name") != repository:
-        return "PRs from forks are not checked"
-    return Request(sha, branch, user)
+    return None
 
 
 def github_get(token: str) -> Get:

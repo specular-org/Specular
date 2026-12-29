@@ -208,11 +208,44 @@ def hand_back(output: Path, state: dict[str, Any], work: Path) -> None:
     """Make the workflow's suite the new model and its bug list the CI report."""
     shutil.rmtree(work / "spec", ignore_errors=True)  # It is missing if an earlier attempt stopped here.
     shutil.copytree(output / "properties/spec", work / "spec")
+    write_report(output, state, work)
+
+
+def write_report(output: Path, state: dict[str, Any], work: Path) -> None:
+    """Refresh only the human-readable report, leaving the checked model alone."""
     report = ["# Update workflow result", "", (output / "bugs.md").read_text().strip(), ""]
     reasons = state.get("round3", {}).get("review", [])
     if reasons:
         report += ["## Review notes from the workflow", "", *(f"- {reason}" for reason in reasons), ""]
-    (work / "ci-report.md").write_text("\n".join(report))
+    temporary = work / "ci-report.md.tmp"
+    temporary.write_text("\n".join(report))
+    temporary.replace(work / "ci-report.md")
+
+
+def ignore(output: Path, attempt: str, bug: str, actor: str, reason: str) -> str:
+    """Use the workflow's journal and its run lock, without starting a check."""
+    command = [
+        sys.executable,
+        str(script()),
+        "ignore",
+        str(output),
+        bug,
+        f"--actor={actor}",
+        f"--reason={reason}",
+        f"--attempt={attempt}",
+    ]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    # argparse errors and an accepted dismissal with open issues both exit with 2.
+    value = verdict(output)
+    if (
+        value not in {"PASS", "WARNING", "FAIL"}
+        or result.returncode != (0 if value == "PASS" else 2)
+        or result.stdout.strip() != f"{value} {output / 'ci-bugs.json'}"
+    ):
+        raise CIError(
+            result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "could not ignore the finding"
+        )
+    return value
 
 
 def verdict(output: Path) -> str:

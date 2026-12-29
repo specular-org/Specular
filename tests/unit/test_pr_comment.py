@@ -54,6 +54,7 @@ def test_new_bugs_have_their_origin_and_known_bugs_only_id_and_title(tmp_path: P
         " Test: `handle(1,0)`\n\n"
         "**Reported before (1)**\n\n"
         "- BUG-7ce9ea1112f604ac: `Retry repeats a write`\n\n"
+        "With write access, comment `/specular ignore BUG-<id> <reason>` to dismiss a finding.\n\n"
         "This check: 2m 5s, $1.50."
     )
 
@@ -221,7 +222,9 @@ store = Path(os.environ["STORE"])
 comments = json.loads(store.read_text())
 args = sys.argv[1:]
 body = next((arg[5:] for arg in args if arg.startswith("body=")), None)
-if body is None:
+if any(arg.endswith("/pulls/7") for arg in args):
+    print("open abc123 current")
+elif body is None:
     query = args[args.index("--jq") + 1]
     print(subprocess.run(["jq", "-r", query], input=json.dumps(comments), text=True, capture_output=True, check=True).stdout, end="")
 elif "PATCH" in args:
@@ -245,7 +248,9 @@ def post(tmp_path: Path) -> Any:
     store = tmp_path / "comments.json"
     store.write_text("[]")
 
-    def run(comment: str, *, report: str = "", before: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    def run(
+        comment: str, *, report: str = "", before: list[dict[str, Any]] | None = None, base: str = ""
+    ) -> list[dict[str, Any]]:
         if before is not None:
             store.write_text(json.dumps(before))
         environment = {
@@ -255,6 +260,7 @@ def post(tmp_path: Path) -> Any:
             "GITHUB_REPOSITORY": "example/project",
             "PR": "7",
             "HEAD": "abc123",
+            "FEEDBACK_BASE": base,
             "RUN": "https://run",
             "COMMENT": comment,
             "REPORT": report,
@@ -302,6 +308,14 @@ def test_a_check_that_was_killed_is_shown_as_incomplete(post: Any) -> None:
         "### Specular CI: Incomplete\n\nChecked commit: abc123\n\n"
         "The check did not finish. The Actions run shows why.\n\n[Actions run](https://run)"
     )
+
+
+def test_only_feedback_for_the_current_target_updates_the_report(post: Any) -> None:
+    before = [comment(1, "<!-- specular-ci 100 -->\nFailed")]
+    refreshed = "<!-- specular-ci 200 -->\nPassed"
+    assert post(refreshed, before=before, base="old") == before
+    updated = post(refreshed, before=before, base="current")
+    assert len(updated) == 1 and updated[0]["body"].startswith(refreshed)
 
 
 def test_only_the_comment_job_can_write() -> None:

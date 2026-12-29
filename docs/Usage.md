@@ -288,6 +288,18 @@ Copy the [workflow template](../examples/ci/specular-ci.yml) to `.github/workflo
 
 The Actions summary lists each revision's outcome, runtime, and estimated cost, with the reports to download; working files stay in the CI directory. A failed or incomplete check is not rerun automatically. If the summary shows a resume command, select **Run workflow**, enter the **Specular run** ID from the summary in **Resume run ID**, leave **revision** empty and **force** off, and use the same branch, CI directory, and runner account. The resumed check uses the cost limits that `.specular/ci.yml` has now. To replace `per_run` for it, enter a limit in **Cost limit**, or `none`; it covers everything the run has cost so far. The other limits still apply. If the branch baseline has moved on or the run cannot resume, the job stops without starting a fresh check. The failed check on a PR stays red after the resume: re-run that job, and it reuses the result without running the agent, unless the PR or its target branch has changed.
 
+### Dismiss a finding on a GitHub PR
+
+With `SPECULAR_CI_WORKFLOW=1`, anyone with write access can dismiss a finding on an open PR from the same repository. Copy the bug ID from the latest report. Post a new PR comment with the command and reason on the first line:
+
+```text
+/specular ignore BUG-7ce9ea1112f604ac Retries are safe because the operation is idempotent.
+```
+
+This works in both automatic and manual mode. Specular records who dismissed the finding and why. It updates the report, the PR comment and the **Specular CI** commit status without running the agent or TLC again. The original Actions run stays in the history. Other bugs and review notes still count.
+
+If the PR, its target or the checked version changed, review the latest check and post a new comment. If the update was interrupted, retry the same command and reason. Ignoring a finding does not verify a fix. See [CI behavior](CI-behavior.md) for later pushes and merges.
+
 ## Bring Your Own Model (BYOM)
 
 Use `--byom` when you already have a TLA+ model or other verification assets:
