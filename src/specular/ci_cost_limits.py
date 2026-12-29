@@ -7,6 +7,7 @@ import sys
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from specular import update_workflow
 from specular.ci_store import CIError
@@ -22,9 +23,9 @@ def period_start(period: str, now: datetime) -> datetime:
     return day.replace(day=1) if period == "per_month" else day.replace(month=1, day=1)
 
 
-def spent(runs: Path, since: datetime) -> float:
+def usage_since(runs: Path, since: datetime) -> dict[str, Any]:
     """What the turns that started since then cost, in all update workflow runs of a CI directory."""
-    costs = []
+    found = []
     for run in runs.iterdir():
         if run.is_symlink():  # runs/latest
             continue
@@ -33,8 +34,11 @@ def spent(runs: Path, since: datetime) -> float:
         except (OSError, ValueError, CIError) as error:
             print(f"Cost of {run.name} not counted: {error}", file=sys.stderr)
             continue
-        costs += [turn.get("cost_usd") or 0 for turn in turns if turn.get("started", 0) >= since.timestamp()]
-    return math.fsum(costs)
+        found += [turn for turn in turns if turn.get("started", 0) >= since.timestamp()]
+    return {
+        "complete": all(turn.get("complete") for turn in found),
+        "cost_usd": math.fsum(turn.get("cost_usd") or 0 for turn in found),
+    }
 
 
 def allowed(limits: Mapping[str, float], runs: Path, run: Path | None = None) -> tuple[float | None, str | None]:
@@ -45,7 +49,7 @@ def allowed(limits: Mapping[str, float], runs: Path, run: Path | None = None) ->
     now = datetime.now()
     for period in PERIODS:
         if period in limits:
-            left = limits[period] - spent(runs, period_start(period, now))
+            left = limits[period] - usage_since(runs, period_start(period, now))["cost_usd"]
             most = cost + (left if left >= MINIMUM else 0)
             if total is None or most < total:
                 total, reason = most, period
