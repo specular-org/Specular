@@ -43,12 +43,51 @@ def _unique(pairs):
     return result
 
 
-def parse(text):
+def _compact_witness(data, name):
+    """Only keep short observations. Invalid optional data must not reject a CI report."""
+    if not isinstance(data, dict):
+        return {}
+
+    def comparable(event):
+        return (
+            isinstance(event, dict)
+            and event.get("input", name) == name
+            and all(k not in event or event[k] == data.get(k) for k in ("context", "trigger", "expected"))
+        )
+
+    # Some agents report symmetric before/after observations instead of a flat actual.
+    if "after" in data:
+        after = data["after"]
+        if not comparable(after) or after.get("reached") is not True:
+            return {}
+        if "actual" in data and data["actual"] != after.get("actual"):
+            return {}
+        data["actual"] = after.get("actual")
+    result = {
+        k: data[k]
+        for k in ("trigger", "context", "expected", "actual", "file", "symbol")
+        if isinstance(data.get(k), str) and len(data[k]) <= 1024
+    }
+    before = data.get("before")
+    if before in ("absent", "unavailable", "unknown"):
+        result["before"] = before
+    elif comparable(before):
+        reached = before.get("reached")
+        observation = {"reached": reached if isinstance(reached, bool) else None}
+        if isinstance(before.get("actual"), str) and len(before["actual"]) <= 1024:
+            observation["actual"] = before["actual"]
+        result["before"] = observation
+    try:
+        json.dumps(result, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return {}
+    return result
+
+
+def parse(text, *, attribution=False):
     if fence := re.fullmatch(r"\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*", text, re.I | re.S):
         text = fence[1]
     report = json.loads(text, object_pairs_hook=_unique)
-    # JSON can encode lone surrogates that cannot be rendered in the UTF-8 report.
-    json.dumps(report, ensure_ascii=False).encode("utf-8")
     if (
         not isinstance(report, dict)
         or not isinstance(report.get("bugs"), list)
@@ -61,8 +100,11 @@ def parse(text):
     # Validate individual fixes against prior evidence at publication time.
     seen = {}
     required = {"key", "title", "origin", "detail"}
+    allowed = required | {"test", "match"}
+    if attribution:
+        allowed.add("witness")
     for bug in report["bugs"]:
-        if not isinstance(bug, dict) or not required <= bug.keys() <= required | {"test", "match"}:
+        if not isinstance(bug, dict) or not required <= bug.keys() <= allowed:
             raise ValueError("Invalid CI bug fields")
         if "match" in bug and bug["match"] not in ("easier", "uncertain"):
             raise ValueError("Invalid prior bug comparison")
@@ -75,6 +117,10 @@ def parse(text):
             raise ValueError("Unknown bug origin")
         if "test" in bug:
             _test(bug["test"])
+        if attribution and "witness" in bug:
+            witness = _compact_witness(bug.pop("witness"), bug.get("test", {}).get("name"))
+            if "test" in bug and witness:
+                bug["witness"] = witness
         names = seen.setdefault(key, set())
         name = bug.get("test", {}).get("name")
         if name in names or None in names or (name is None and names):
@@ -86,16 +132,18 @@ def parse(text):
         name = test.get("name") if isinstance(test, dict) else None
         if isinstance(name, str) and name in seen[key]:
             raise ValueError("Cannot report the same input as both fixed and failing")
+    # Check for unrenderable Unicode after discarding unusable optional evidence.
+    json.dumps(report, ensure_ascii=False).encode("utf-8")
     return report
 
 
-def explain(text, error):
+def explain(text, error, *, attribution=False):
     """Name the problems inside the JSON too when text around it was rejected."""
     if not isinstance(error, json.JSONDecodeError):
         return str(error)
     problem = "Expected only JSON, without other text"
     try:
-        parse(text[text.find("{") : text.rfind("}") + 1])
+        parse(text[text.find("{") : text.rfind("}") + 1], attribution=attribution)
     except json.JSONDecodeError:
         return str(error)
     except ValueError as inner:
@@ -245,6 +293,36 @@ def _same_version(latest, ci, branch):
 
 def _bug_id(key):
     return "BUG-" + hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def current_inputs(run, ci):
+    """Read this check's actual reproductions, not carried inputs or dismissed bugs."""
+    path = Path(ci["directory"]) / "bugs.sqlite3"
+    if path.is_symlink():
+        raise ValueError("Unexpected symlink at bug database")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        if _load(db, "history-format") != 2:
+            raise ValueError("Incompatible CI history")
+        current = _load(db, f"last:{ci['pr']}")
+        if (
+            not _identity(run, ci).items() <= current.items()
+            or not ci.get("check")
+            or ci["check"] != current.get("check")
+        ):
+            raise ValueError("Expected the latest finished check for this run")
+        row = db.execute(
+            "SELECT result, report FROM checks WHERE rowid=? AND run_id=?", (ci["check"], run.name)
+        ).fetchone()
+        result = json.loads(row[0]) if row else {}
+        if result.get("version") != 1 or result != json.loads((run / "ci-bugs.json").read_text()):
+            raise ValueError("Cannot use a stale CI result")
+    visible = {b["id"] for b in result["bugs"]}
+    return [
+        dict(b, id=_bug_id(b["key"]))
+        for b in json.loads(row[1])["bugs"]
+        if "test" in b and _bug_id(b["key"]) in visible
+    ]
 
 
 def resume(run, ci):
