@@ -61,6 +61,13 @@ def build_case(case: Path, source: Path, old: str, new: str, work: Path, patch: 
     shutil.copyfile(patch, case / "update.patch")
 
 
+def check_tla2tools_override() -> None:
+    # Runtime preflight checks the default jar, but prepare() preserves even an empty override.
+    override = os.environ.get("TLA2TOOLS")
+    if override is not None and not os.path.isfile(override):
+        raise CIError("For --workflow, set TLA2TOOLS to a local tla2tools.jar file or unset it to use the default.")
+
+
 def prepare() -> None:
     if not script().is_file():
         raise CIError(f"--workflow needs a Specular source checkout; {script()} is missing")

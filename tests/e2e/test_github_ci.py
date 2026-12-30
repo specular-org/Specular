@@ -62,6 +62,7 @@ class GitHubEvents(unittest.TestCase):
                 "SPECULAR_CI_BORROW_LEASE",
                 "SPECULAR_CI_EVENT_LOCK_FD",
                 "SPECULAR_CI_LOCK_FD",
+                "TLA2TOOLS",
             }
         }
         environment.update(
@@ -1078,6 +1079,24 @@ class GitHubEvents(unittest.TestCase):
     def workflow_calls(self) -> list[str]:
         calls = self.fixture.work / "workflow/calls"
         return calls.read_text().splitlines() if calls.exists() else []
+
+    def test_missing_workflow_tla2tools_does_not_consume_a_push_attempt(self) -> None:
+        jar = self.fixture.work / "missing.jar"
+        environment = {**self.workflow(), "TLA2TOOLS": str(jar)}
+        self.fixture.change_source("one\n")
+
+        failed, reports = self.push_workflow(environment)
+        self.assertEqual(list((self.ci / ".github-ci/attempts").glob("*.json")), [])
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn("TLA2TOOLS", (reports / "summary.md").read_text())
+        self.assertEqual(self.workflow_calls(), [])
+        self.assertEqual(self.calls(), 0)
+
+        jar.touch()
+        retried, reports = self.push_workflow(environment)
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertEqual(len(self.workflow_calls()), 1)
+        self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
 
     def test_workflow_checks_a_push_and_the_next_update_starts_from_its_model(self) -> None:
         environment = self.workflow()
