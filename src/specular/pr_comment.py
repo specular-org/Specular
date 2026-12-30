@@ -1,0 +1,151 @@
+"""The text of the comment that shows the latest check of a PR."""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from specular.ci_store import CIError, read_json
+from specular.resource_summary import format_brief_usage
+
+MARKER = "specular-ci"  # examples/ci/specular-ci.yml finds the comment by it.
+MOST_BUGS = 20
+LONGEST_TEXT = 200
+RESULTS = {"PASS": "Passed", "WARNING": "Warning", "FAIL": "Failed"}
+ORIGINS = {
+    "INTRODUCED": "introduced by this PR",
+    "NEWLY_EXPOSED": "already in the code, but this PR makes it reachable",
+    "PRE_EXISTING": "already in the code before this PR",
+}
+# The check also covered commits of the target branch that its model had not checked.
+SHARED_ORIGINS = {
+    **ORIGINS,
+    "INTRODUCED": "introduced by this PR or by a commit on the target branch that was not checked before",
+    "NEWLY_EXPOSED": (
+        "already in the code, but this PR or a commit on the target branch that was not checked before"
+        " makes it reachable"
+    ),
+}
+COST_LIMITS = {
+    "reached": "it reached the cost limit of a check",
+    "per_week": "the checks reached the cost limit of the week",
+    "per_month": "the checks reached the cost limit of the month",
+    "per_year": "the checks reached the cost limit of the year",
+    "unknown_price": "the price of the model is unknown, so the cost limit does not work",
+}
+
+
+def _code(text: str) -> str:
+    """Show text from the agent as it is. In a code span, it cannot mention people, add links or HTML."""
+    text = " ".join(text.split())
+    if len(text) > LONGEST_TEXT:
+        text = text[: LONGEST_TEXT - 3] + "..."
+    fence = "`" * (max(map(len, re.findall("`+", text)), default=0) + 1)
+    space = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{space}{text}{space}{fence}"
+
+
+def _new_bug(bug: dict[str, Any], origins: dict[str, str]) -> str:
+    origin = origins.get(bug["origin"], "unclear whether this PR introduced it")
+    test = f" Test: {_code(bug['test']['name'])}" if "test" in bug else ""
+    return f"{_code(bug['title'])} ({bug['id']}): {origin}.{test}"
+
+
+def _bug_lists(bugs: list[dict[str, Any]], origins: dict[str, str]) -> Iterable[str]:
+    known = [f"{bug['id']}: {_code(bug['title'])}" for bug in bugs if bug["reported_before"]]
+    # Older bugs last, so a long list does not hide the bugs of this PR.
+    new = sorted((bug for bug in bugs if not bug["reported_before"]), key=lambda bug: bug["origin"] == "PRE_EXISTING")
+    other = [bug for bug in new if bug["effect"] != "fail"]
+    for title, rows in (
+        ("New bugs", [_new_bug(bug, origins) for bug in new if bug["effect"] == "fail"]),
+        ("Other bugs that do not fail the check", [_new_bug(bug, origins) for bug in other if "test" in bug]),
+        (
+            "Possible new bugs, not reproduced by this check",
+            [_new_bug(bug, origins) for bug in other if "test" not in bug],
+        ),
+        ("Reported before", known),
+    ):
+        if rows:
+            yield f"**{title} ({len(rows)})**\n"
+            yield from (f"- {row}" for row in rows[:MOST_BUGS])
+            if len(rows) > MOST_BUGS:
+                yield f"- {len(rows) - MOST_BUGS} more in the report"
+            yield ""
+
+
+def _findings(run: Path | None, verdict: str) -> Iterable[str]:
+    path = run / "workflow/ci-bugs.json" if run is not None else None
+    if path is None or not path.is_file():
+        if verdict != "PASS":
+            yield "The report lists the findings.\n"
+        return
+    result = read_json(path)
+    if result.get("version") != 1:
+        raise CIError(f"unsupported version of {path}")
+    only_the_pr = result.get("pr_base") in (None, result.get("base"))
+    yield from _bug_lists(result["bugs"], ORIGINS if only_the_pr else SHARED_ORIGINS)
+    if verdict == "WARNING" and result.get("warnings"):
+        yield "**To review**\n"
+        yield from (f"- {_code(warning)}" for warning in dict.fromkeys(result["warnings"]))
+        yield ""
+
+
+def _why_incomplete(row: dict[str, Any]) -> str:
+    failure, reason = row.get("failure"), str(row.get("reason"))
+    period, _, not_started = reason.partition(", ")
+    if failure == "cost_limit":
+        text = f"The check {'did not start' if not_started else 'stopped'}: {COST_LIMITS.get(period, period)}."
+    elif failure == "provider":
+        text = f"The provider of the agent stopped the check ({reason})."
+    elif failure == "interrupted":
+        text = "The check was interrupted."
+    else:
+        text = "The check stopped on an error."
+    return text + (" It can be resumed." if row.get("resume") else "") + " The Actions run shows what to do."
+
+
+def _cost(row: dict[str, Any], run: Path | None, month: dict[str, Any] | None, limit: float | None) -> Iterable[str]:
+    usage = row.get("usage")
+    reused = "usage" not in row
+    if reused and run is not None and (run / "ci-result.json").is_file():
+        usage = read_json(run / "ci-result.json").get("usage")
+    if usage:
+        yield f"This check: {format_brief_usage(usage)}{', reused at no new cost' if reused else ''}."
+    if month is not None:
+        yield f"All checks this month: {format_brief_usage(month)}{f' of ${limit:.2f}' if limit is not None else ''}."
+
+
+def body(
+    commit: str, row: dict[str, Any] | None, run: Path | None, month: dict[str, Any] | None, limit: float | None
+) -> str:
+    """row is the result of the check, or None if it stopped before one."""
+    row = row or {}
+    complete = row.get("complete") is True
+    result = RESULTS[row["verdict"]] if complete else "Incomplete"
+    lines = [f"<!-- {MARKER} {int(time.time())} -->", f"### Specular CI: {result}", "", f"Checked commit: {commit}", ""]
+    lines += _findings(run, row["verdict"]) if complete else [_why_incomplete(row), ""]
+    lines.append(" ".join(_cost(row, run, month, limit)))
+    return "\n".join(lines).strip()
+
+
+def conflict(commit: str, files: list[str], last: str | None) -> str:
+    lines = [
+        f"<!-- {MARKER} {int(time.time())} -->",
+        "### Specular CI: Not run",
+        "",
+        f"Commit {commit} does not merge cleanly into the target branch, so it was not checked."
+        " Merge the target branch into the PR or rebase it first.",
+        "",
+        "Conflicts in:",
+        "",
+        *(f"- {_code(name)}" for name in files[:MOST_BUGS]),
+    ]
+    if len(files) > MOST_BUGS:
+        lines.append(f"- {len(files) - MOST_BUGS} more")
+    if last is not None:
+        lines += ["", "---", "", "The last check:", "", last.partition("\n")[2], "", "---", ""]
+        lines.append(f"Commit {commit}, not checked:")
+    return "\n".join(lines)

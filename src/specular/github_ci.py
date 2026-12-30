@@ -15,6 +15,7 @@ import stat
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from specular import (
     ci_cost_limits,
     ci_init,
     ci_verdict,
+    pr_comment,
     rename_check,
     resumelib,
     runtime,
@@ -209,6 +211,7 @@ class GitHubCI:
         git(self.source, "checkout", "--quiet", "--detach", event.target)
         ci_init._directory(self.store.root, ".github-ci/attempts")
         ci_init._directory(self.store.root, ".github-ci/prs")
+        ci_init._directory(self.store.root, ".github-ci/comments")
 
     def _fetch_branches(self) -> None:
         git(
@@ -581,9 +584,9 @@ class GitHubCI:
         changed = git(self.source, "diff", "--name-only", "--no-renames", "-z", base, target).split("\0")
         return ci_config.only_ignored(filter(None, changed), config.ignore_paths)
 
-    def _not_run(self, event: Event, reason: str) -> int:
+    def _not_run(self, event: Event, reason: str, **details: Any) -> int:
         print(f"Not run: {reason}")
-        self.rows.append({"commit": event.target, "status": f"not run: {reason}", "complete": False})
+        self.rows.append({"commit": event.target, "status": f"not run: {reason}", "complete": False, **details})
         return 0
 
     def process(self, event: Event, *, force: bool = False, revision: str | None = None) -> int:
@@ -627,6 +630,7 @@ class GitHubCI:
                             event,
                             f"the PR does not merge cleanly into {event.branch} (conflicts in {files});"
                             " merge or rebase it first",
+                            conflicts=conflicts.splitlines(),
                         )
                     target = git(self.source, "rev-parse", "HEAD")
                     if self._only_ignored(base, target, config):
@@ -778,6 +782,39 @@ class GitHubCI:
             with Path(summary).open("a") as stream:
                 stream.write(content)
 
+    def _result_comment(self, event: Event, row: dict[str, Any] | None) -> str:
+        run_id = row.get("run_id") if row is not None else None
+        run = self.store.path(f"runs/{run_id}") if isinstance(run_id, str) and _valid_run_id(run_id) else None
+        month = None
+        if self.use_update_workflow:
+            start = ci_cost_limits.period_start("per_month", datetime.now())
+            month = ci_cost_limits.usage_since(self.store.path("runs"), start)
+        return pr_comment.body(event.target, row, run, month, self.cost_limits.get("per_month"))
+
+    def comment(self, event: Event | None) -> None:
+        """Hand the text of the PR comment to the job that may post it."""
+        output = os.environ.get("GITHUB_OUTPUT")
+        row = self.rows[-1] if self.rows else None
+        if not output or event is None or event.pr_number is None:
+            return
+        saved = self.directory / "comments" / f"{event.pr_number}.json"
+        if row is not None and "conflicts" in row:
+            last = read_json(saved)["text"] if saved.is_file() else None
+            text = pr_comment.conflict(event.target, row["conflicts"], last)
+        elif row is not None and str(row["status"]).startswith("not run"):
+            return
+        else:
+            text = self._result_comment(event, row)
+            if saved.parent.is_dir():
+                server, repository, run = (
+                    os.environ.get(f"GITHUB_{name}") for name in ("SERVER_URL", "REPOSITORY", "RUN_ID")
+                )
+                link = f"\n\n[Actions run]({server}/{repository}/actions/runs/{run})" if run else ""
+                write_json(saved, {"text": text + link})
+        delimiter = secrets.token_hex(16)
+        with Path(output).open("a") as stream:
+            stream.write(f"comment<<{delimiter}\n{text}\n{delimiter}\n")
+
 
 def main(argv: list[str] | None = None) -> int:
     rename_check.exit_on_legacy_settings()
@@ -799,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
     runner = GitHubCI(args.ci_dir, args.artifact, args.reports_dir, options)
     error: str | None = None
     code = 1
+    event = None
     report_safe = False
     try:
         runner.validate_reports()
@@ -844,6 +882,10 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, CIError) as exc:
             print(f"ERROR: could not publish CI report: {exc}", file=sys.stderr)
             code = 1
+        try:
+            runner.comment(event)
+        except (OSError, ValueError, CIError) as exc:
+            print(f"ERROR: could not write the PR comment: {exc}", file=sys.stderr)
     return code
 
 
