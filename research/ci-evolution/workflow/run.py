@@ -251,6 +251,8 @@ def edit(run, state, role, feedback="", workspace=None):
         ]
         if state["model"]:
             command += ["--model", state["model"]]
+        if effort := state.get("effort"):
+            command += ["-c", "model_reasoning_effort=" + json.dumps(effort)]
         if prior:
             command += ["resume", prior]
         log = agent_file(run, state, turn)
@@ -644,7 +646,7 @@ def main(argv=None):
     start.add_argument("--pr-base", help="Actual target branch revision of the PR")
     start.add_argument("--round3", action="store_true", help="Add the TLC review if the config does not list it")
     start.add_argument("--agent", choices=["claude-code"], help="Run every step through this Specular adapter")
-    start.add_argument("--effort", help="Reasoning effort for --agent (default: high)")
+    start.add_argument("--effort", help="Reasoning effort (default: Codex chooses, high for Claude Code)")
     start.add_argument("--claude-alias", help="Claude configuration directory ~/.NAME for --agent claude-code")
     check = commands.add_parser("check", help="Check a finished run again in a fresh workspace")
     check.add_argument("run", type=Path)
@@ -678,9 +680,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == "record-merge":
         try:
-            bug_records.record_merge(args.ci_dir, args.pr, args.base, args.revision, pr_revision=args.pr_revision)
+            reusable = bug_records.record_merge(
+                args.ci_dir, args.pr, args.base, args.revision, pr_revision=args.pr_revision
+            )
         except (OSError, ValueError, sqlite3.Error) as error:
             parser.error(str(error))
+        # src/specular/update_workflow.py record_merge reads this line.
+        print("reusable" if reusable else "check the merged code")
         return 0
     run = args.run.resolve()
     if args.action == "start":
@@ -688,15 +694,18 @@ def main(argv=None):
             # Settle these once, as the adapter would. Later turns, also of check and repair, take them from run.json.
             args.model = args.model or os.getenv("CLAUDE_MODEL")
             args.claude_alias = args.claude_alias or os.getenv("CLAUDE_ALIAS") or "claude"
-        elif args.effort or args.claude_alias:
-            parser.error("--effort and --claude-alias require --agent")
+        elif args.claude_alias:
+            parser.error("--claude-alias requires --agent claude-code")
         try:
             ci = bug_records.context(args.ci_dir, args.base, args.revision, args.pr, args.pr_base)
             state = prepare(args.case.resolve(), run, args.config.resolve(), args.model, args.round3, ci)
         except (OSError, ValueError, sqlite3.Error) as error:
             parser.error(str(error))
         if args.agent:
-            state.update(agent=args.agent, effort=args.effort or "high", claude_alias=args.claude_alias)
+            effort = "high" if args.effort is None else args.effort
+            state.update(agent=args.agent, effort=effort, claude_alias=args.claude_alias)
+        elif args.effort and args.effort != "default":
+            state["effort"] = args.effort
     elif not (run / "run.json").is_file():
         parser.error(f"No started run in {run}")
     with locked(run / "run.lock"):

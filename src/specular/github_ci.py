@@ -15,6 +15,7 @@ import stat
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from specular import (
     ci_cost_limits,
     ci_init,
     ci_verdict,
+    pr_comment,
     rename_check,
     resumelib,
     runtime,
@@ -139,6 +141,8 @@ class GitHubCI:
         self.artifact = artifact.resolve()
         self.reports = reports.resolve()
         self.options = options
+        # The update workflow keeps a bug history: its own verdicts, and PR checks recorded apart from the branch.
+        self.use_update_workflow = "--workflow" in options
         self.cost_limits: dict[str, float] = {}
         self.directory = self.store.root / ".github-ci"
         self.source = self.directory / "source"
@@ -206,6 +210,8 @@ class GitHubCI:
         self._fetch_branches()
         git(self.source, "checkout", "--quiet", "--detach", event.target)
         ci_init._directory(self.store.root, ".github-ci/attempts")
+        ci_init._directory(self.store.root, ".github-ci/prs")
+        ci_init._directory(self.store.root, ".github-ci/comments")
 
     def _fetch_branches(self) -> None:
         git(
@@ -244,6 +250,10 @@ class GitHubCI:
             raise CIError("automatic CI needs an explicit model (--model or a configured model environment variable)")
         return key
 
+    def _pr_checked_tree_path(self, pr_number: int) -> Path:
+        """Where the tree of a PR's latest check with the update workflow is kept."""
+        return self.directory / "prs" / f"{pr_number}.json"
+
     def _attempt_path(self, event: Event, commit: str, configuration: str | None) -> Path:
         # Do not automatically retry a failed task. Native resume can supply a
         # completed result; newer targets include its changes cumulatively.
@@ -263,11 +273,14 @@ class GitHubCI:
         return self.directory / "attempts" / f"{result_key(identity, '', '')}.json"
 
     def _invoke(
-        self, *, candidate: bool, resume_run_id: str | None, cost_limit: str | None
+        self, *, candidate: bool, resume_run_id: str | None, cost_limit: str | None, pr: tuple[int, str] | None
     ) -> tuple[int, dict[str, Any]]:
         arguments = ["--incremental", f"--ci-dir={self.store.root}"]
         if candidate:
             arguments.append("--ci-candidate")
+        if pr is not None:
+            number, base = pr
+            arguments += [f"--ci-pr-number={number}", f"--ci-pr-base={base}"]
         if resume_run_id is not None:
             arguments.append(f"--run-id={resume_run_id}")
         else:
@@ -310,16 +323,29 @@ class GitHubCI:
             row.update({key: latest[key] for key in ("failure", "reason", "resume") if key in latest})
         return row
 
-    def check(self, event: Event, commit: str, *, candidate: bool, force: bool = False) -> int:
+    def check(
+        self, event: Event, commit: str, *, candidate: bool, force: bool = False, pr_base: str | None = None
+    ) -> int:
         current = self.store.current()
         configuration = self.configuration(current)
         attempt_path = self._attempt_path(event, commit, configuration)
         git(self.source, "checkout", "--quiet", "--detach", commit)
+        tree = git(self.source, "rev-parse", f"{commit}^{{tree}}")
+        # The bug history judges a PR push by the PR's earlier pushes and keeps each PR's reports to itself, so
+        # with it a PR reuses only the result of its own latest check, never one from before a later push or
+        # from another PR with the same tree.
+        history_pr = event.pr_number if candidate and self.use_update_workflow else None
+        superseded = False
+        if history_pr is not None:
+            checked = self._pr_checked_tree_path(history_pr)
+            superseded = not checked.is_file() or read_json(checked).get("tree") != tree
         # A native resume can publish a result after this event recorded a
         # failure. Reconcile validated publications before consulting attempts.
-        if candidate and not force and configuration is not None:
-            tree = git(self.source, "rev-parse", f"{commit}^{{tree}}")
+        if candidate and not force and not superseded and configuration is not None:
             reused_candidate = candidate_for(self.store, current, tree, configuration)
+            if history_pr is not None and reused_candidate is not None:
+                if (reused_candidate.get("revisions") or {}).get("pr") != history_pr:
+                    reused_candidate = None
             from_current = matches_source(self.store, current, tree, configuration)
             if from_current or reused_candidate is not None:
                 evidence = current if from_current else reused_candidate
@@ -347,7 +373,7 @@ class GitHubCI:
                 write_json(attempt_path, result)
                 self.rows.append(result)
                 return ci_verdict.exit_code(reused["verdict"])
-        if attempt_path.exists() and not force:
+        if attempt_path.exists() and not force and not superseded:
             previous = read_json(attempt_path)
             if previous.get("complete") is not True:
                 self.rows.append(
@@ -358,7 +384,16 @@ class GitHubCI:
                 self.rows.append({**previous, "status": f"already attempted ({previous['status']})"})
                 return ci_verdict.exit_code(previous["verdict"])
             # Legacy completion receipts have no bug verdict; run a fresh check.
-        return self._run_check(commit, candidate=candidate, configuration=configuration, attempt_path=attempt_path)
+        pr = None
+        if candidate and self.use_update_workflow:
+            if event.pr_number is None or pr_base is None:
+                # The bug history keeps a PR's findings apart until its merge; a merge queue group has no single PR.
+                return self._not_run(event, "the update workflow does not check merge queue groups")
+            pr = (event.pr_number, pr_base)
+            write_json(self._pr_checked_tree_path(event.pr_number), {"tree": tree})
+        return self._run_check(
+            commit, candidate=candidate, configuration=configuration, attempt_path=attempt_path, pr=pr
+        )
 
     def resume(self, event: Event, run_id: str, cost_limit: str | None = None) -> int:
         if not _valid_run_id(run_id):
@@ -442,6 +477,7 @@ class GitHubCI:
         configuration: str | None = None,
         attempt_path: Path | None = None,
         resume_run_id: str | None = None,
+        pr: tuple[int, str] | None = None,
     ) -> int:
         result = {"commit": commit, "status": "incomplete", "complete": False}
         with contextlib.ExitStack() as stack:
@@ -470,7 +506,7 @@ class GitHubCI:
             cost_limit = str(round(limit, 6)) if limit is not None else None
             if cost_limit is None and run is not None and (run / "workflow").is_dir():
                 cost_limit = "none"  # The run would keep its earlier limit.
-            code, receipt = self._invoke(candidate=candidate, resume_run_id=resume_run_id, cost_limit=cost_limit)
+            code, receipt = self._invoke(candidate=candidate, resume_run_id=resume_run_id, cost_limit=cost_limit, pr=pr)
         run_id = receipt.get("run_id", resume_run_id)
         if resume_run_id is not None and run_id != resume_run_id:
             raise CIError("resume receipt does not match the requested run ID")
@@ -550,9 +586,9 @@ class GitHubCI:
         changed = git(self.source, "diff", "--name-only", "--no-renames", "-z", base, target).split("\0")
         return ci_config.only_ignored(filter(None, changed), config.ignore_paths)
 
-    def _not_run(self, event: Event, reason: str) -> int:
+    def _not_run(self, event: Event, reason: str, **details: Any) -> int:
         print(f"Not run: {reason}")
-        self.rows.append({"commit": event.target, "status": f"not run: {reason}", "complete": False})
+        self.rows.append({"commit": event.target, "status": f"not run: {reason}", "complete": False, **details})
         return 0
 
     def process(self, event: Event, *, force: bool = False, revision: str | None = None) -> int:
@@ -568,8 +604,9 @@ class GitHubCI:
                 if event.head_ref and self._has_newer_commit(event.head_ref, event.target):
                     return self._not_run(event, "a newer commit is on the PR")
             if event.kind in {"pr", "candidate"}:
+                pr_base = None
                 if event.kind == "pr":
-                    base = self._branch_tip(event.branch, current["source_commit"])
+                    base = pr_base = self._branch_tip(event.branch, current["source_commit"])
                     git(self.source, "checkout", "--quiet", "--detach", base)
                     try:
                         git(
@@ -582,9 +619,21 @@ class GitHubCI:
                             event.target,
                         )
                     except CIError:
+                        # Git reports conflicts on stdout, which the error leaves out; list the files instead.
+                        conflicts = ""
+                        with contextlib.suppress(CIError):
+                            conflicts = git(self.source, "diff", "--name-only", "--diff-filter=U")
                         with contextlib.suppress(CIError):
                             git(self.source, "merge", "--abort")
-                        raise
+                        if not conflicts:
+                            raise
+                        files = ", ".join(conflicts.splitlines())
+                        return self._not_run(
+                            event,
+                            f"the PR does not merge cleanly into {event.branch} (conflicts in {files});"
+                            " merge or rebase it first",
+                            conflicts=conflicts.splitlines(),
+                        )
                     target = git(self.source, "rev-parse", "HEAD")
                     if self._only_ignored(base, target, config):
                         return self._not_run(event, "only ignored paths changed")
@@ -592,7 +641,7 @@ class GitHubCI:
                     target = event.target
                     if self._only_ignored(current["source_commit"], target, config):
                         return self._not_run(event, "only ignored paths changed since the current model")
-                return self.check(event, target, candidate=True, force=force)
+                return self.check(event, target, candidate=True, force=force, pr_base=pr_base)
             target = event.target
             if event.kind in {"schedule", "workflow_dispatch"}:
                 target = self._branch_tip(event.branch, event.target)
@@ -652,7 +701,12 @@ class GitHubCI:
             elif row.get("failure") == "interrupted":
                 needs_fresh_check = True
             if row.get("verdict") == "WARNING" and os.environ.get("GITHUB_ACTIONS") == "true":
-                print("::warning::Specular found masked defects; see the CI report for their safeguards and evidence.")
+                if self.use_update_workflow:
+                    print("::warning::Specular found bugs reported before or findings to review; see the CI report.")
+                else:
+                    print(
+                        "::warning::Specular found masked defects; see the CI report for their safeguards and evidence."
+                    )
             run_id = row.get("run_id")
             if not isinstance(run_id, str) or not _valid_run_id(run_id):
                 continue
@@ -715,7 +769,12 @@ class GitHubCI:
             "",
             "Each update checks the cumulative diff to its target, not every intermediate version separately.",
             "Usage is the runtime and estimated cost of an Agent run started by this workflow; other rows show `-`.",
-            "FAIL means confirmed bugs (REPRODUCED or ENV_LIMITED); WARNING means masked findings only.",
+            (
+                "FAIL means a real test reproduced a bug that was not reported before; WARNING means only bugs"
+                " reported before, unverified findings or review notes remain."
+                if self.use_update_workflow
+                else "FAIL means confirmed bugs (REPRODUCED or ENV_LIMITED); WARNING means masked findings only."
+            ),
             "",
         ]
         content = "\n".join(lines)
@@ -724,6 +783,39 @@ class GitHubCI:
         if summary:
             with Path(summary).open("a") as stream:
                 stream.write(content)
+
+    def _result_comment(self, event: Event, row: dict[str, Any] | None) -> str:
+        run_id = row.get("run_id") if row is not None else None
+        run = self.store.path(f"runs/{run_id}") if isinstance(run_id, str) and _valid_run_id(run_id) else None
+        month = None
+        if self.use_update_workflow:
+            start = ci_cost_limits.period_start("per_month", datetime.now())
+            month = ci_cost_limits.usage_since(self.store.path("runs"), start)
+        return pr_comment.body(event.target, row, run, month, self.cost_limits.get("per_month"))
+
+    def comment(self, event: Event | None) -> None:
+        """Hand the text of the PR comment to the job that may post it."""
+        output = os.environ.get("GITHUB_OUTPUT")
+        row = self.rows[-1] if self.rows else None
+        if not output or event is None or event.pr_number is None:
+            return
+        saved = self.directory / "comments" / f"{event.pr_number}.json"
+        if row is not None and "conflicts" in row:
+            last = read_json(saved)["text"] if saved.is_file() else None
+            text = pr_comment.conflict(event.target, row["conflicts"], last)
+        elif row is not None and str(row["status"]).startswith("not run"):
+            return
+        else:
+            text = self._result_comment(event, row)
+            if saved.parent.is_dir():
+                server, repository, run = (
+                    os.environ.get(f"GITHUB_{name}") for name in ("SERVER_URL", "REPOSITORY", "RUN_ID")
+                )
+                link = f"\n\n[Actions run]({server}/{repository}/actions/runs/{run})" if run else ""
+                write_json(saved, {"text": text + link})
+        delimiter = secrets.token_hex(16)
+        with Path(output).open("a") as stream:
+            stream.write(f"comment<<{delimiter}\n{text}\n{delimiter}\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -746,6 +838,7 @@ def main(argv: list[str] | None = None) -> int:
     runner = GitHubCI(args.ci_dir, args.artifact, args.reports_dir, options)
     error: str | None = None
     code = 1
+    event = None
     report_safe = False
     try:
         runner.validate_reports()
@@ -791,6 +884,10 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, CIError) as exc:
             print(f"ERROR: could not publish CI report: {exc}", file=sys.stderr)
             code = 1
+        try:
+            runner.comment(event)
+        except (OSError, ValueError, CIError) as exc:
+            print(f"ERROR: could not write the PR comment: {exc}", file=sys.stderr)
     return code
 
 

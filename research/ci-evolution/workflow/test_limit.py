@@ -109,6 +109,7 @@ class ClaudeLimitTest(LimitTest):
         super().setUp()
         self.start += ["--agent", "claude-code"]
         self.failure = None
+        self.model_usage = {"m": claude_model(0.5)}
         self.turns = []
         patcher = patch.object(run.subprocess, "run", side_effect=self.fake)
         patcher.start()
@@ -122,7 +123,7 @@ class ClaudeLimitTest(LimitTest):
         self.turns.append(turn)
         resume = Path(flags["resume-state"])
         sid = cost.load(resume).get("session_id") or f"session-{turn}"
-        usage = {"total_cost_usd": 0.5, "model_usage": {"m": claude_model(0.5)}}
+        usage = {"total_cost_usd": 0.5, "model_usage": self.model_usage}
         self.adapter(self.out, self.failure or SUCCESS, resume.name.split(".")[0], turn, **usage)
         resume.write_text(json.dumps({"session_id": sid}))
         if self.failure:
@@ -187,6 +188,20 @@ class ClaudeLimitTest(LimitTest):
         with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()):
             run.main([*self.start, "--cost-limit", "5"])
         self.assertEqual(self.state()["status"], "failed")
+
+    def test_a_guessed_price_stops_the_next_turn_until_the_limit_is_removed(self):
+        self.model_usage = {
+            "known": claude_model(0.4, costBasis="list"),
+            "new": claude_model(0.1, costBasis="unknown"),
+        }
+        code, output, state = self.main(*self.start, "--cost-limit", 5)
+        self.assertEqual((code, state["status"], self.turns), (3, "incomplete", ["01-model"]))
+        self.assertEqual(state["cost"], {"usd": 0.5, "complete": False})
+        self.assertEqual(self.printed(output)[-1], "none")
+        code, _, _ = self.main("resume", self.out, "--cost-limit", 10)
+        self.assertEqual((code, self.turns), (3, ["01-model"]))
+        code, _, state = self.main(*self.printed(output)[2:])
+        self.assertEqual((code, state["status"], self.turns), (0, "completed", ["01-model", "02-bugs"]))
 
     def test_unknown_cost(self):
         with patch.object(cost, "claude_usage", side_effect=KeyError("tokens")):

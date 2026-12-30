@@ -245,10 +245,11 @@ class BugRecordsTest(unittest.TestCase):
         self.publish([], revision="newer")
         with self.assertRaises(ValueError):
             records.record_merge(self.ci, 1, "a", "b")
+        # A PR checked against an older target merges after the branch moved:
+        # the branch checks the merged code instead of reusing the PR result.
         self.publish([bug()], pr=1, target="wrong")
         self.publish([], base="newer", revision="current")
-        with self.assertRaises(ValueError):
-            records.record_merge(self.ci, 1, "current", "b")
+        self.assertFalse(records.record_merge(self.ci, 1, "current", "b"))
         self.publish([bug()], pr=1, base="current", revision="head", target="current")
         self.publish([], base="current", revision="tip")
         for pr, base, head in [(1, "other", "head"), (1, "tip", "old"), (2, "tip", "head")]:
@@ -508,11 +509,11 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual(self.publish([], base="d", revision="e")["verdict"], "PASS")
         self.assertEqual(self.publish([bug()], base="e", revision="f")["verdict"], "FAIL")
 
-    def test_wrong_base_cannot_blame_pr(self):
-        self.assertEqual(self.publish([], pr=3, target="newer")["verdict"], "WARNING")
+    def test_pr_on_a_target_ahead_of_the_model_passes_and_blames_an_introduced_bug(self):
+        self.assertEqual(self.publish([], pr=3, target="newer")["verdict"], "PASS")
         result = self.publish([bug()], pr=3, target="newer")
         self.assertEqual(result["verdict"], "FAIL")
-        self.assertEqual(result["bugs"][0]["origin"], "UNKNOWN")
+        self.assertEqual(result["bugs"][0]["origin"], "INTRODUCED")
 
     def test_mixed_and_unfinished(self):
         self.assertEqual(self.publish([], review=True, pr=1, target="a")["verdict"], "WARNING")
@@ -520,12 +521,30 @@ class BugRecordsTest(unittest.TestCase):
         self.assertEqual(mixed["verdict"], "FAIL")
         self.assertEqual(len(mixed["bugs"]), 2)
 
-    def test_wrong_base_cannot_close_a_known_bug(self):
-        self.publish([bug()])
-        result = self.publish([], pr=4, target="b", revision="c", fixed=FIXED)
-        self.assertEqual(result["verdict"], "WARNING")
-        self.assertTrue(result["warnings"])
-        self.assertEqual(len(result["bugs"]), 1)
+    def test_pr_on_a_target_ahead_of_the_model_is_reusable_after_the_merge(self):
+        # The model is at a; the target moved to b without a check.
+        self.publish([], base="z", revision="a")
+        self.assertEqual(self.publish([bug()], pr=5, base="a", target="b", revision="c")["verdict"], "FAIL")
+        self.assertEqual(self.publish([], pr=5, base="a", target="b", revision="d", fixed=FIXED)["verdict"], "PASS")
+        self.assertTrue(records.record_merge(self.ci, 5, "a", "d"))
+        self.assertEqual(self.publish([], base="d", revision="e")["verdict"], "PASS")
+
+    def test_pr_checked_from_the_model_on_an_unfinished_target_is_reusable(self):
+        self.publish([], base="z", revision="a")
+        self.publish([bug()], base="a", revision="b", incomplete=True)
+        # The PR check starts from the model at a and covers b as its target; the
+        # bug the unfinished check reported on b stays open.
+        self.assertEqual(self.publish([], pr=6, base="a", target="b", revision="c")["verdict"], "WARNING")
+        self.assertTrue(records.record_merge(self.ci, 6, "a", "c"))
+        self.assertEqual(self.publish([], base="c", revision="d", fixed=FIXED)["verdict"], "PASS")
+
+    def test_pr_on_a_target_ahead_of_the_model_can_close_a_known_bug(self):
+        # The branch reported the bug at a; its target then moved to b without a check.
+        self.publish([bug()], base="z", revision="a")
+        result = self.publish([], pr=4, base="a", target="b", revision="c", fixed=FIXED)
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertNotIn("warnings", result)
+        self.assertEqual(result["bugs"], [])
 
     def test_disagreement_about_old_code_only_affects_origin(self):
         for revision, first, second in [

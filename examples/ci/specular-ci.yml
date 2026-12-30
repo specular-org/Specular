@@ -48,6 +48,9 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Linux, specular]
     timeout-minutes: 1440
+    outputs:
+      comment: ${{ steps.check.outputs.comment }}
+      report: ${{ steps.report.outputs.artifact-url }}
     env:
       CI_DIR: ${{ vars.SPECULAR_CI_DIR }}
       SPECULAR_AGENT: ${{ vars.SPECULAR_AGENT || 'codex' }}
@@ -76,6 +79,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check the update
+        id: check
         shell: bash
         env:
           REPORTS: ${{ runner.temp }}/specular-${{ github.run_id }}-${{ github.run_attempt }}
@@ -100,9 +104,55 @@ jobs:
           # Exec so cancellation signals reach Specular directly.
           exec specular ci "${args[@]}"
       - name: Upload reports
+        id: report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: specular-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/specular-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
+
+  # A separate job, so the agent never has write access.
+  comment:
+    needs: check
+    if: >-
+      !cancelled() && github.event_name == 'pull_request_target' &&
+      needs.check.result != 'skipped' &&
+      (needs.check.outputs.comment != '' || needs.check.result != 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    concurrency: specular-comment-${{ github.event.pull_request.number }}
+    steps:
+      - name: Update the PR comment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          COMMENT: ${{ needs.check.outputs.comment }}
+          REPORT: ${{ needs.check.outputs.report }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$COMMENT" ]]; then
+            COMMENT="<!-- specular-ci $(date +%s) -->
+          ### Specular CI: Incomplete
+
+          Checked commit: $HEAD
+
+          The check did not finish. The Actions run shows why."
+          fi
+          COMMENT+=$'\n\n'"${REPORT:+[Report]($REPORT) | }[Actions run]($RUN)"
+          # The first line of the comment holds the time of its check.
+          found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq '
+            .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- specular-ci ")))
+            | "\(.id) \(.body | split(" ")[2])"')
+          read -r id time <<< "$found" || true
+          if [[ -z "$id" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$COMMENT" --silent
+          elif (( $(cut -d ' ' -f 3 <<< "${COMMENT%%$'\n'*}") >= time )); then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$COMMENT" --silent
+          else
+            echo "The comment already shows a later check."
+          fi

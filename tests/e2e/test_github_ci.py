@@ -21,9 +21,25 @@ import test_cli_pipeline as base_fixtures
 import test_incremental_ci as incremental_fixtures
 import yaml
 
-from specular import jars, resumelib
+from specular import jars, resumelib, update_workflow
 from specular.ci_store import CIStore
 from specular.phaselib import _MANUAL_SESSION_RESUME_PROMPT
+
+# Agent reports for the fixture update workflow.
+REPRODUCED = json.dumps(
+    {
+        "bugs": [
+            {
+                "key": "lease.renew:stale",
+                "title": "A retry gets a stale lease",
+                "origin": "INTRODUCED",
+                "detail": "lease.py:9: renew(2) returned the expired lease.",
+                "test": {"name": "renew(2)", "old": "pass", "new": "reproduced"},
+            }
+        ]
+    }
+)
+FIXED = json.dumps({"bugs": [], "fixed": {"lease.renew:stale": {"name": "renew(2)", "new": "pass"}}})
 
 
 class GitHubEvents(unittest.TestCase):
@@ -132,13 +148,13 @@ class GitHubEvents(unittest.TestCase):
         self.fixture.commit("CI configuration")
 
     def open_pr(
-        self, *options: str, head: str | None = None, draft: bool = False, **kwargs: Any
+        self, *options: str, head: str | None = None, draft: bool = False, number: int = 7, **kwargs: Any
     ) -> tuple[subprocess.CompletedProcess[str], Path]:
         head = head or self.fixture.git("rev-parse", "feature")
         return self.event(
             "pull_request_target",
             {
-                "number": 7,
+                "number": number,
                 "action": "synchronize",
                 "pull_request": {
                     "draft": draft,
@@ -980,6 +996,25 @@ class GitHubEvents(unittest.TestCase):
         self.assertIn("| not run: only ignored paths changed since the current model |", self.summary(reports))
         self.assertEqual(self.calls(), 1)
 
+    def test_pr_that_does_not_merge_cleanly_is_not_run(self) -> None:
+        self.prepare_pr()
+        self.fixture.change_source("Conflicting branch change\n")
+        result, reports = self.open_pr()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        row = self.summary(reports)
+        self.assertIn("| not run: the PR does not merge cleanly into trunk (conflicts in ", row)
+        self.assertIn("); merge or rebase it first |", row)
+        self.assertIn("logic.txt", row)
+        self.assertEqual(self.calls(), 0)
+        # The aborted merge leaves nothing behind: once the PR merges the target, it is checked.
+        self.fixture.git("checkout", "-q", "feature")
+        self.fixture.git("merge", "-q", "-X", "ours", "--no-edit", "trunk")
+        self.fixture.git("checkout", "-q", "trunk")
+        result, reports = self.open_pr()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("| candidate checked | PASS |", self.summary(reports))
+        self.assertEqual(self.calls(), 1)
+
     def test_event_for_an_older_pr_commit_is_not_run(self) -> None:
         self.prepare_pr()
         older = self.fixture.git("rev-parse", "feature")
@@ -1015,7 +1050,12 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(self.calls(), 1)
 
     def workflow(self) -> dict[str, str]:
-        """Point --workflow at a fixture update workflow that records each start and resume. A step costs $1."""
+        """Point --workflow at a fixture update workflow that records each start and resume. A step costs $1.
+
+        It keeps the real bug history of the workflow: it records each check there with the bugs of the control
+        file report, and record-merge is the workflow's own. The calls file leaves out the bug history options;
+        the history file has them, for each start and record-merge.
+        """
         control = self.fixture.work / "workflow"
         control.mkdir(exist_ok=True)
         for name in ("java", "javac", "jar"):
@@ -1027,14 +1067,27 @@ class GitHubEvents(unittest.TestCase):
             tool.chmod(0o755)
         script = control / "run.py"
         script.write_text(
-            "import json, os, shutil, sys, time\nfrom pathlib import Path\n"
+            "import json, os, runpy, shutil, sys, time\nfrom pathlib import Path\n"
+            f"WORKFLOW = {str(update_workflow.WORKFLOW)!r}\n"
+            "sys.path.insert(0, WORKFLOW)\n"
+            "import bug_records\n"
             "control = Path(__file__).parent\n"
+            "HISTORY = ('--ci-dir=', '--base=', '--revision=', '--pr=', '--pr-base=')\n"
+            "history = {arg[2:].partition('=')[0]: arg.partition('=')[2] for arg in sys.argv[1:] if arg.startswith(HISTORY)}\n"
+            "if history:\n"
+            "    with (control / 'history').open('a') as stream:\n"
+            "        shown = {key: value for key, value in history.items() if key != 'ci-dir'}\n"
+            "        stream.write(json.dumps({'command': sys.argv[1], **shown}) + '\\n')\n"
+            "if sys.argv[1] == 'record-merge':\n"
+            "    sys.argv[0] = os.path.join(WORKFLOW, 'run.py')\n"
+            "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
             "# Its adapters check the CI lease that Specular passes down.\n"
             "for key in ('SPECULAR_CI_LOCK_FD', 'SPECULAR_RUN_LOCK_FD', 'SPECULAR_CI_EVENT_LOCK_FD'):\n"
             "    if key != 'SPECULAR_CI_EVENT_LOCK_FD' or key in os.environ:\n"
             "        os.fstat(int(os.environ[key]))\n"
             "with (control / 'calls').open('a') as stream:\n"
-            "    stream.write(' '.join(arg for arg in sys.argv[1:] if not arg.startswith('/')) + '\\n')\n"
+            "    shown = [arg for arg in sys.argv[1:] if not arg.startswith(('/', *HISTORY))]\n"
+            "    stream.write(' '.join(shown) + '\\n')\n"
             "command, *paths = [arg for arg in sys.argv[1:] if not arg.startswith('--')]\n"
             "run = Path(paths[-1])\n"
             "spec = run / 'properties/spec'\n"
@@ -1047,6 +1100,10 @@ class GitHubEvents(unittest.TestCase):
             "    shutil.copytree(case / 'spec', spec)\n"
             "    steps = int((control / 'steps').read_text()) if (control / 'steps').exists() else 1\n"
             "    state = {'todo': [f'step-{number}' for number in range(steps)], 'turns': [], 'usage': {}, 'checks': {}}\n"
+            "    pr = int(history['pr']) if 'pr' in history else None\n"
+            "    ci = bug_records.context(Path(history['ci-dir']), history['base'], history['revision'], pr, history.get('pr-base'))\n"
+            "    bug_records.begin(run, ci)\n"
+            "    state['ci'] = ci\n"
             "else:\n"
             "    assert command == 'resume'\n"
             "    state = json.loads((run / 'run.json').read_text())\n"
@@ -1078,11 +1135,14 @@ class GitHubEvents(unittest.TestCase):
             "    del state['todo'][0]\n"
             "with (spec / 'base.tla').open('a') as stream:\n"
             "    stream.write('\\\\* updated\\n')\n"
-            "bugs = (control / 'bugs').read_text() if (control / 'bugs').exists() else 'NO BUGS\\n'\n"
-            "(run / 'bugs.md').write_text(bugs)\n"
-            "review = ['Fixture review note'] if (control / 'review').exists() or not bugs.startswith('NO BUGS') else []\n"
+            "review = ['Fixture review note'] if (control / 'review').exists() else []\n"
             "state['round3'] = {'review': review}\n"
-            "finish('needs_review', 2) if review else finish('completed', 0)\n"
+            "# The agent's report on this revision, and whether a required check, such as SANY, failed.\n"
+            "report = (control / 'report').read_text() if (control / 'report').exists() else '{\"bugs\": []}'\n"
+            "incomplete = (control / 'incomplete').exists()\n"
+            "state['checks'] = {'sany-Update': 'failed' if incomplete else 'completed'}\n"
+            "result = bug_records.publish(run, state['ci'], bug_records.parse(report), review=bool(review), incomplete=incomplete)\n"
+            "finish('completed', 0) if result['verdict'] == 'PASS' else finish('needs_review', 2)\n"
         )
         return {"SPECULAR_WORKFLOW_RUN": str(script), "PATH": f"{control}{os.pathsep}{os.environ['PATH']}"}
 
@@ -1148,8 +1208,26 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(len(self.workflow_calls()), 1)
         self.assertIn("| candidate checked | PASS |", self.summary(reports))
 
+    def workflow_history(self) -> list[dict[str, str]]:
+        """The bug history options of each start and record-merge, without --ci-dir."""
+        history = self.fixture.work / "workflow/history"
+        return [json.loads(line) for line in history.read_text().splitlines()] if history.exists() else []
+
+    def tree(self, revision: str) -> str:
+        return self.fixture.git("rev-parse", f"{revision}^{{tree}}")
+
+    def workflow_push(self, environment: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], Path]:
+        head = self.fixture.git("rev-parse", "HEAD")
+        return self.event("push", {"ref": "refs/heads/trunk", "after": head}, "--workflow", extra_env=environment)
+
+    def pr_push(self, text: str) -> None:
+        self.fixture.git("checkout", "-q", "feature")
+        self.fixture.change_source(text)
+        self.fixture.git("checkout", "-q", "trunk")
+
     def test_workflow_checks_a_push_and_the_next_update_starts_from_its_model(self) -> None:
         environment = self.workflow()
+        base = self.tree("HEAD")
         self.fixture.change_source("one\n")
         result, reports = self.event(
             "push",
@@ -1159,6 +1237,7 @@ class GitHubEvents(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.workflow_calls(), ["start --model=fixture-model --agent=fake --effort=high"])
+        self.assertEqual(self.workflow_history(), [{"command": "start", "base": base, "revision": self.tree("HEAD")}])
         self.assertEqual(self.calls(), 0)
         self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
         current = CIStore(self.ci).current()
@@ -1175,9 +1254,9 @@ class GitHubEvents(unittest.TestCase):
         self.assertTrue((self.fixture.work / "workflow/last-spec.tla").read_text().endswith("\\* updated\n"))
         self.assertEqual((self.fixture.work / "workflow/last-source.txt").read_text(), "two\n")
 
-    def test_workflow_bug_list_fails_the_check(self) -> None:
+    def test_workflow_reproduced_bug_fails_the_check(self) -> None:
         environment = self.workflow()
-        (self.fixture.work / "workflow/bugs").write_text("BUGS\n\n1. A retry gets a stale lease.\n")
+        self.control("report", REPRODUCED)
         self.fixture.change_source("one\n")
         result, reports = self.event(
             "push",
@@ -1221,7 +1300,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(len(self.workflow_calls()), 1)
         self.assertRegex((reports / "summary.md").read_text(), r"\| inherited PR result \| PASS \|")
 
-    def test_workflow_review_notes_without_bugs_pass_and_reach_the_report(self) -> None:
+    def test_workflow_review_notes_without_bugs_warn_and_reach_the_report(self) -> None:
         environment = self.workflow()
         (self.fixture.work / "workflow/review").write_text("")
         self.fixture.change_source("Reviewed change\n")
@@ -1232,9 +1311,125 @@ class GitHubEvents(unittest.TestCase):
             extra_env=environment,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
+        self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| WARNING \|")
         report = next(reports.glob("*/ci-report.md")).read_text()
         self.assertIn("Fixture review note", report)
+
+    def test_workflow_pr_keeps_failing_until_a_push_verifies_the_fix(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        introduced, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(introduced.returncode, 2, introduced.stdout + introduced.stderr)
+        self.assertIn("| candidate checked | FAIL |", self.summary_row(reports))
+        checked = self.workflow_history()[-1]
+        self.assertEqual(
+            {key: checked[key] for key in ("command", "base", "pr", "pr-base")},
+            {"command": "start", "base": self.tree("trunk"), "pr": "7", "pr-base": self.tree("trunk")},
+        )
+        # A push that does not mention the bug does not clear the failure.
+        self.control("report", '{"bugs": []}')
+        self.pr_push("Documentation of the PR change\n")
+        silent, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(silent.returncode, 2, silent.stdout + silent.stderr)
+        self.assertIn("| candidate checked | FAIL |", self.summary_row(reports))
+        self.control("report", FIXED)
+        self.pr_push("Fixed PR change\n")
+        fixed, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
+        self.assertIn("| candidate checked | PASS |", self.summary_row(reports))
+        self.squash()
+        merged, reports = self.workflow_push(environment)
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+        self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 3)
+        self.assertEqual(self.workflow_history()[-1]["command"], "record-merge")
+
+    def test_workflow_pr_back_at_an_earlier_tree_is_checked_again(self) -> None:
+        environment = self.workflow()
+        self.prepare_pr()
+        first, _ = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.control("report", REPRODUCED)
+        self.pr_push("Broken PR change\n")
+        broken, _ = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(broken.returncode, 2, broken.stdout + broken.stderr)
+        # Back to the first tree: its PASS is from before the failure, which the bug history keeps.
+        self.control("report", '{"bugs": []}')
+        self.pr_push("PR change\n")
+        reverted, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(reverted.returncode, 2, reverted.stdout + reverted.stderr)
+        self.assertIn("| candidate checked | FAIL |", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 3)
+        again, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(again.returncode, 2, again.stdout + again.stderr)
+        self.assertIn("reused candidate result", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 3)
+
+    def test_workflow_pr_does_not_reuse_the_result_of_another_pr_with_the_same_tree(self) -> None:
+        environment = self.workflow()
+        self.prepare_pr()
+        checked, _ = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        # The bug history does not count a report of another unmerged PR.
+        self.control("report", REPRODUCED)
+        other, reports = self.open_pr("--workflow", number=8, extra_env=environment)
+        self.assertEqual(other.returncode, 2, other.stdout + other.stderr)
+        self.assertIn("| candidate checked | FAIL |", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 2)
+
+    def test_workflow_pr_on_a_target_ahead_of_the_model_is_reused_after_the_merge(self) -> None:
+        environment = self.workflow()
+        previous = (self.ci / "current").resolve()
+        model = self.tree("trunk")
+        self.control("incomplete")
+        self.fixture.change_source("Branch change\n")
+        branch, _ = self.workflow_push(environment)
+        self.assertEqual(branch.returncode, 1, branch.stdout + branch.stderr)
+        self.assertEqual((self.ci / "current").resolve(), previous)
+        self.control("incomplete", None)
+        # The PR targets the branch change, but the model is still the one before it.
+        self.prepare_pr()
+        checked, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertIn("| candidate checked | PASS |", self.summary_row(reports))
+        started = self.workflow_history()[-1]
+        self.assertEqual((started["base"], started["pr-base"]), (model, self.tree("trunk")))
+        self.squash()
+        merged, reports = self.workflow_push(environment)
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+        self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 2)
+
+    def test_workflow_incomplete_result_keeps_the_model_and_offers_no_resume(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.control("incomplete")
+        previous = (self.ci / "current").resolve()
+        self.fixture.change_source("one\n")
+        result, reports = self.workflow_push(environment)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("update workflow result is INCOMPLETE", result.stdout + result.stderr)
+        self.assertIn("| incomplete (error) |", self.summary_row(reports))
+        self.assertEqual((self.ci / "current").resolve(), previous)
+        self.assertIsNone(json.loads((self.fixture.latest() / "ci-result.json").read_text())["resume"])
+
+    def test_workflow_does_not_run_a_merge_queue_group_without_a_checked_pr(self) -> None:
+        environment = self.workflow()
+        self.prepare_pr()
+        base = self.fixture.git("rev-parse", "trunk")
+        head = self.fixture.git("rev-parse", "feature")
+        group = self.fixture.git("commit-tree", f"{head}^{{tree}}", "-p", base, "-p", head, "-m", "merge group")
+        self.fixture.git("update-ref", "refs/heads/queue", group)
+        result, reports = self.event(
+            "merge_group",
+            {"action": "checks_requested", "merge_group": {"base_ref": "refs/heads/trunk", "head_sha": group}},
+            "--workflow",
+            extra_env=environment,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("| not run: the update workflow does not check merge queue groups |", self.summary(reports))
+        self.assertEqual(self.workflow_calls(), [])
 
     def control(self, name: str, text: str | None = "") -> None:
         path = self.fixture.work / "workflow" / name
@@ -1251,7 +1446,10 @@ class GitHubEvents(unittest.TestCase):
         )
 
     def stop_at_limit(self, limit: str = "1.5") -> tuple[dict[str, str], Path]:
-        """Stop the check of a PR of three steps after the second step."""
+        """Stop the check of a PR of three steps after the second step.
+
+        The configuration commits on trunk are not checked, so the model stays behind the PR's target.
+        """
         environment = self.workflow()
         self.control("steps", "3")
         self.write_config(f"trigger:\n  mode: auto\ncost_limit_usd:\n  per_run: {limit}\n")
@@ -1314,6 +1512,8 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
         self.assertRegex(self.summary_row(reports), r"\| resumed \| PASS \| [^|]+ \| 3m 0s, \$3\.00 \|$")
         self.assertEqual(self.workflow_calls(), [started, "resume --cost-limit=1.5", "resume --cost-limit=10.0"])
+        # The workflow keeps the check's place in the bug history; a resume does not pass it again.
+        self.assertEqual([entry["command"] for entry in self.workflow_history()], ["start"])
         reused, reports = self.open_pr("--workflow", extra_env=environment)
         self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
         self.assertIn("reused candidate result", self.summary_row(reports))
@@ -1416,6 +1616,120 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
         self.assertEqual(len(self.workflow_calls()), 2)
 
+    def commented(self, *options: str, **kwargs: Any) -> str:
+        """The PR comment that a PR event hands to the comment job, without its first line; empty if none."""
+        output = self.fixture.work / f"output-{secrets.token_hex(4)}"
+        kwargs["extra_env"] = {**kwargs.get("extra_env", {}), "GITHUB_OUTPUT": str(output)}
+        self.open_pr(*options, **kwargs)
+        if not output.exists():
+            return ""
+        first, marker, *body, last = output.read_text().splitlines()
+        self.assertEqual(first, f"comment<<{last}")
+        self.assertRegex(marker, r"^<!-- specular-ci \d+ -->$")
+        return "\n".join(body)
+
+    def test_pr_comment_shows_the_result_bugs_and_cost(self) -> None:
+        environment = self.workflow()
+        self.prepare_pr()
+        head = self.fixture.git("rev-parse", "feature")
+        self.assertEqual(
+            self.commented("--workflow", extra_env=environment),
+            f"### Specular CI: Passed\n\nChecked commit: {head}\n\n"
+            "This check: 1m 0s, $1.00. All checks this month: $1.00.",
+        )
+        bug = {"id": "BUG-7ce9ea1112f604ac", "title": "Stale lease", "reported_before": True}
+        path = self.fixture.latest() / "workflow/ci-bugs.json"
+        path.write_text(json.dumps({"version": 1, "bugs": [bug]}))
+        shown = self.commented("--workflow", extra_env=environment)
+        self.assertIn("**Reported before (1)**\n\n- BUG-7ce9ea1112f604ac: `Stale lease`\n", shown)
+        self.assertIn("This check: 1m 0s, $1.00, reused at no new cost. All checks this month: $1.00.", shown)
+        self.assertEqual(len(self.workflow_calls()), 1)
+        path.write_text("{")
+        output = self.fixture.work / "unused"
+        result, _ = self.open_pr("--workflow", extra_env={**environment, "GITHUB_OUTPUT": str(output)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("could not write the PR comment", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_pr_comment_shows_the_limit_of_the_month(self) -> None:
+        environment = self.workflow()
+        self.write_config("cost_limit_usd:\n  per_month: 5\n")
+        self.prepare_pr()
+        shown = self.commented("--workflow", extra_env=environment)
+        self.assertIn("All checks this month: $1.00 of $5.00.", shown)
+
+    def test_pr_comment_of_a_check_without_the_update_workflow(self) -> None:
+        self.prepare_pr()
+        shown = self.commented()
+        self.assertTrue(shown.startswith("### Specular CI: Passed\n"), shown)
+        self.assertNotIn("this month", shown)
+
+    def test_pr_comment_of_a_stopped_and_a_resumed_check(self) -> None:
+        environment, _ = self.stop_at_limit()
+        stopped = self.commented("--workflow", extra_env=environment)
+        self.assertIn("### Specular CI: Incomplete\n", stopped)
+        self.assertIn("The check stopped: it reached the cost limit of a check. It can be resumed.", stopped)
+        self.assertIn("This check: 2m 0s, $2.00, reused at no new cost.", stopped)
+        self.resume_workflow(self.fixture.latest(), "--cost-limit=none")
+        resumed = self.commented("--workflow", extra_env=environment)
+        self.assertNotIn("Incomplete", resumed)
+        self.assertIn("This check: 3m 0s, $3.00, reused at no new cost. All checks this month: $3.00.", resumed)
+
+    def test_pr_comment_of_a_check_that_stopped_on_an_error(self) -> None:
+        self.write_config("trigger: 1\n")
+        self.prepare_pr()
+        self.assertIn("The check stopped on an error. The Actions run shows what to do.", self.commented())
+
+    def test_pr_comment_of_a_conflict_keeps_the_last_check(self) -> None:
+        environment = self.workflow()
+        self.prepare_pr()
+        self.control("report", REPRODUCED)
+        run = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "17"}
+        checked = self.commented("--workflow", extra_env={**environment, **run})
+        self.assertIn("### Specular CI: Failed", checked)
+        self.fixture.change_source("Conflicting branch change\n")
+        for _ in range(2):
+            conflict = self.commented("--workflow", extra_env=environment)
+            self.assertTrue(conflict.startswith("### Specular CI: Not run\n"), conflict)
+            self.assertEqual(conflict.count("### Specular CI: Not run"), 1)
+            self.assertIn("Conflicts in:\n\n- `logic.txt`\n", conflict)
+            link = "[Actions run](https://github.com/example/project/actions/runs/17)"
+            self.assertIn(f"The last check:\n\n{checked}\n\n{link}\n\n---\n\nCommit ", conflict)
+            self.assertTrue(conflict.endswith(", not checked:"), conflict)
+        self.assertEqual(self.commented("--workflow", draft=True, extra_env=environment), "")
+        self.fixture.git("checkout", "-q", "feature")
+        self.fixture.git("merge", "-q", "-X", "ours", "--no-edit", "trunk")
+        self.fixture.git("checkout", "-q", "trunk")
+        resolved = self.commented("--workflow", extra_env=environment)
+        self.assertTrue(resolved.startswith("### Specular CI: Failed\n"), resolved)
+        self.assertNotIn("Not run", resolved)
+
+    def test_pr_comment_of_a_conflict_without_an_earlier_check(self) -> None:
+        self.prepare_pr()
+        self.fixture.change_source("Conflicting branch change\n")
+        conflict = self.commented()
+        self.assertTrue(conflict.startswith("### Specular CI: Not run\n"), conflict)
+        self.assertNotIn("The last check", conflict)
+
+    def test_pr_comment_names_unchecked_commits_of_the_target(self) -> None:
+        environment = self.workflow()
+        self.control("incomplete")
+        self.fixture.change_source("Branch change\n")
+        self.workflow_push(environment)
+        self.control("incomplete", None)
+        self.prepare_pr()
+        self.control("report", REPRODUCED)
+        shown = self.commented("--workflow", extra_env=environment)
+        self.assertIn("### Specular CI: Failed", shown)
+        self.assertIn("introduced by this PR or by a commit on the target branch that was not checked before", shown)
+
+    def test_no_pr_comment_when_the_pr_was_not_run_or_for_a_push(self) -> None:
+        self.prepare_pr()
+        self.assertEqual(self.commented(draft=True), "")
+        output = self.fixture.work / "push-output"
+        self.push(extra_env={"GITHUB_OUTPUT": str(output)})
+        self.assertFalse(output.exists())
+
     def test_a_resume_reads_the_limits_again(self) -> None:
         self.stop_at_limit()
         run = self.fixture.latest()
@@ -1453,11 +1767,11 @@ class GitHubEvents(unittest.TestCase):
         self.stop_at_limit()
         run = self.fixture.latest()
         output = run / "workflow"
-        subprocess.run(
+        finished = subprocess.run(
             [sys.executable, str(self.fixture.work / "workflow/run.py"), "resume", str(output), "--cost-limit=none"],
             env={**os.environ, "SPECULAR_CI_LOCK_FD": "0", "SPECULAR_RUN_LOCK_FD": "0"},
-            check=True,
         )
+        self.assertEqual(finished.returncode, 0)
         shutil.rmtree(run / "footest/.specular-output/spec")  # As if it stopped while it replaced the model.
         calls = self.workflow_calls()
         resumed, _ = self.resume_workflow(run)

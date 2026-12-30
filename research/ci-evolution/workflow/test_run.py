@@ -1,5 +1,6 @@
 """Offline checks for the workflow runner."""
 
+import contextlib
 import io
 import json
 import os
@@ -374,9 +375,24 @@ class WorkflowTest(unittest.TestCase):
         with patch.object(run.subprocess, "run", side_effect=AssertionError("unexpected process")):
             with self.assertRaises(SystemExit):
                 run.main(args)
-            self.assertEqual(run.main([*args, "--pr-revision", "head"]), 0)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(run.main([*args, "--pr-revision", "head"]), 0)
+        # The branch moved after the PR check, so the merged code needs a check.
+        self.assertEqual(output.getvalue(), "check the merged code\n")
         branch = run.bug_records.context(directory, "newer", "landed", None, None)
         self.assertEqual(run.bug_records.prior(branch), {"handle:zero": "handle(1,0)"})
+
+    def test_record_merge_of_the_latest_checked_pr_says_its_result_is_reusable(self):
+        directory = self.root / "ci"
+        ci = run.bug_records.context(directory, "a", "head", 7, "a")
+        run.bug_records.begin(self.root, ci)
+        run.bug_records.publish(self.root, ci, {"bugs": []}, review=False)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            args = ["record-merge", "--ci-dir", str(directory), "--pr", "7", "--base", "a", "--revision", "head"]
+            self.assertEqual(run.main(args), 0)
+        self.assertEqual(output.getvalue(), "reusable\n")
 
     def test_ignore_is_audited_and_does_not_launch_an_agent(self):
         self.tested = "tested"
@@ -760,6 +776,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(state["sessions"]["model"], "model-id")
         self.assertEqual(state["agent"], "claude-code")
 
+    def test_empty_claude_effort_survives_repair(self):
+        self.adapter_calls = []
+        with patch.object(run.subprocess, "run", side_effect=self.adapt):
+            self.assertEqual(run.main([*self.start, "--agent", "claude-code", "--effort="]), 0)
+            self.assertEqual(run.main(["repair", str(self.out), "model", "refine state"]), 0)
+        self.assertEqual([call["effort"] for call in self.adapter_calls], [""] * 4)
+
     def test_adapter_turns_keep_the_llm_and_account_of_the_start(self):
         work = {"CLAUDE_MODEL": "sonnet", "CLAUDE_ALIAS": "work"}
         other = {"CLAUDE_MODEL": "haiku", "CLAUDE_ALIAS": "other"}
@@ -808,7 +831,22 @@ class WorkflowTest(unittest.TestCase):
         with patch.dict(os.environ, CLAUDE_MODEL="sonnet", CLAUDE_ALIAS="work"):
             self.assertEqual(run.main(self.start), 0)
         self.assertTrue(all(cmd[0] == "codex" and "--model" not in cmd for _, cmd in self.calls))
+        self.assertFalse(any("model_reasoning_effort" in arg for _, cmd in self.calls for arg in cmd))
         self.assertNotIn("agent", json.loads((self.out / "run.json").read_text()))
+
+    def test_codex_effort_survives_repair(self):
+        self.assertEqual(run.main([*self.start, "--effort", "high"]), 0)
+        self.assertEqual(run.main(["repair", str(self.out), "model", "refine state"]), 0)
+        self.assertTrue(any("resume" in cmd for _, cmd in self.calls))
+        for _, cmd in self.calls:
+            option = cmd.index('model_reasoning_effort="high"')
+            self.assertEqual(cmd[option - 1], "-c")
+            if "resume" in cmd:
+                self.assertLess(option, cmd.index("resume"))
+
+    def test_codex_default_effort_leaves_the_choice_to_codex(self):
+        self.assertEqual(run.main([*self.start, "--effort", "default"]), 0)
+        self.assertFalse(any("model_reasoning_effort" in arg for _, cmd in self.calls for arg in cmd))
 
 
 if __name__ == "__main__":
