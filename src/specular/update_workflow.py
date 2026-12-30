@@ -73,14 +73,13 @@ def start_arguments(
     arguments = ["start", str(case), str(output)]
     if model:
         arguments.append(f"--model={model}")
-    # The workflow calls Codex itself, without an effort setting; other agents
-    # go through their Specular adapter.
+    # The workflow calls Codex directly; --agent selects a Specular adapter.
     if agent != "codex":
         arguments.append(f"--agent={agent}")
-        if effort:
-            arguments.append(f"--effort={effort}")
-        if agent == "claude-code" and claude_alias:
-            arguments.append(f"--claude-alias={claude_alias}")
+    if effort:
+        arguments.append(f"--effort={effort}")
+    if agent == "claude-code" and claude_alias:
+        arguments.append(f"--claude-alias={claude_alias}")
     return arguments
 
 

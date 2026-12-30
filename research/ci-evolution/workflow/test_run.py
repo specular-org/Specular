@@ -808,7 +808,22 @@ class WorkflowTest(unittest.TestCase):
         with patch.dict(os.environ, CLAUDE_MODEL="sonnet", CLAUDE_ALIAS="work"):
             self.assertEqual(run.main(self.start), 0)
         self.assertTrue(all(cmd[0] == "codex" and "--model" not in cmd for _, cmd in self.calls))
+        self.assertFalse(any("model_reasoning_effort" in arg for _, cmd in self.calls for arg in cmd))
         self.assertNotIn("agent", json.loads((self.out / "run.json").read_text()))
+
+    def test_codex_effort_survives_repair(self):
+        self.assertEqual(run.main([*self.start, "--effort", "high"]), 0)
+        self.assertEqual(run.main(["repair", str(self.out), "model", "refine state"]), 0)
+        self.assertTrue(any("resume" in cmd for _, cmd in self.calls))
+        for _, cmd in self.calls:
+            option = cmd.index('model_reasoning_effort="high"')
+            self.assertEqual(cmd[option - 1], "-c")
+            if "resume" in cmd:
+                self.assertLess(option, cmd.index("resume"))
+
+    def test_codex_default_effort_leaves_the_choice_to_codex(self):
+        self.assertEqual(run.main([*self.start, "--effort", "default"]), 0)
+        self.assertFalse(any("model_reasoning_effort" in arg for _, cmd in self.calls for arg in cmd))
 
 
 if __name__ == "__main__":

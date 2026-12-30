@@ -29,6 +29,13 @@ def workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return directory
 
 
+def test_codex_effort_reaches_the_workflow(tmp_path: Path) -> None:
+    args = update_workflow.start_arguments(
+        tmp_path / "case", tmp_path / "out", agent="codex", model=None, effort="low", claude_alias=None
+    )
+    assert args[3:] == ["--effort=low"]
+
+
 def test_any_workflow_file_changes_the_key(workflow: Path) -> None:
     before = update_workflow.digest()
     (workflow / "watch/tlc").write_text("#!/bin/sh\nexit 1\n")

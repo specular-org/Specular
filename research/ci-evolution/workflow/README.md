@@ -33,7 +33,9 @@ export TLA2TOOLS=/path/to/tla2tools.jar
 python3 run.py start /path/to/case /path/to/new-run
 ```
 
-Choose a fresh output directory outside the case. Add `--model NAME` to select the LLM for all steps. `TLA2TOOLS` needs an absolute path. Set `TLC_COMMUNITY_MODULES` if a suite needs the extra modules.
+Choose a fresh output directory outside the case. Add `--model NAME` to select the LLM for all steps. Use `--effort LEVEL` to set Codex's reasoning effort, including on resume and repair. Omit it or use `--effort default` to let Codex choose.
+
+`TLA2TOOLS` needs an absolute path. Set `TLC_COMMUNITY_MODULES` if a suite needs the extra modules.
 
 For TLC review, put `java`, `javac` and `jar` from the same JDK (21 or later) on `PATH`. The workflow builds the observer before the first agent turn. If the build fails, fix the setup and use `resume`. If you switch to an incompatible JDK during an interrupted TLC review, restore the original JDK or use `resume --fresh-context` to restart that step.
 
