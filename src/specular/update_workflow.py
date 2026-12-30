@@ -8,6 +8,9 @@ import json
 import math
 import os
 import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +22,9 @@ WORKFLOW = ROOT / "research/ci-evolution/workflow"
 # Tests point this at a fixture workflow.
 RUN_ENV = "SPECULAR_WORKFLOW_RUN"
 COST_LIMIT_EXIT_CODE = 3
+# The workflow's bug history of the CI directory's branch and its PRs.
+BUG_HISTORY = "update-workflow/bug-history"
+VERDICTS = ("PASS", "WARNING", "FAIL", "INCOMPLETE")
 
 
 def script() -> Path:
@@ -61,6 +67,27 @@ def build_case(case: Path, source: Path, old: str, new: str, work: Path, patch: 
     shutil.copyfile(patch, case / "update.patch")
 
 
+@dataclass(frozen=True)
+class Revisions:
+    """The source revisions that a check compares, as Git tree IDs; the bug history records the check under them.
+
+    base is the source of the current model and revision the checked source. A PR is checked as a local merge
+    into its target, pr_base, and lands as another commit, a merge or a squash; the files and so the tree ID are
+    the same, so the merge matches the checked PR.
+    """
+
+    base: str
+    revision: str
+    pr: int | None = None
+    pr_base: str | None = None
+
+    def arguments(self, ci_dir: Path) -> list[str]:
+        arguments = [f"--ci-dir={ci_dir / BUG_HISTORY}", f"--base={self.base}", f"--revision={self.revision}"]
+        if self.pr is not None:
+            arguments += [f"--pr={self.pr}", f"--pr-base={self.pr_base}"]
+        return arguments
+
+
 def prepare() -> None:
     if not script().is_file():
         raise CIError(f"--workflow needs a Specular source checkout; {script()} is missing")
@@ -98,21 +125,17 @@ def load(output: Path) -> dict[str, Any]:
     return read_json(path) if path.is_file() else {}
 
 
-def failed_checks(state: dict[str, Any]) -> list[str]:
-    return sorted(name for name, result in state.get("checks", {}).items() if result == "failed")
-
-
 def finished(state: dict[str, Any]) -> bool:
     return state.get("status") in ("completed", "needs_review")
 
 
 def can_resume(output: Path) -> bool:
-    """True if the run can go on, or finished but its result was not used yet."""
+    """True if the run can go on, or finished with a result that was not used yet."""
     try:
         state = load(output)
+        return verdict(output) != "INCOMPLETE" if finished(state) else "todo" in state
     except (OSError, ValueError, CIError):
         return False
-    return not failed_checks(state) if finished(state) else "todo" in state
 
 
 def limit_reason(state: dict[str, Any]) -> str:
@@ -121,12 +144,16 @@ def limit_reason(state: dict[str, Any]) -> str:
 
 
 def result(output: Path, code: int) -> dict[str, Any]:
-    """Return the finished run.json, or fail when the workflow did not complete."""
+    """Return the finished run.json, or fail when the workflow did not complete.
+
+    The verdict accounts for failed checks: a failed check of the project's configuration is a warning, any other
+    failed check, such as SANY on the model, makes the result INCOMPLETE.
+    """
     state = load(output)
     if not finished(state):
         raise CIError(f"update workflow did not complete (exit {code}, status {state.get('status')}); see {output}")
-    if failed := failed_checks(state):
-        raise CIError(f"update workflow checks failed: {', '.join(failed)}; see {output}")
+    if verdict(output) == "INCOMPLETE":
+        raise CIError(f"update workflow result is INCOMPLETE; see {output / 'ci-bugs.json'}")
     return state
 
 
@@ -166,6 +193,34 @@ def hand_back(output: Path, state: dict[str, Any], work: Path) -> None:
 
 
 def verdict(output: Path) -> str:
-    """Any listed bug fails the check until the workflow says which bugs the update introduced."""
-    lines = (output / "bugs.md").read_text().splitlines()
-    return "PASS" if lines and lines[0].strip("#* ") == "NO BUGS" else "FAIL"
+    """The verdict of the bug history: FAIL only for a reproduced bug that was not reported before."""
+    try:
+        result = read_json(output / "ci-bugs.json")
+    except (OSError, ValueError, CIError) as error:
+        raise CIError(f"update workflow left no valid ci-bugs.json; see {output}") from error
+    if result.get("verdict") not in VERDICTS:
+        raise CIError(f"ci-bugs.json has no valid verdict; see {output}")
+    return str(result["verdict"])
+
+
+def record_merge(ci_dir: Path, checked: Revisions, merged_tree: str) -> bool:
+    """Tell the bug history that the checked PR was merged; return whether the branch can reuse the PR result.
+
+    The workflow refuses when the merge does not match the PR's latest complete check. It records the merge but
+    asks for a check of the merged code when the branch was checked again after the PR, or its latest check did
+    not finish and the PR check did not cover that revision.
+    """
+    command = [
+        sys.executable,
+        str(script()),
+        "record-merge",
+        f"--ci-dir={ci_dir / BUG_HISTORY}",
+        f"--pr={checked.pr}",
+        f"--base={checked.base}",
+        f"--revision={merged_tree}",
+    ]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if result.returncode:
+        raise CIError(f"the update workflow did not record the merge of PR {checked.pr}: {result.stderr.strip()}")
+    # The line that research/ci-evolution/workflow/run.py record-merge prints.
+    return result.stdout.strip() == "reusable"

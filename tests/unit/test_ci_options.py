@@ -152,6 +152,25 @@ class CIOptions(unittest.TestCase):
                 self.assertIsNone(CIPipeline().parse_args(["--ci-init", self.ci_flag, flag, "project"]))
                 self.assertIsNone(Pipeline().parse_args([flag, "project"]))
 
+    def test_workflow_candidate_without_pr_number_and_base_is_rejected(self) -> None:
+        cases = {
+            ("--workflow", "--ci-candidate"): "requires --ci-pr-number",
+            ("--workflow", "--ci-candidate", "--ci-pr-number=7"): "together",
+            ("--ci-candidate", "--ci-pr-number=7", "--ci-pr-base=main"): "requires --workflow and --ci-candidate",
+            ("--workflow", "--ci-pr-number=7", "--ci-pr-base=main"): "requires --workflow and --ci-candidate",
+            ("--workflow", "--ci-candidate", "--ci-pr-number=0", "--ci-pr-base=main"): "requires a PR number",
+        }
+        for options, message in cases.items():
+            with self.subTest(options=options):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error):
+                    self.assertEqual(CIPipeline().parse_args(["--incremental", self.ci_flag, *options]), 1)
+                self.assertIn(message, error.getvalue())
+        pipeline = CIPipeline()
+        valid = ["--workflow", "--ci-candidate", "--ci-pr-number=7", "--ci-pr-base=main"]
+        self.assertIsNone(pipeline.parse_args(["--incremental", self.ci_flag, *valid]))
+        self.assertEqual((pipeline.pr_number, pipeline.pr_base), (7, "main"))
+
     def test_phase_options_are_rejected_after_restoring_incremental_mode(self) -> None:
         original = CIPipeline()
         self.assertIsNone(original.parse_args(["--incremental", self.ci_flag]))

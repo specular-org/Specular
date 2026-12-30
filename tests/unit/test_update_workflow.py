@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from specular import update_workflow
+from specular.ci_store import CIError
 from specular.ci_workflow import CIPipeline
 from specular.pipelinelib import PHASE_TIME_LIMIT_RC
 
@@ -89,23 +90,62 @@ def test_other_cost_limits_are_refused(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("state", "resumable"),
+    ("state", "verdict", "resumable"),
     [
-        ({"status": "incomplete", "todo": ["bugs"]}, True),
-        ({"status": "running 02-bugs", "todo": ["bugs"]}, True),
-        ({"status": "failed", "todo": []}, True),
-        ({"status": "completed", "todo": []}, True),
-        ({"status": "needs_review", "todo": [], "checks": {"sany-base": "completed"}}, True),
-        ({"status": "needs_review", "todo": [], "checks": {"sany-base": "failed"}}, False),
-        ({"status": "running"}, False),
-        (None, False),
-        ("broken", False),
+        ({"status": "incomplete", "todo": ["bugs"]}, "INCOMPLETE", True),
+        ({"status": "running 02-bugs", "todo": ["bugs"]}, "INCOMPLETE", True),
+        ({"status": "failed", "todo": []}, "INCOMPLETE", True),
+        ({"status": "completed", "todo": []}, "PASS", True),
+        ({"status": "needs_review", "todo": []}, "WARNING", True),
+        ({"status": "needs_review", "todo": []}, "INCOMPLETE", False),
+        ({"status": "needs_review", "todo": []}, None, False),
+        ({"status": "running"}, None, False),
+        (None, None, False),
+        ("broken", None, False),
     ],
 )
-def test_which_runs_can_resume(tmp_path: Path, state: Any, resumable: bool) -> None:
+def test_which_runs_can_resume(tmp_path: Path, state: Any, verdict: str | None, resumable: bool) -> None:
     if state is not None:
         (tmp_path / "run.json").write_text(state if state == "broken" else json.dumps(state))
+    if verdict is not None:
+        (tmp_path / "ci-bugs.json").write_text(json.dumps({"verdict": verdict}))
     assert update_workflow.can_resume(tmp_path) is resumable
+
+
+def test_a_check_is_recorded_under_its_revisions(tmp_path: Path) -> None:
+    branch = update_workflow.Revisions(base="t0", revision="t1")
+    assert branch.arguments(tmp_path) == [
+        f"--ci-dir={tmp_path / update_workflow.BUG_HISTORY}",
+        "--base=t0",
+        "--revision=t1",
+    ]
+    pr = update_workflow.Revisions(base="t0", revision="m1", pr=7, pr_base="t0")
+    assert pr.arguments(tmp_path)[-2:] == ["--pr=7", "--pr-base=t0"]
+
+
+@pytest.mark.parametrize(
+    ("status", "verdict", "error"),
+    [
+        ("needs_review", "FAIL", None),
+        ("completed", "PASS", None),
+        # A failed check of the project is a warning in the verdict, not an error.
+        ("needs_review", "WARNING", None),
+        ("needs_review", "INCOMPLETE", "update workflow result is INCOMPLETE"),
+        ("needs_review", "UNKNOWN", "no valid verdict"),
+        ("failed", "INCOMPLETE", "did not complete"),
+    ],
+)
+def test_the_result_is_the_verdict_of_the_bug_history(
+    tmp_path: Path, status: str, verdict: str, error: str | None
+) -> None:
+    (tmp_path / "run.json").write_text(json.dumps({"status": status, "checks": {"lint": "failed"}}))
+    (tmp_path / "ci-bugs.json").write_text(json.dumps({"verdict": verdict}))
+    if error is None:
+        update_workflow.result(tmp_path, 0)
+        assert update_workflow.verdict(tmp_path) == verdict
+    else:
+        with pytest.raises(CIError, match=error):
+            update_workflow.result(tmp_path, 0)
 
 
 def test_usage_adds_up_all_turns(tmp_path: Path) -> None:

@@ -225,8 +225,11 @@ def begin(run, ci, *, db=None, recheck=False):
             for field in ("reviewed", "verified"):
                 if latest.get(field):
                     identity[field] = latest[field]
-        if latest.get("dismissed") and _same_version(latest, ci, previous):
+        # A PR keeps its decisions across pushes and targets; the branch only for the same code.
+        if latest.get("dismissed") and (ci["pr"] or _same_version(latest, ci, previous)):
             identity["dismissed"] = latest["dismissed"]
+            if latest.get("dismissals"):
+                identity["dismissals"] = latest["dismissals"]
         _store(db, scope, identity)
         _stage(Path(folder), _result(run, ci, "INCOMPLETE", []), "INCOMPLETE\n")
         _publish_files(Path(folder), run)
@@ -431,7 +434,7 @@ def _history(db, ci):
     _init(db)
     latest = _load(db, f"last:{ci['pr']}")
     dismissed = latest.get("dismissed", {})
-    if dismissed and not _same_version(latest, ci, _load(db, "last:None")):
+    if dismissed and not ci["pr"] and not _same_version(latest, ci, _load(db, "last:None")):
         dismissed = {}
     source = "rev:" + (ci["pr_base"] or ci["base"])
     target = "rev:" + ci["revision"]
@@ -450,6 +453,8 @@ def _history(db, ci):
         # A confirmed fix makes the next reproduction new, even on a different input.
         fixed = {key for key, rows in previous.items() if not _open(rows)}
         fixed.update(latest.get("verified", ()))
+        # A recurrence after a verified fix is new, even for a dismissed input.
+        dismissed = _still_dismissed(dismissed, latest.get("dismissals", {}), _load(db, "branch-fixes"), fixed)
         known.difference_update(fixed)
         prior = _carry(previous, private=True)
         exact = _rows(db, target)
@@ -557,7 +562,7 @@ def _fixes(report):
             yield key, test
 
 
-def _assess(report, history, comparable, allow_fixes, warnings):
+def _assess(report, history, finished, allow_fixes, warnings):
     active = history.active
     inferred = {}
     # A failure belongs to the key. Neither a different input nor a warning
@@ -594,7 +599,7 @@ def _assess(report, history, comparable, allow_fixes, warnings):
                 active[key][""] = _finding(key, prior["title"], "PRE_EXISTING", "Unresolved on the target branch.")
     for bug in report["bugs"]:
         key, title = bug["key"], bug["title"]
-        origin = bug["origin"] if comparable else "UNKNOWN"
+        origin = bug["origin"] if finished else "UNKNOWN"
         rows = active.setdefault(key, {})
         own = history.local.setdefault(key, {})
         if test := bug.get("test"):
@@ -732,7 +737,10 @@ def _merged_reports(db, latest):
 
 
 def record_merge(directory, pr, base, revision, *, pr_revision=None):
-    """The caller verified that this PR source was merged, possibly into a different tree."""
+    """The caller verified that this PR source was merged, possibly into a different tree.
+
+    Return whether the branch can reuse the PR result; otherwise it needs a check of the merged code.
+    """
     ci = context(directory, base, revision, pr, base)
     with starting(ci) as db:
         latest = _load(db, f"last:{pr}")
@@ -743,20 +751,30 @@ def record_merge(directory, pr, base, revision, *, pr_revision=None):
         # advancing the tip. Even a merge after skipped commits must wait.
         unfinished = branch.get("complete") is False
         current = "rev:" + branch["revision"] if unfinished else _load(db, "branch-tip")
+        # The PR was checked on its target, which can be ahead of the model.
+        pr_target = latest.get("pr_base") or base
+        target = "rev:" + pr_target
         if (
             not latest.get("complete")
             or latest["revision"] != (revision if pr_revision is None else pr_revision)
-            or latest["base"] != latest["pr_base"]
             or (base != latest["base"] and not (moved and source == current))
             or (branch and "check" not in branch)
-            or (not moved and _checked(db, source) and current != source)
+            or (not moved and _checked(db, source) and current not in (source, target))
         ):
             raise ValueError("Expected the latest complete PR check and its base or the current target")
         reports = _merged_reports(db, latest)
-        reusable = not moved and not unfinished and revision == latest["revision"]
+        # A PR check covers an unfinished branch revision only if that revision was
+        # its target and the check started from the branch's last checked revision,
+        # or from the initial model when the branch has none.
+        tip = _load(db, "branch-tip")
+        from_last_checked = not tip or source == tip
+        covered = current == target and from_last_checked
+        reusable = not moved and (not unfinished or covered) and revision == latest["revision"]
         if reusable:
-            history = _history(db, ci)
-            dismissed = latest.get("dismissed", {}) if _same_version(latest, ci, branch) else {}
+            # Start from the bugs the PR check saw on its target, which include
+            # those of an unfinished branch check.
+            history = _history(db, {**ci, "pr_base": pr_target})
+            dismissed = latest.get("dismissed", {})
             _advance(db, history, "rev:" + revision, merged=reports, dismissed=dismissed)
         else:
             # A branch check is still needed. Carry reports without promoting
@@ -766,6 +784,7 @@ def record_merge(directory, pr, base, revision, *, pr_revision=None):
         marker = {"check": latest["check"], "attempt": latest["attempt"], "revision": revision, "complete": reusable}
         _store(db, "last:None", marker)
         _store(db, f"last:{pr}", {})
+        return reusable
 
 
 def _verdict(bugs, warnings, incomplete):
@@ -791,21 +810,18 @@ def publish(run, ci, report, *, review, incomplete=False, tlc_incomplete=False, 
             warnings.append("TLC did not finish a valid candidate check.")
         elif review:
             warnings.append("The model check needs review.")
-        if ci["pr"] and ci["base"] != ci["pr_base"]:
-            warnings.append("The checked base differs from the PR target.")
-
         # A timed-out model check cannot prove a fix, but it does not invalidate
         # a reproduced regression in the real code. Invalid models stay incomplete.
-        comparable = ci["pr_base"] in (None, ci["base"]) and not incomplete
+        finished = not incomplete
         if ci["pr"]:
             # A later push can verify a dismissed input. These private
             # observations don't make the key known on the target branch.
-            history.ignored = _combine(history.ignored, _titles(history.reviewed), current.get("dismissed", {}))
+            history.ignored = _combine(history.ignored, _titles(history.reviewed), _dismissed_here(current, ci))
         inferred = _assess(
             report,
             history,
-            comparable,
-            comparable and not tlc_incomplete,
+            finished,
+            finished and not tlc_incomplete,
             warnings,
         )
         complete = not (incomplete or tlc_incomplete)
@@ -849,6 +865,29 @@ def _save_check(db, folder, run, ci, current, result, report, history=None):
     return result
 
 
+def _still_dismissed(dismissed, dismissals, closed, fixed):
+    """A PR's decisions, without inputs that were fixed after the decision, on this PR or on the branch."""
+    kept = {}
+    for key, rows in dismissed.items():
+        if key in fixed:
+            continue
+        after = dismissals.get(key, {}).get("after_check", 0)
+        fixes = closed.get(key, {})
+        if fixes.get("", 0) > after:
+            continue
+        if remaining := {name: row for name, row in rows.items() if fixes.get(name, 0) <= after}:
+            kept[key] = remaining
+    return kept
+
+
+def _dismissed_here(current, ci):
+    """Only a decision made on this code still holds its observations; elsewhere it names the inputs."""
+    dismissed = current.get("dismissed", {})
+    dismissals = current.get("dismissals", {})
+    here = {key: rows for key, rows in dismissed.items() if dismissals.get(key, _version(ci)) == _version(ci)}
+    return _combine(_titles({key: rows for key, rows in dismissed.items() if key not in here}), here)
+
+
 def _dismiss(db, ci, current, history, key):
     target = history.target
     pending = f"pr:{ci['pr']}" if ci["pr"] else "skipped"
@@ -864,6 +903,10 @@ def _dismiss(db, ci, current, history, key):
     if "" in history.base.get(key, {}):
         inputs.setdefault("", history.base[key][""])
     current["dismissed"] = _combine(current.get("dismissed", {}), {key: inputs})
+    if ci["pr"]:
+        # A PR keeps the decision on later pushes and targets, until the branch fixes the bug.
+        after = db.execute("SELECT max(rowid) FROM checks").fetchone()[0] or 0
+        current.setdefault("dismissals", {})[key] = {"after_check": after, **_version(ci)}
     if not ci["pr"]:
         decision = {key: current["dismissed"][key]}
         _hide_reviewed(snapshot, decision)
@@ -901,8 +944,7 @@ def ignore(run, ci, bug_id, actor, reason):
         # same code. Older journals recorded only the PR's check number.
         checked = current.get("branch_check", current["check"])
         if ci["pr"] and (
-            ci["base"] != ci["pr_base"]
-            or ci["revision"] == ci["base"]
+            ci["revision"] == ci["base"]
             or (branch and "check" not in branch)
             or branch.get("check", 0) > checked
             or not _same_version(current, ci, branch)

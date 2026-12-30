@@ -678,9 +678,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == "record-merge":
         try:
-            bug_records.record_merge(args.ci_dir, args.pr, args.base, args.revision, pr_revision=args.pr_revision)
+            reusable = bug_records.record_merge(
+                args.ci_dir, args.pr, args.base, args.revision, pr_revision=args.pr_revision
+            )
         except (OSError, ValueError, sqlite3.Error) as error:
             parser.error(str(error))
+        # src/specular/update_workflow.py record_merge reads this line.
+        print("reusable" if reusable else "check the merged code")
         return 0
     run = args.run.resolve()
     if args.action == "start":

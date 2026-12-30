@@ -8,7 +8,7 @@ import secrets
 from pathlib import Path
 from typing import Any
 
-from specular import ci_init
+from specular import ci_init, update_workflow
 from specular.ci_store import CIError, CIStore, git, read_json, write_json
 
 
@@ -71,6 +71,18 @@ def inherit(store: CIStore, source: Path, commit: str, configuration: str | None
     git(source, "merge-base", "--is-ancestor", current["source_commit"], commit)
     if from_current and current["source_commit"] == commit:
         return {**current, "reuse_kind": "current"}
+    revisions = candidate.get("revisions")
+    if not from_current and revisions is not None and revisions["pr"] is not None:
+        # The bug history keeps an unmerged PR's findings apart from the branch's until the merge is recorded.
+        # Unless it lets the branch reuse the PR result, check the merged code.
+        try:
+            reusable = update_workflow.record_merge(store.root, update_workflow.Revisions(**revisions), tree)
+        except CIError as error:
+            print(f"Not reusing the PR result: {error}")
+            return None
+        if not reusable:
+            print("Not reusing the PR result: the update workflow asks for a check of the merged code")
+            return None
     destination = ci_init._directory(store.root, f"inheritances/{secrets.token_hex(16)}")
     inputs = {
         **candidate,
@@ -79,6 +91,7 @@ def inherit(store: CIStore, source: Path, commit: str, configuration: str | None
         "source_commit": commit,
         "checked_source_commit": candidate.get("checked_source_commit", candidate["source_commit"]),
         "evidence_run_id": candidate.get("evidence_run_id", candidate["run_id"]),
+        "revisions": None,
     }
     store.publish(destination, Path(candidate["model_path"]), inputs)
     return {**store.current(), "reuse_kind": "current" if from_current else "candidate"}
