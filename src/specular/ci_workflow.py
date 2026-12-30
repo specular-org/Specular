@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import os
 import re
 import shlex
@@ -126,6 +127,8 @@ Options:
                          Stop the check when a phase has run for MIN minutes (default: no limit).
                          Phases: incremental, confirm. On --run-id, a new value replaces all earlier limits
   --workflow             Check the update with research/ci-evolution/workflow instead of the Agent conversation
+  --ci-pr-number=N       With --workflow and --ci-candidate: the source checkout merges PR N into its target
+  --ci-pr-base=REF       With --ci-pr-number: the target revision the PR is compared with
   --cost-limit=USD       Stop a --workflow check when it has cost this much; on --run-id, replace
                          the limit of the run (none removes it)
   --artifact=PATH        Source checkout (default: reuse the initialized path)
@@ -158,6 +161,8 @@ class CIPipeline(Pipeline):
         self.use_update_workflow = False
         self.cost_limit: str | None = None
         self._cost_limit_stop: str | None = None
+        self.pr_number: int | None = None
+        self.pr_base: str | None = None
 
     def parse_args(self, argv: list[str]) -> int | None:
         ordinary: list[str] = []
@@ -184,6 +189,17 @@ class CIPipeline(Pipeline):
                     print("ERROR: --ci-dir must not be a symlink", file=sys.stderr)
                     return 1
                 self.ci_dir = self.ci_dir.resolve()
+            elif arg.startswith("--ci-pr-number="):
+                raw = arg.split("=", 1)[1]
+                if not raw.isdigit() or int(raw) < 1:
+                    print("ERROR: --ci-pr-number requires a PR number", file=sys.stderr)
+                    return 1
+                self.pr_number = int(raw)
+            elif arg.startswith("--ci-pr-base="):
+                self.pr_base = arg.split("=", 1)[1]
+                if not self.pr_base or self.pr_base.startswith("-"):
+                    print("ERROR: --ci-pr-base requires a Git revision", file=sys.stderr)
+                    return 1
             elif arg.startswith("--revision="):
                 self.revision = arg.split("=", 1)[1]
                 if not self.revision or self.revision.startswith("-"):
@@ -221,6 +237,16 @@ class CIPipeline(Pipeline):
             return 1
         if self.candidate and (self.ci_init or not (self.incremental or self._run_id_given)):
             print("ERROR: --ci-candidate requires an incremental run", file=sys.stderr)
+            return 1
+        if (self.pr_number is None) != (self.pr_base is None):
+            print("ERROR: give --ci-pr-number and --ci-pr-base together", file=sys.stderr)
+            return 1
+        if self.pr_number is not None and not (self.use_update_workflow and self.candidate):
+            print("ERROR: --ci-pr-number requires --workflow and --ci-candidate", file=sys.stderr)
+            return 1
+        if self.use_update_workflow and self.candidate and self.pr_number is None:
+            # Without a PR, the bug history would record the findings of unmerged code as the branch's.
+            print("ERROR: --workflow --ci-candidate requires --ci-pr-number", file=sys.stderr)
             return 1
         if (self.ci_init and self.incremental) or not (self.ci_init or self.incremental or self._run_id_given):
             print("ERROR: choose --ci-init, --incremental, or --run-id with --ci-dir", file=sys.stderr)
@@ -464,6 +490,17 @@ class CIPipeline(Pipeline):
             )
             inputs["old_source"] = str(old_source)
             inputs["old_model"] = current["model_path"]
+            if self.use_update_workflow:
+                # The trees that result reuse compares (source_tree), so a merge matches its PR check.
+                revisions = update_workflow.Revisions(
+                    base=current["source_tree"],
+                    revision=git(snapshot.source, "rev-parse", f"{source_commit}^{{tree}}"),
+                    pr=self.pr_number,
+                    pr_base=None
+                    if self.pr_base is None
+                    else git(snapshot.source, "rev-parse", f"{self.pr_base}^{{tree}}"),
+                )
+                inputs["revisions"] = dataclasses.asdict(revisions)
             work = ci_init.prepare_output_directory(self.run_dir, name)
             ci_init._copy_assets(Path(current["model_path"]), work)
             ci_verdict.seed_issues(work, old_source, Path(current["model_path"]))
@@ -612,6 +649,7 @@ class CIPipeline(Pipeline):
             arguments = update_workflow.start_arguments(
                 case, output, agent=selection.agent, model=model, effort=effort, claude_alias=self.claude_alias
             )
+            arguments += update_workflow.Revisions(**self.inputs["revisions"]).arguments(self.store.root)
         if self.cost_limit is not None:
             arguments.append(f"--cost-limit={self.cost_limit}")
         code = 0

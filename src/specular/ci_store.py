@@ -234,6 +234,8 @@ class CIStore:
             or git(self.path(inputs["source"]), "rev-parse", f"{inputs['source_commit']}^{{tree}}"),
             "checked_source_commit": inputs.get("checked_source_commit", inputs["source_commit"]),
             "evidence_run_id": inputs.get("evidence_run_id", run_dir.name),
+            # Only an update workflow check has them; a PR result needs them when the PR is merged.
+            "revisions": inputs.get("revisions"),
         }
         write_json(destination / "state.json", state)
         token = destination.relative_to(self.root).as_posix()

@@ -1,5 +1,6 @@
 """Offline checks for the workflow runner."""
 
+import contextlib
 import io
 import json
 import os
@@ -374,9 +375,24 @@ class WorkflowTest(unittest.TestCase):
         with patch.object(run.subprocess, "run", side_effect=AssertionError("unexpected process")):
             with self.assertRaises(SystemExit):
                 run.main(args)
-            self.assertEqual(run.main([*args, "--pr-revision", "head"]), 0)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(run.main([*args, "--pr-revision", "head"]), 0)
+        # The branch moved after the PR check, so the merged code needs a check.
+        self.assertEqual(output.getvalue(), "check the merged code\n")
         branch = run.bug_records.context(directory, "newer", "landed", None, None)
         self.assertEqual(run.bug_records.prior(branch), {"handle:zero": "handle(1,0)"})
+
+    def test_record_merge_of_the_latest_checked_pr_says_its_result_is_reusable(self):
+        directory = self.root / "ci"
+        ci = run.bug_records.context(directory, "a", "head", 7, "a")
+        run.bug_records.begin(self.root, ci)
+        run.bug_records.publish(self.root, ci, {"bugs": []}, review=False)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            args = ["record-merge", "--ci-dir", str(directory), "--pr", "7", "--base", "a", "--revision", "head"]
+            self.assertEqual(run.main(args), 0)
+        self.assertEqual(output.getvalue(), "reusable\n")
 
     def test_ignore_is_audited_and_does_not_launch_an_agent(self):
         self.tested = "tested"

@@ -130,7 +130,34 @@ class FeedbackTest(unittest.TestCase):
         self.assertEqual(self.ignore(check)["verdict"], "PASS")
         self.assertEqual(self.check(pr=1, target="a")[2]["verdict"], "PASS")
         self.assertEqual(self.check(pr=2, target="a")[2]["verdict"], "WARNING")
-        self.assertEqual(self.check(pr=1, target="a", revision="c")[2]["verdict"], "WARNING")
+        # The decision stays with PR 1 on its later pushes.
+        self.assertEqual(self.check(pr=1, target="a", revision="c")[2]["verdict"], "PASS")
+        self.assertEqual(self.check(base="a", revision="d")[2]["verdict"], "WARNING")
+
+    def test_pr_keeps_a_dismissed_input_after_a_push_and_a_new_target(self):
+        self.check(base="z", revision="a")
+        self.assertEqual(self.ignore(self.check(bug(), pr=1, target="a"))["verdict"], "PASS")
+        # The branch moves to c; the PR is checked again on it with a new head.
+        self.check(base="a", revision="c")
+        result = self.check(pr=1, base="c", target="c", revision="d")[2]
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual(result["bugs"], [])
+        # As on the same code, reporting the input again shows it as a known bug.
+        result = self.check(bug(), pr=1, base="c", target="c", revision="d")[2]
+        self.assertEqual((result["verdict"], result["bugs"][0]["reported_before"]), ("WARNING", True))
+        # Another input of the same bug was not reviewed.
+        result = self.check(bug(name="handle(2,0)"), pr=1, base="c", target="c", revision="e")[2]
+        self.assertEqual(result["verdict"], "WARNING")
+        self.assertEqual(result["bugs"][0]["test"]["name"], "handle(2,0)")
+
+    def test_merge_on_a_target_ahead_of_the_model_keeps_the_dismissal(self):
+        # The model is at a; the target moved to b without a check.
+        self.check(base="z", revision="a")
+        self.assertEqual(self.ignore(self.check(bug(), pr=1, base="a", target="b", revision="c"))["verdict"], "PASS")
+        self.assertTrue(records.record_merge(self.directory, 1, "a", "c"))
+        _, ci, result = self.check(base="c", revision="d")
+        self.assertEqual(result["verdict"], "PASS")
+        self.assertEqual(records.prior(ci), {})
 
     def test_ignoring_a_reproduction_also_hides_the_inference_it_superseded(self):
         self.check(bug("UNKNOWN", "unverified"), base="z", revision="a")
@@ -541,10 +568,9 @@ class FeedbackTest(unittest.TestCase):
     def test_reject_outdated_or_noncomparable_feedback(self):
         old = self.check(bug(), pr=1, target="a")
         current = self.check(bug(), pr=1, target="a", revision="c")
-        wrong = self.check(bug(), pr=2, target="d", revision="e")
         empty = self.check(bug("UNKNOWN", "unverified"), pr=3, target="a", revision="a")
         records.begin(current[0], current[1], recheck=True)
-        for value in (old, current, wrong, empty):
+        for value in (old, current, empty):
             with self.subTest(run=value[0]), self.assertRaises(ValueError):
                 self.ignore(value)
 

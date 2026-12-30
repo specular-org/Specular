@@ -226,6 +226,7 @@ def claude_usage(run, state, turn, session, saved):
         "output_tokens": sum(entry.get("outputTokens", 0) for entry in models),
         "cost_usd": usage["total_cost_usd"],
         "complete": completed and usage["total_cost_usd"] is not None and not guessed,
+        **({"unpriced": True} if guessed else {}),
     }
 
 
