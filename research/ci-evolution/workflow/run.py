@@ -698,7 +698,8 @@ def main(argv=None):
         except (OSError, ValueError, sqlite3.Error) as error:
             parser.error(str(error))
         if args.agent:
-            state.update(agent=args.agent, effort=args.effort or "high", claude_alias=args.claude_alias)
+            effort = "high" if args.effort is None else args.effort
+            state.update(agent=args.agent, effort=effort, claude_alias=args.claude_alias)
         elif args.effort and args.effort != "default":
             state["effort"] = args.effort
     elif not (run / "run.json").is_file():

@@ -760,6 +760,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(state["sessions"]["model"], "model-id")
         self.assertEqual(state["agent"], "claude-code")
 
+    def test_empty_claude_effort_survives_repair(self):
+        self.adapter_calls = []
+        with patch.object(run.subprocess, "run", side_effect=self.adapt):
+            self.assertEqual(run.main([*self.start, "--agent", "claude-code", "--effort="]), 0)
+            self.assertEqual(run.main(["repair", str(self.out), "model", "refine state"]), 0)
+        self.assertEqual([call["effort"] for call in self.adapter_calls], [""] * 4)
+
     def test_adapter_turns_keep_the_llm_and_account_of_the_start(self):
         work = {"CLAUDE_MODEL": "sonnet", "CLAUDE_ALIAS": "work"}
         other = {"CLAUDE_MODEL": "haiku", "CLAUDE_ALIAS": "other"}

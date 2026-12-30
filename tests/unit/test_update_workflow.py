@@ -29,11 +29,32 @@ def workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return directory
 
 
-def test_codex_effort_reaches_the_workflow(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("agent", "requested", "expected"),
+    [
+        ("codex", None, []),
+        ("codex", "default", []),
+        ("codex", "", []),
+        ("codex", "low", ["--effort=low"]),
+        ("claude-code", None, ["--agent=claude-code", "--effort=max"]),
+        ("claude-code", "default", ["--agent=claude-code", "--effort=default"]),
+        ("claude-code", "", ["--agent=claude-code", "--effort=default"]),
+        ("claude-code", "low", ["--agent=claude-code", "--effort=low"]),
+        ("claude-code", "max", ["--agent=claude-code", "--effort=max"]),
+    ],
+)
+def test_pipeline_effort_reaches_the_workflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str, requested: str | None, expected: list[str]
+) -> None:
+    monkeypatch.delenv("SPECULAR_EFFORT", raising=False)
+    monkeypatch.delenv("CODEX_EFFORT", raising=False)
+    pipeline = CIPipeline()
+    pipeline.agent, pipeline.effort = agent, requested
+    _, effort = pipeline._resolved_run_tuning()
     args = update_workflow.start_arguments(
-        tmp_path / "case", tmp_path / "out", agent="codex", model=None, effort="low", claude_alias=None
+        tmp_path / "case", tmp_path / "out", agent=agent, model=None, effort=effort, claude_alias=None
     )
-    assert args[3:] == ["--effort=low"]
+    assert args[3:] == expected
 
 
 def test_any_workflow_file_changes_the_key(workflow: Path) -> None:

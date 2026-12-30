@@ -78,6 +78,9 @@ def start_arguments(
         arguments.append(f"--agent={agent}")
     if effort:
         arguments.append(f"--effort={effort}")
+    elif agent == "claude-code":
+        # Omitted Claude effort already resolved to max. Preserve a reset over the workflow's high default.
+        arguments.append("--effort=default")
     if agent == "claude-code" and claude_alias:
         arguments.append(f"--claude-alias={claude_alias}")
     return arguments
