@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -20,7 +21,7 @@ import test_cli_pipeline as base_fixtures
 import test_incremental_ci as incremental_fixtures
 import yaml
 
-from specular import resumelib
+from specular import jars, resumelib
 from specular.ci_store import CIStore
 from specular.phaselib import _MANUAL_SESSION_RESUME_PROMPT
 
@@ -62,7 +63,9 @@ class GitHubEvents(unittest.TestCase):
                 "SPECULAR_CI_BORROW_LEASE",
                 "SPECULAR_CI_EVENT_LOCK_FD",
                 "SPECULAR_CI_LOCK_FD",
+                "SPECULAR_WORKFLOW_RUN",
                 "TLA2TOOLS",
+                "TLC_COMMUNITY_MODULES",
             }
         }
         environment.update(
@@ -1015,6 +1018,13 @@ class GitHubEvents(unittest.TestCase):
         """Point --workflow at a fixture update workflow that records each start and resume. A step costs $1."""
         control = self.fixture.work / "workflow"
         control.mkdir(exist_ok=True)
+        for name in ("java", "javac", "jar"):
+            tool = control / name
+            tool.write_text(
+                f'#!/bin/sh\n[ "$1" = --version ] && [ "$BROKEN_TOOL" != {name} ] || exit 1\n'
+                f'echo "{name} ${{FAKE_{name.upper()}_VERSION:-21.0.13.1}}"\n'
+            )
+            tool.chmod(0o755)
         script = control / "run.py"
         script.write_text(
             "import json, os, shutil, sys, time\nfrom pathlib import Path\n"
@@ -1074,29 +1084,69 @@ class GitHubEvents(unittest.TestCase):
             "state['round3'] = {'review': review}\n"
             "finish('needs_review', 2) if review else finish('completed', 0)\n"
         )
-        return {"SPECULAR_WORKFLOW_RUN": str(script)}
+        return {"SPECULAR_WORKFLOW_RUN": str(script), "PATH": f"{control}{os.pathsep}{os.environ['PATH']}"}
 
     def workflow_calls(self) -> list[str]:
         calls = self.fixture.work / "workflow/calls"
         return calls.read_text().splitlines() if calls.exists() else []
 
-    def test_missing_workflow_tla2tools_does_not_consume_a_push_attempt(self) -> None:
-        jar = self.fixture.work / "missing.jar"
-        environment = {**self.workflow(), "TLA2TOOLS": str(jar)}
+    def test_workflow_preflight_does_not_consume_a_push_attempt(self) -> None:
+        environment = self.workflow()
+        for key, name in (("TLA2TOOLS", jars.TLC), ("TLC_COMMUNITY_MODULES", jars.COMMUNITY)):
+            environment[key] = str(self.fixture.work / f"local-{name}")
+            with zipfile.ZipFile(environment[key], "w") as jar:
+                for entry in jars.CONTENTS[name]:
+                    jar.writestr(entry, b"fixture")
         self.fixture.change_source("one\n")
+        missing = str(self.fixture.work / "missing.jar")
+        damaged = self.fixture.work / "damaged.jar"
+        damaged.write_bytes(Path(environment["TLA2TOOLS"]).read_bytes().replace(b"fixture", b"corrupt", 1))
+        for key, value, message in (
+            ("TLA2TOOLS", "", "TLA2TOOLS"),
+            ("TLA2TOOLS", missing, "TLA2TOOLS"),
+            ("TLA2TOOLS", environment["SPECULAR_WORKFLOW_RUN"], "TLA2TOOLS"),
+            ("TLA2TOOLS", str(damaged), "TLA2TOOLS"),
+            ("TLC_COMMUNITY_MODULES", missing, "TLC_COMMUNITY_MODULES"),
+            ("TLC_COMMUNITY_MODULES", environment["TLA2TOOLS"], "TLC_COMMUNITY_MODULES"),
+            ("BROKEN_TOOL", "jar", "JDK"),
+            ("FAKE_JAVAC_VERSION", "22", "JDK"),
+        ):
+            with self.subTest(key=key, value=value):
+                failed, reports = self.push_workflow({**environment, key: value})
+                self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+                self.assertIn(message, self.summary(reports))
+                self.assertEqual(list((self.ci / ".github-ci/attempts").glob("*.json")), [])
+                self.assertEqual(self.workflow_calls(), [])
+                self.assertEqual(self.calls(), 0)
 
-        failed, reports = self.push_workflow(environment)
-        self.assertEqual(list((self.ci / ".github-ci/attempts").glob("*.json")), [])
-        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
-        self.assertIn("TLA2TOOLS", (reports / "summary.md").read_text())
-        self.assertEqual(self.workflow_calls(), [])
-        self.assertEqual(self.calls(), 0)
-
-        jar.touch()
         retried, reports = self.push_workflow(environment)
         self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
         self.assertEqual(len(self.workflow_calls()), 1)
         self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
+
+        reused, reports = self.push_workflow({**environment, "BROKEN_TOOL": "javac"})
+        self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
+        self.assertIn("reused current result", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 1)
+
+    def test_missing_default_workflow_does_not_consume_a_pr_attempt(self) -> None:
+        environment = self.workflow()
+        script = environment.pop("SPECULAR_WORKFLOW_RUN")
+        self.prepare_pr()
+        workflow = self.root / "research/ci-evolution/workflow"
+        workflow.mkdir(parents=True)
+        # Keep the fixture's call log outside the directory hashed for result reuse.
+        for name, contents in (("run.py", f"import runpy\nrunpy.run_path({script!r})\n"), ("default.json", "{}")):
+            failed, reports = self.open_pr("--workflow", extra_env=environment)
+            self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+            self.assertIn(name, self.summary(reports))
+            self.assertEqual(list((self.ci / ".github-ci/attempts").glob("*.json")), [])
+            (workflow / name).write_text(contents)
+
+        retried, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertEqual(len(self.workflow_calls()), 1)
+        self.assertIn("| candidate checked | PASS |", self.summary(reports))
 
     def test_workflow_checks_a_push_and_the_next_update_starts_from_its_model(self) -> None:
         environment = self.workflow()

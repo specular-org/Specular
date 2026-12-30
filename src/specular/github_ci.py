@@ -465,7 +465,7 @@ class GitHubCI:
                 except SystemExit as exc:
                     raise CIError(str(exc)) from exc
                 if pipeline.use_update_workflow:
-                    update_workflow.check_tla2tools_override()
+                    update_workflow.preflight()
                 write_json(attempt_path, result)
             cost_limit = str(round(limit, 6)) if limit is not None else None
             if cost_limit is None and run is not None and (run / "workflow").is_dir():
