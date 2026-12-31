@@ -8,6 +8,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
+  # In manual mode (.specular/ci.yml), a `/specular run` PR comment starts a check.
+  issue_comment:
+    types: [created]
   workflow_dispatch:
     inputs:
       resume_run_id:
@@ -40,15 +43,61 @@ permissions:
 # Use the dedicated runner's job queue. Do not add a concurrency group that
 # cancels earlier pending runs. The event adapter also serializes CI storage.
 jobs:
+  # Decides whether a PR comment asks for a check, by someone with write
+  # access. It checks out no code, so its token never meets PR code.
+  authorize:
+    if: >-
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      contains(github.event.comment.body, '/specular')
+    runs-on: [self-hosted, Linux, specular]
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.authorize.outputs.head }}
+      branch: ${{ steps.authorize.outputs.branch }}
+      requested_by: ${{ steps.authorize.outputs.requested_by }}
+    steps:
+      - id: authorize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Comment events cannot be filtered by branch: accept only PRs into the checked branch.
+          CI_BRANCH: ${{ vars.SPECULAR_CI_BRANCH || github.event.repository.default_branch }}
+        run: exec specular ci --authorize --branch="$CI_BRANCH"
+
+  # Marks a requested check as running, so an unfinished one blocks merging.
+  start:
+    needs: authorize
+    if: needs.authorize.outputs.head != ''
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.authorize.outputs.head }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f context="Specular CI"
+          -f state=pending -f description="Specular CI is checking" -f target_url="$RUN_URL"
+
   check:
+    needs: [authorize, start]
     # pull_request_target uses the base workflow, so a fork cannot remove this
     # guard. Only same-repository PR code runs on the privileged runner.
     if: >-
-      github.event_name != 'pull_request_target' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      !cancelled() && (
+      (github.event_name == 'issue_comment' && needs.authorize.outputs.head != '') ||
+      (github.event_name == 'pull_request_target' &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name != 'issue_comment' && github.event_name != 'pull_request_target'))
     runs-on: [self-hosted, Linux, specular]
     timeout-minutes: 1440
     outputs:
+      status_sha: ${{ steps.check.outputs.status_sha }}
+      status_state: ${{ steps.check.outputs.status_state }}
+      status_description: ${{ steps.check.outputs.status_description }}
+      status_fails_later_head: ${{ steps.check.outputs.status_fails_later_head }}
       comment: ${{ steps.check.outputs.comment }}
       report: ${{ steps.report.outputs.artifact-url }}
     env:
@@ -64,6 +113,9 @@ jobs:
       TARGET_REVISION: ${{ inputs.revision }}
       FORCE_CHECK: ${{ inputs.force }}
       RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+      REQUESTED_HEAD: ${{ needs.authorize.outputs.head }}
+      REQUESTED_BRANCH: ${{ needs.authorize.outputs.branch }}
+      REQUESTED_BY: ${{ needs.authorize.outputs.requested_by }}
       COST_LIMIT: ${{ inputs.cost_limit }}
     steps:
       - name: Reject repository variables from before the Specular rename
@@ -75,7 +127,7 @@ jobs:
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.authorize.outputs.head || github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Check the update
@@ -100,6 +152,9 @@ jobs:
           [[ -z "$COST_LIMIT" ]] || args+=(--cost-limit="$COST_LIMIT")
           [[ -z "$TARGET_REVISION" ]] || args+=(--revision="$TARGET_REVISION")
           [[ "$FORCE_CHECK" != true ]] || args+=(--force)
+          if [[ "$GITHUB_EVENT_NAME" == issue_comment ]]; then
+            args+=(--requested-head="$REQUESTED_HEAD" --requested-branch="$REQUESTED_BRANCH" --requested-by="$REQUESTED_BY")
+          fi
           # Use the trusted Specular installation on the runner, not PR-provided scripts.
           # Exec so cancellation signals reach Specular directly.
           exec specular ci "${args[@]}"
@@ -112,24 +167,77 @@ jobs:
           path: ${{ runner.temp }}/specular-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
 
-  # A separate job, so the agent never has write access.
-  comment:
+  # Manual mode reports a PR's result as a commit status on its head. This job
+  # writes it, besides the pending status of the start job; it runs no Specular
+  # code. A PR from a fork is not checked, so it passes as not run instead of
+  # waiting for the status. Jobs of different runs are not ordered, so a run that
+  # started no check writes only to a head that has no status yet.
+  # The descriptions are built by _status_of and _unchecked_head_status in
+  # src/specular/github_ci.py and the fork reason matches src/specular/ci_request.py;
+  # keep them in sync.
+  # A failure also goes to the PR's current head: a push made while the check ran
+  # was handled before the failure was known.
+  status:
     needs: check
     if: >-
-      !cancelled() && github.event_name == 'pull_request_target' &&
+      !cancelled() && (needs.check.outputs.status_sha != '' || (
+      github.event_name == 'pull_request_target' &&
+      github.event.pull_request.head.repo.full_name != github.repository))
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.issue.number }}
+          SHA: ${{ needs.check.outputs.status_sha || github.event.pull_request.head.sha }}
+          STATE: ${{ needs.check.outputs.status_state || 'success' }}
+          DESCRIPTION: "${{ needs.check.outputs.status_description || 'not run: PRs from forks are not checked' }}"
+          FAILS_LATER_HEAD: ${{ needs.check.outputs.status_fails_later_head }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          post() {
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$1" -f context="Specular CI" \
+              -f state="$2" -f description="$3" -f target_url="$RUN_URL" > /dev/null
+          }
+          # The latest Specular CI status of a commit, as "<state> <description>"; empty if none.
+          # Statuses are listed newest first.
+          latest() {
+            gh api "repos/$GITHUB_REPOSITORY/commits/$1/statuses?per_page=100" \
+              --jq '.[] | select(.context == "Specular CI") | "\(.state) \(.description)"' | head -n 1
+          }
+          if [[ "$GITHUB_EVENT_NAME" == issue_comment || -z "$(latest "$SHA")" ]]; then
+            post "$SHA" "$STATE" "$DESCRIPTION"
+          fi
+          if [[ "$FAILS_LATER_HEAD" == true && -n "$PR" ]]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+            # Not over a running or finished check of that head; a head that is not run
+            # or whose check is incomplete keeps the failure.
+            case "$head:$(latest "$head")" in
+              "$SHA":* | *:pending* | *:"failure FAIL: "* | *:"success PASS: "* | *:"success WARNING: "*) ;;
+              *) post "$head" failure "FAIL on ${SHA:0:12}; comment /specular run to check this version" ;;
+            esac
+          fi
+
+  # A separate job, so the agent never has write access.
+  comment:
+    needs: [authorize, check]
+    if: >-
+      !cancelled() && (github.event_name == 'pull_request_target' || github.event_name == 'issue_comment') &&
       needs.check.result != 'skipped' &&
       (needs.check.outputs.comment != '' || needs.check.result != 'success')
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
-    concurrency: specular-comment-${{ github.event.pull_request.number }}
+    concurrency: specular-comment-${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
       - name: Update the PR comment
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          HEAD: ${{ github.event.pull_request.head.sha || needs.authorize.outputs.head }}
           COMMENT: ${{ needs.check.outputs.comment }}
           REPORT: ${{ needs.check.outputs.report }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

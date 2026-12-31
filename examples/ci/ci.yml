@@ -3,6 +3,9 @@
 trigger:
   # Check updates automatically: pushes, PRs that are ready for review, and
   # manual or scheduled runs from the workflow.
+  # With `manual`, the agent runs only when someone asks: a `/specular run`
+  # comment on a PR by someone with write access, Run workflow in the Actions
+  # tab, or a schedule. Other events only reuse results that already cover them.
   mode: auto
   # Optional. A PR is not run when every file it changes matches these
   # patterns, nor a push or merge queue check when every change since the

@@ -41,8 +41,7 @@ def test_each_section_is_optional() -> None:
         ("trigger: auto\n", "trigger must be a mapping"),
         ("trigger:\n  ignore_paths: []\n", "missing key trigger.mode"),
         ("trigger:\n  mode: auto\n  mdoe: auto\n", "unknown key trigger.mdoe"),
-        ("trigger:\n  mode: manual\n", "trigger.mode manual is not supported yet"),
-        ("trigger:\n  mode: always\n", "trigger.mode must be auto"),
+        ("trigger:\n  mode: always\n", "trigger.mode must be auto or manual"),
         ("trigger:\n  mode: auto\n  ignore_paths: docs/**\n", "trigger.ignore_paths must be a list of patterns"),
         ("trigger:\n  mode: auto\n  ignore_paths: [1]\n", "trigger.ignore_paths must be a list of patterns"),
         ("trigger:\n  mode: auto\n  ignore_paths: ['']\n", "trigger.ignore_paths must be a list of patterns"),
@@ -63,6 +62,10 @@ def test_invalid_configuration_names_the_problem(text: str, message: str) -> Non
     with pytest.raises(ValueError, match=message) as error:
         ci_config.parse(text)
     assert str(error.value).startswith(".specular/ci.yml: ")
+
+
+def test_manual_mode_is_accepted() -> None:
+    assert ci_config.parse("trigger:\n  mode: manual\n").mode == "manual"
 
 
 def test_yaml_tags_are_not_executed() -> None:

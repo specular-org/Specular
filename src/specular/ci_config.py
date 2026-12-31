@@ -8,7 +8,7 @@ import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
@@ -18,7 +18,7 @@ COST_LIMITS = {"per_run", "per_week", "per_month", "per_year"}
 
 @dataclass(frozen=True)
 class Config:
-    mode: str
+    mode: Literal["auto", "manual"]
     ignore_paths: tuple[str, ...]
     cost_limits: dict[str, float] = field(default_factory=dict)  # USD
 
@@ -51,17 +51,16 @@ def parse(text: str) -> Config:
     if not isinstance(trigger, dict):
         raise _error("trigger must be a mapping")
     _check_keys(trigger, "trigger.", {"mode", "ignore_paths"}, {"mode"})
-    if trigger["mode"] == "manual":
-        raise _error("trigger.mode manual is not supported yet")
-    if trigger["mode"] != "auto":
-        raise _error("trigger.mode must be auto")
+    mode = trigger["mode"]
+    if mode not in ("auto", "manual"):
+        raise _error("trigger.mode must be auto or manual")
     patterns = trigger.get("ignore_paths", [])
     if not isinstance(patterns, list) or not all(
         isinstance(item, str) and item.strip() and "\n" not in item for item in patterns
     ):
         raise _error("trigger.ignore_paths must be a list of patterns")
     limits = _cost_limits(data["cost_limit_usd"]) if "cost_limit_usd" in data else {}
-    return Config("auto", tuple(patterns), limits)
+    return Config(mode, tuple(patterns), limits)
 
 
 def _cost_limits(value: Any) -> dict[str, float]:

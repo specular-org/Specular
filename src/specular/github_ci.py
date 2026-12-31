@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -26,6 +26,7 @@ from specular import (
     ci_config,
     ci_cost_limits,
     ci_init,
+    ci_request,
     ci_verdict,
     pr_comment,
     rename_check,
@@ -85,6 +86,8 @@ class Event:
     pr_number: int | None = None
     draft: bool = False
     head_ref: str | None = None
+    requested_by: str | None = None
+    action: str | None = None
 
     @classmethod
     def parse(cls, name: str, payload: dict[str, Any], environment: dict[str, str]) -> Event | None:
@@ -113,6 +116,7 @@ class Event:
                 pr_number=number,
                 draft=pr.get("draft") is True,
                 head_ref=head_ref if isinstance(head_ref, str) else None,
+                action=payload["action"],
             )
         if name == "merge_group":
             group = mapping(payload.get("merge_group"))
@@ -134,6 +138,35 @@ class Event:
         target = sha(payload.get("after") if name == "push" else environment.get("GITHUB_SHA"))
         return cls(repository, ref[len("refs/heads/") :], name, target)
 
+    @classmethod
+    def requested(
+        cls,
+        payload: dict[str, Any],
+        environment: dict[str, str],
+        requested_head: str,
+        requested_branch: str,
+        requested_by: str,
+    ) -> Event:
+        """A PR check that `specular ci --authorize` accepted; the comment event has no head or target branch."""
+        repository = mapping(payload.get("repository")).get("full_name")
+        if not isinstance(repository, str) or repository != environment.get("GITHUB_REPOSITORY"):
+            raise CIError("event repository does not match GITHUB_REPOSITORY")
+        number = mapping(payload.get("issue")).get("number")
+        if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+            raise CIError("invalid PR number")
+        return cls(repository, requested_branch, "pr", sha(requested_head), pr_number=number, requested_by=requested_by)
+
+
+@dataclass
+class CommitStatus:
+    """A commit status for the workflow's status job, which writes every status but the pending one."""
+
+    sha: str
+    state: Literal["pending", "error", "failure", "success"]
+    description: str
+    # A failure that also goes to the PR's current head, if a push made it while the check ran.
+    fails_later_head: bool = False
+
 
 class GitHubCI:
     def __init__(self, ci_dir: Path, artifact: Path, reports: Path, options: list[str]) -> None:
@@ -148,6 +181,8 @@ class GitHubCI:
         self.source = self.directory / "source"
         self.fd: int | None = None
         self.rows: list[dict[str, Any]] = []
+        # Manual mode reports a PR's result as a commit status on its head, written by another job.
+        self.commit_status: CommitStatus | None = None
 
     def validate_reports(self) -> None:
         if self.reports == self.reports.parent or self.reports.exists():
@@ -211,6 +246,7 @@ class GitHubCI:
         git(self.source, "checkout", "--quiet", "--detach", event.target)
         ci_init._directory(self.store.root, ".github-ci/attempts")
         ci_init._directory(self.store.root, ".github-ci/prs")
+        ci_init._directory(self.store.root, ".github-ci/requested")
         ci_init._directory(self.store.root, ".github-ci/comments")
 
     def _fetch_branches(self) -> None:
@@ -324,7 +360,16 @@ class GitHubCI:
         return row
 
     def check(
-        self, event: Event, commit: str, *, candidate: bool, force: bool = False, pr_base: str | None = None
+        self,
+        event: Event,
+        commit: str,
+        *,
+        candidate: bool,
+        force: bool = False,
+        reuse_only: bool = False,
+        not_run_reason: str = "manual mode",
+        requested: bool = False,
+        pr_base: str | None = None,
     ) -> int:
         current = self.store.current()
         configuration = self.configuration(current)
@@ -375,15 +420,25 @@ class GitHubCI:
                 return ci_verdict.exit_code(reused["verdict"])
         if attempt_path.exists() and not force and not superseded:
             previous = read_json(attempt_path)
-            if previous.get("complete") is not True:
+            # Asking again is a reason to retry an unfinished check, not a finished one.
+            if previous.get("complete") is not True and not requested:
                 self.rows.append(
                     self._latest_outcome({**previous, "status": f"already attempted ({previous['status']})"})
                 )
                 return 1
+            outcome = self._latest_outcome(previous)
+            if requested and outcome.get("failure") == "cost_limit" and outcome.get("resume"):
+                # Starting over would pay again for what the stopped check already did.
+                status = f"stopped at a cost limit; resume run {outcome['run_id']} with Run workflow"
+                self.rows.append({**outcome, "status": status})
+                return update_workflow.COST_LIMIT_EXIT_CODE
             if previous.get("verdict") in ("PASS", "WARNING", "FAIL"):
                 self.rows.append({**previous, "status": f"already attempted ({previous['status']})"})
                 return ci_verdict.exit_code(previous["verdict"])
             # Legacy completion receipts have no bug verdict; run a fresh check.
+        if reuse_only:
+            # Manual mode: nobody asked for this check, and no result covers it.
+            return self._not_run(replace(event, target=commit), not_run_reason)
         pr = None
         if candidate and self.use_update_workflow:
             if event.pr_number is None or pr_base is None:
@@ -591,6 +646,96 @@ class GitHubCI:
         changed = git(self.source, "diff", "--name-only", "--no-renames", "-z", base, target).split("\0")
         return ci_config.only_ignored(filter(None, changed), config.ignore_paths)
 
+    def _status_of(self, sha: str, row: dict[str, Any]) -> CommitStatus:
+        """The commit status for a check result row; not run passes."""
+        if str(row["status"]).startswith("not run:"):
+            return CommitStatus(sha, "success", str(row["status"]))
+        verdict = row.get("verdict")
+        if row.get("complete") is not True:
+            return CommitStatus(sha, "error", str(row["status"]))
+        if verdict == "FAIL":
+            return CommitStatus(sha, "failure", f"FAIL: {row['status']}")
+        return CommitStatus(sha, "success", f"{verdict}: {row['status']}")
+
+    def _pr_record(self, number: int) -> Path:
+        # The PR's latest finished requested check, so a later push keeps its failure.
+        return self.directory / "requested" / f"{number}.json"
+
+    def _requested_check(
+        self,
+        event: Event,
+        target: str,
+        base: str,
+        model_commit: str,
+        *,
+        force: bool,
+        pr_base: str,
+    ) -> int:
+        """A check that someone asked for with a PR comment; its result becomes the PR head's status."""
+        code = self.check(event, target, candidate=True, force=force, requested=True, pr_base=pr_base)
+        row = self.rows[-1]
+        notes = [f"requested by @{event.requested_by}"]
+        # Manual mode leaves main unchecked, so this check also covers the commits since the model.
+        unchecked = int(git(self.source, "rev-list", "--count", f"{model_commit}..{base}"))
+        if unchecked:
+            notes.append(f"also covers {unchecked} unchecked commit{'s' if unchecked > 1 else ''} on {event.branch}")
+        row["status"] = f"{row['status']} ({'; '.join(notes)})"
+        self.commit_status = self._status_of(event.target, row)
+        self.commit_status.fails_later_head = self.commit_status.state == "failure"
+        self._save_pr_result(event, row)
+        return code
+
+    def _save_pr_result(self, event: Event, row: dict[str, Any]) -> None:
+        """Keep the PR's latest finished check, from a request or reused for a new head."""
+        if row.get("complete") is True and event.pr_number is not None:
+            write_json(
+                self._pr_record(event.pr_number),
+                {"head": event.target, "verdict": row.get("verdict"), "run_id": row.get("run_id")},
+            )
+
+    def _not_run_reason(self, current: dict[str, Any], event: Event, config: ci_config.Config) -> str:
+        """Why a push or merge queue in manual mode is not run when no result covers it."""
+        if self._only_ignored(current["source_commit"], event.target, config):
+            return "only ignored paths changed since the current model"
+        return "manual mode"
+
+    def _manual_merge_queue(self, event: Event, current: dict[str, Any], config: ci_config.Config) -> int:
+        """A merge queue in manual mode reuses a result and reports it, or passes as not run."""
+        code = self.check(
+            event,
+            event.target,
+            candidate=True,
+            reuse_only=True,
+            not_run_reason=self._not_run_reason(current, event, config),
+        )
+        # The queue waits for the required status on its own commit.
+        self.commit_status = self._status_of(event.target, self.rows[-1])
+        return code
+
+    def _unrequested_pr(self, event: Event, target: str) -> int:
+        """A new PR head in manual mode: its status shows a result only a check produced."""
+        assert event.pr_number is not None
+        code = self.check(event, target, candidate=True, reuse_only=True, not_run_reason="no check was requested")
+        row = self.rows[-1]
+        if not str(row["status"]).startswith("not run:"):
+            self.commit_status = self._status_of(event.target, row)
+            self._save_pr_result(event, row)
+            return code
+        self.commit_status = self._unchecked_head_status(event, "comment /specular run to check")
+        return code
+
+    def _unchecked_head_status(self, event: Event, reason: str) -> CommitStatus:
+        """A PR head that no check covers passes as not run, or keeps the PR's failure."""
+        assert event.pr_number is not None
+        record = self._pr_record(event.pr_number)
+        previous = read_json(record) if record.is_file() else {}
+        # A new push does not clear a failure; only a check of this version can.
+        if previous.get("verdict") == "FAIL":
+            return CommitStatus(
+                event.target, "failure", f"FAIL on {previous['head'][:12]}; comment /specular run to check this version"
+            )
+        return CommitStatus(event.target, "success", f"not run: {reason}")
+
     def _not_run(self, event: Event, reason: str, **details: Any) -> int:
         print(f"Not run: {reason}")
         self.rows.append({"commit": event.target, "status": f"not run: {reason}", "complete": False, **details})
@@ -601,13 +746,23 @@ class GitHubCI:
             current = self.store.current()
             config = self._configuration_file(self._branch_tip(event.branch, current["source_commit"]))
             self.cost_limits = config.cost_limits
+            manual = config.mode == "manual"
             if event.kind == "pr":
-                if event.draft:
-                    return self._not_run(event, "draft")
-                # The runner fetches the PR branch when the job starts, so an
-                # event that waited behind a newer push sees the newer commit.
-                if event.head_ref and self._has_newer_commit(event.head_ref, event.target):
-                    return self._not_run(event, "a newer commit is on the PR")
+                if event.requested_by is not None and not manual:
+                    return self._not_run(event, "manual commands are off")
+                if manual:
+                    if event.requested_by is None and event.action not in {"opened", "synchronize"}:
+                        # Reopening or marking ready keeps the head, and the result already on it.
+                        return self._not_run(event, "no check was requested")
+                    # A required status must arrive even if this run stops early; a result replaces it.
+                    self.commit_status = CommitStatus(event.target, "error", "Specular CI did not finish")
+                else:
+                    if event.draft:
+                        return self._not_run(event, "draft")
+                    # The runner fetches the PR branch when the job starts, so an
+                    # event that waited behind a newer push sees the newer commit.
+                    if event.head_ref and self._has_newer_commit(event.head_ref, event.target):
+                        return self._not_run(event, "a newer commit is on the PR")
             if event.kind in {"pr", "candidate"}:
                 pr_base = None
                 if event.kind == "pr":
@@ -633,17 +788,26 @@ class GitHubCI:
                         if not conflicts:
                             raise
                         files = ", ".join(conflicts.splitlines())
-                        return self._not_run(
-                            event,
+                        reason = (
                             f"the PR does not merge cleanly into {event.branch} (conflicts in {files});"
-                            " merge or rebase it first",
-                            conflicts=conflicts.splitlines(),
+                            " merge or rebase it first"
                         )
+                        if manual:
+                            self.commit_status = self._unchecked_head_status(event, reason)
+                        return self._not_run(event, reason, conflicts=conflicts.splitlines())
                     target = git(self.source, "rev-parse", "HEAD")
+                    if event.requested_by is not None:
+                        return self._requested_check(
+                            event, target, base, current["source_commit"], force=force, pr_base=pr_base
+                        )
+                    if manual:
+                        return self._unrequested_pr(event, target)
                     if self._only_ignored(base, target, config):
                         return self._not_run(event, "only ignored paths changed")
                 else:
                     target = event.target
+                    if manual:
+                        return self._manual_merge_queue(event, current, config)
                     if self._only_ignored(current["source_commit"], target, config):
                         return self._not_run(event, "only ignored paths changed since the current model")
                 return self.check(event, target, candidate=True, force=force, pr_base=pr_base)
@@ -675,11 +839,34 @@ class GitHubCI:
                     return ci_verdict.exit_code(current.get("verdict"))
             # Skipped changes stay in the diff from the current model, so the
             # next check that runs covers them.
+            if event.kind == "push" and manual:
+                # A requested check's result is reused first, so the model advances.
+                return self.check(
+                    event,
+                    target,
+                    candidate=False,
+                    reuse_only=True,
+                    not_run_reason=self._not_run_reason(current, replace(event, target=target), config),
+                )
             if event.kind == "push" and self._only_ignored(current["source_commit"], target, config):
                 return self._not_run(event, "only ignored paths changed since the current model")
             # The incremental runner diffs from the last completed snapshot to
             # this target, including all intervening net changes in one run.
             return self.check(event, target, candidate=False, force=force)
+
+    def write_status_outputs(self) -> None:
+        """Hand the commit status to the workflow's status job; the check job itself has no token to write it."""
+        output = os.environ.get("GITHUB_OUTPUT")
+        if self.commit_status is None or not output:
+            return
+        with Path(output).open("a") as stream:
+            for key, value in (
+                ("sha", self.commit_status.sha),
+                ("state", self.commit_status.state),
+                ("description", " ".join(self.commit_status.description.split())[:140]),
+                ("fails_later_head", str(self.commit_status.fails_later_head).lower()),
+            ):
+                stream.write(f"status_{key}={value}\n")
 
     def report(self, error: str | None = None) -> None:
         self.reports.mkdir(parents=True, exist_ok=False)
@@ -829,27 +1016,74 @@ class GitHubCI:
             stream.write(f"comment<<{delimiter}\n{text}\n{delimiter}\n")
 
 
+def _append(variable: str, text: str) -> None:
+    path = os.environ.get(variable)
+    if path:
+        with Path(path).open("a") as stream:
+            stream.write(text)
+
+
+def authorize_comment(event_name: str | None, event_path: Path | None, branch: str | None) -> int:
+    """The workflow's authorize job: it has a read-only token and no checkout, and starts no check."""
+    try:
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        repository = os.environ.get("GITHUB_REPOSITORY")
+        if event_name != "issue_comment" or event_path is None:
+            raise ValueError("--authorize handles an issue_comment event")
+        if not token or not repository:
+            raise ValueError("--authorize needs GH_TOKEN and GITHUB_REPOSITORY")
+        if not branch:
+            raise ValueError("--authorize needs --branch, the branch that Specular CI checks")
+        result = ci_request.authorize(read_json(event_path), repository, branch, ci_request.github_get(token))
+    except (OSError, ValueError, CIError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        _append("GITHUB_STEP_SUMMARY", f"# Specular CI\n\nError: {html.escape(str(error))}\n")
+        return 1
+    if isinstance(result, str):
+        print(f"Not run: {result}")
+        _append("GITHUB_STEP_SUMMARY", f"# Specular CI\n\nNot run: {html.escape(result)}\n")
+        return 0
+    print(f"Check requested by @{result.requested_by} at {result.head}")
+    _append("GITHUB_OUTPUT", f"head={result.head}\nbranch={result.branch}\nrequested_by={result.requested_by}\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     rename_check.exit_on_legacy_settings()
     exit_on_invalid_switches()
     parser = argparse.ArgumentParser(
         prog="specular ci", description="Handle a GitHub event using the incremental CI workflow"
     )
-    parser.add_argument("--ci-dir", required=True, type=Path)
-    parser.add_argument("--artifact", required=True, type=Path)
-    parser.add_argument("--reports-dir", required=True, type=Path)
+    parser.add_argument("--ci-dir", type=Path)
+    parser.add_argument("--artifact", type=Path)
+    parser.add_argument("--reports-dir", type=Path)
     parser.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME"))
     parser.add_argument("--event-path", type=Path, default=os.environ.get("GITHUB_EVENT_PATH"))
     parser.add_argument("--force", action="store_true", help="Explicitly rerun a manual task")
-    parser.add_argument("--branch", help="Target branch for scheduled or manual checks")
+    parser.add_argument(
+        "--branch",
+        help="The branch Specular CI checks: of a scheduled or Run workflow check, or that a comment's PR must target",
+    )
     parser.add_argument("--revision", help="Specific revision on the branch for a manual dispatch")
     parser.add_argument("--resume-run-id", help="Resume a saved GitHub check by its Specular run ID (manual dispatch)")
+    parser.add_argument(
+        "--authorize",
+        action="store_true",
+        help="Decide whether a PR comment asks for a check (with GH_TOKEN); write the request to GITHUB_OUTPUT",
+    )
+    parser.add_argument("--requested-head", help="PR head that `--authorize` accepted for a comment event")
+    parser.add_argument("--requested-branch", help="Target branch of that PR")
+    parser.add_argument("--requested-by", help="GitHub user who asked for the check")
     parser.add_argument("--cost-limit", help="New cost limit in USD for the resumed check, or none")
     args, options = parser.parse_known_args(argv)
+    if args.authorize:
+        return authorize_comment(args.event_name, args.event_path, args.branch)
+    if args.ci_dir is None or args.artifact is None or args.reports_dir is None:
+        parser.error("--ci-dir, --artifact and --reports-dir are required")
     runner = GitHubCI(args.ci_dir, args.artifact, args.reports_dir, options)
     error: str | None = None
     code = 1
-    event = None
+    event: Event | None = None
     report_safe = False
     try:
         runner.validate_reports()
@@ -857,7 +1091,18 @@ def main(argv: list[str] | None = None) -> int:
         if not args.event_name or args.event_path is None:
             raise CIError("GITHUB_EVENT_NAME and GITHUB_EVENT_PATH are required")
         payload = read_json(args.event_path)
-        event = Event.parse(args.event_name, payload, dict(os.environ))
+        requested = (args.requested_head, args.requested_branch, args.requested_by)
+        if args.event_name == "issue_comment":
+            if not all(requested):
+                raise CIError("a comment event needs --requested-head, --requested-branch and --requested-by")
+            assert args.requested_head and args.requested_branch and args.requested_by
+            event = Event.requested(
+                payload, dict(os.environ), args.requested_head, args.requested_branch, args.requested_by
+            )
+        elif any(requested):
+            raise CIError("--requested-head, --requested-branch and --requested-by are only for a comment event")
+        else:
+            event = Event.parse(args.event_name, payload, dict(os.environ))
         if args.branch and event is not None:
             if args.event_name not in {"schedule", "workflow_dispatch"} and args.branch != event.branch:
                 raise CIError("configured branch does not match the source event")
@@ -895,6 +1140,7 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, CIError) as exc:
             print(f"ERROR: could not publish CI report: {exc}", file=sys.stderr)
             code = 1
+        runner.write_status_outputs()
         try:
             runner.comment(event)
         except (OSError, ValueError, CIError) as exc:
