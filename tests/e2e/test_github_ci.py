@@ -997,9 +997,10 @@ class GitHubEvents(unittest.TestCase):
         self.fixture.change_source(text)
         self.fixture.git("checkout", "-q", "trunk")
 
-    def unrequested_status(self, **kwargs: Any) -> dict[str, str]:
+    def unrequested_status(self, *options: str, **kwargs: Any) -> dict[str, str]:
         outputs = self.fixture.work / f"outputs-{secrets.token_hex(4)}"
-        result, _ = self.open_pr(extra_env={"GITHUB_OUTPUT": str(outputs)}, **kwargs)
+        environment = {**kwargs.pop("extra_env", {}), "GITHUB_OUTPUT": str(outputs)}
+        result, _ = self.open_pr(*options, extra_env=environment, **kwargs)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return self.status(outputs)
 
@@ -1824,6 +1825,57 @@ class GitHubEvents(unittest.TestCase):
         self.control("tlc-timeout", None)
         _, reports = self.workflow_push(environment)
         self.assertNotIn("inherited PR result", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 2)
+
+    def reported_manual_bug(self, environment: dict[str, str]) -> str:
+        self.manual()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        failed, _, _ = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        report = json.loads((self.fixture.latest() / "workflow/ci-bugs.json").read_text())
+        return str(report["bugs"][0]["id"])
+
+    def test_ignore_after_timeout_does_not_fail_a_later_unchecked_push(self) -> None:
+        environment = self.workflow()
+        self.control("tlc-timeout")
+        bug = self.reported_manual_bug(environment)
+        ignored, _, output = self.ignore_comment(environment, bug)
+        self.assertEqual(ignored.returncode, 1, ignored.stderr)
+        self.assertIn("status_description=INCOMPLETE", output)
+        self.push_to_feature("Later change\n")
+        status = self.unrequested_status("--workflow", extra_env=environment)
+        self.assertEqual(status["status_state"], "success")
+        self.assertEqual(status["status_description"], "not run: comment /specular run to check")
+        self.assertEqual(len(self.workflow_calls()), 1)
+
+    def test_preflight_rejection_preserves_feedback_on_the_reused_check(self) -> None:
+        environment = self.workflow()
+        bug = self.reported_manual_bug(environment)
+        missing = {**environment, "TLA2TOOLS": str(self.fixture.work / "missing.jar")}
+        rejected, reports, _ = self.comment("--workflow", extra_env=missing, model="other")
+        self.assertEqual(rejected.returncode, 1, rejected.stderr)
+        self.assertIn("TLA2TOOLS", self.summary(reports))
+        reused, reports, _ = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(reused.returncode, 2, reused.stderr)
+        self.assertIn("reused candidate result", self.summary_row(reports))
+        ignored, _, output = self.ignore_comment(environment, bug)
+        self.assertEqual(ignored.returncode, 0, ignored.stderr)
+        self.assertIn("status_description=PASS", output)
+        self.assertEqual(len(self.workflow_calls()), 1)
+
+    def test_unfinished_recheck_blocks_old_feedback_but_keeps_the_pr_failure(self) -> None:
+        environment = self.workflow()
+        bug = self.reported_manual_bug(environment)
+        self.control("fail")
+        unfinished, _, _ = self.comment("--workflow", extra_env=environment, model="other")
+        self.assertEqual(unfinished.returncode, 1, unfinished.stderr)
+        rejected, _, output = self.ignore_comment(environment, bug)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(output, "")
+        self.push_to_feature("Later change\n")
+        status = self.unrequested_status("--workflow", extra_env=environment)
+        self.assertEqual(status["status_state"], "failure")
         self.assertEqual(len(self.workflow_calls()), 2)
 
     def test_auto_recheck_after_ignore_reports_failure_on_the_same_head(self) -> None:

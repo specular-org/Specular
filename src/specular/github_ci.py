@@ -158,6 +158,14 @@ class Event:
         return cls(repository, requested_branch, "pr", sha(requested_head), pr_number=number, requested_by=requested_by)
 
 
+@dataclass(frozen=True)
+class PRCheck:
+    number: int
+    base: str
+    head: str
+    tree: str
+
+
 @dataclass
 class CommitStatus:
     """A commit status for the workflow's status job, which writes every status but the pending one."""
@@ -419,14 +427,13 @@ class GitHubCI:
         return self.directory / "attempts" / f"{result_key(identity, '', '')}.json"
 
     def _invoke(
-        self, *, candidate: bool, resume_run_id: str | None, cost_limit: str | None, pr: tuple[int, str] | None
+        self, *, candidate: bool, resume_run_id: str | None, cost_limit: str | None, pr: PRCheck | None
     ) -> tuple[int, dict[str, Any]]:
         arguments = ["--incremental", f"--ci-dir={self.store.root}"]
         if candidate:
             arguments.append("--ci-candidate")
         if pr is not None:
-            number, base = pr
-            arguments += [f"--ci-pr-number={number}", f"--ci-pr-base={base}"]
+            arguments += [f"--ci-pr-number={pr.number}", f"--ci-pr-base={pr.base}"]
         if resume_run_id is not None:
             arguments.append(f"--run-id={resume_run_id}")
         else:
@@ -569,15 +576,12 @@ class GitHubCI:
             if event.pr_number is None or pr_base is None:
                 # The bug history keeps a PR's findings apart until its merge; a merge queue group has no single PR.
                 return self._not_run(event, "the update workflow does not check merge queue groups")
-            pr = (event.pr_number, pr_base)
-            write_json(
-                self._pr_checked_tree_path(event.pr_number), {"tree": tree, "head": event.target, "base": pr_base}
-            )
+            pr = PRCheck(event.pr_number, base=pr_base, head=event.target, tree=tree)
         code = self._run_check(
             commit, candidate=candidate, configuration=configuration, attempt_path=attempt_path, pr=pr
         )
         if pr is not None:
-            self._record_review(pr[0], self.rows[-1])
+            self._record_review(pr.number, self.rows[-1])
         return code
 
     def resume(self, event: Event, run_id: str, cost_limit: str | None = None) -> int:
@@ -666,7 +670,7 @@ class GitHubCI:
         configuration: str | None = None,
         attempt_path: Path | None = None,
         resume_run_id: str | None = None,
-        pr: tuple[int, str] | None = None,
+        pr: PRCheck | None = None,
     ) -> int:
         result = {"commit": commit, "status": "incomplete", "complete": False}
         with contextlib.ExitStack() as stack:
@@ -697,6 +701,11 @@ class GitHubCI:
                 if pipeline.use_update_workflow:
                     update_workflow.preflight()
                 write_json(attempt_path, result)
+                # A refused start must not invalidate feedback on the last completed check.
+                if pr is not None:
+                    write_json(
+                        self._pr_checked_tree_path(pr.number), {"tree": pr.tree, "head": pr.head, "base": pr.base}
+                    )
             cost_limit = str(round(limit, 6)) if limit is not None else None
             if cost_limit is None and run is not None and (run / "workflow").is_dir():
                 cost_limit = "none"  # The run would keep its earlier limit.
@@ -824,12 +833,15 @@ class GitHubCI:
         return code
 
     def _save_pr_result(self, event: Event, row: dict[str, Any]) -> None:
-        """Keep the PR's latest finished check, from a request or reused for a new head."""
-        if row.get("complete") is True and event.pr_number is not None:
-            write_json(
-                self._pr_record(event.pr_number),
-                {"head": event.target, "verdict": row.get("verdict"), "run_id": row.get("run_id")},
-            )
+        """Keep the last finished check and any later dismissal on that check."""
+        if event.pr_number is None:
+            return
+        path = self._pr_record(event.pr_number)
+        if row.get("complete") is not True:
+            # Ignoring the last bug can expose a TLC timeout. An unrelated incomplete run cannot clear a failure.
+            if not row.get("ignored") or not path.is_file() or read_json(path).get("run_id") != row["run_id"]:
+                return
+        write_json(path, {"head": event.target, "verdict": row.get("verdict"), "run_id": row.get("run_id")})
 
     def _not_run_reason(self, current: dict[str, Any], event: Event, config: ci_config.Config) -> str:
         """Why a push or merge queue in manual mode is not run when no result covers it."""
