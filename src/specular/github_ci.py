@@ -15,7 +15,7 @@ import stat
 import sys
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -167,6 +167,9 @@ class CommitStatus:
     description: str
     # A failure that also goes to the PR's current head, if a push made it while the check ran.
     fails_later_head: bool = False
+    base: str | None = None
+    # Captured under the CI lock. GitHub may publish these results out of order.
+    result_time: int = field(default_factory=time.time_ns)
 
 
 class GitHubCI:
@@ -311,13 +314,10 @@ class GitHubCI:
             return
         path = self._pr_checked_tree_path(event.pr_number)
         review = read_json(path)
-        if (
-            review.get("run_id") == run_id
-            and review.get("base") == base
-            and review.get("head") != event.target
-            and review.get("attempt")
-        ):
-            write_json(path, {**review, "head": event.target, "reviewed_at": time.time()})
+        if review.get("run_id") != run_id or not review.get("attempt") or not base:
+            return
+        if review.get("head") != event.target or review.get("base") != base:
+            write_json(path, {**review, "head": event.target, "base": base, "reviewed_at": time.time()})
 
     def ignore(self, event: Event, base: str, payload: dict[str, Any]) -> int:
         """Apply feedback to a saved PR check without touching the source checkout."""
@@ -354,8 +354,13 @@ class GitHubCI:
             revisions = mapping(inputs.get("revisions"))
             output = self.store.path(f"runs/{run_id}/workflow")
             ci = mapping(update_workflow.load(output).get("ci"))
-            if not (
-                receipt.get("run_id") == run_id and receipt.get("complete") is True and receipt.get("candidate") is True
+            reviewed_incomplete = (
+                receipt.get("feedback") == review["attempt"] and receipt.get("verdict") == "INCOMPLETE"
+            )
+            if (
+                receipt.get("run_id") != run_id
+                or receipt.get("candidate") is not True
+                or (receipt.get("complete") is not True and not reviewed_incomplete)
             ):
                 raise CIError("Feedback requires a finished PR check.")
             if (
@@ -376,19 +381,24 @@ class GitHubCI:
             work = self.store.path(f"runs/{run_id}/{target}/.specular-output")
             verdict = update_workflow.ignore(output, review["attempt"], bug, event.requested_by, reason)
             update_workflow.write_report(output, update_workflow.load(output), work)
-            write_json(run / "ci-result.json", {**receipt, "verdict": verdict, "feedback": review["attempt"]})
+            complete = verdict != "INCOMPLETE"
+            receipt.update(complete=complete, verdict=verdict, feedback=review["attempt"])
+            if not complete:
+                receipt.update(failure="incomplete", exit_code=1, resume=None)
+            write_json(run / "ci-result.json", receipt)
             row = {
                 "commit": event.target,
                 "status": f"ignored {bug}",
                 "ignored": bug,
-                "complete": True,
+                "complete": complete,
                 "verdict": verdict,
                 "run_id": run_id,
             }
             self._save_pr_result(event, row)
             self.rows.append(row)
             self.commit_status = self._status_of(event.target, row)
-            return ci_verdict.exit_code(verdict)
+            self.commit_status.base = base
+            return ci_verdict.exit_code(verdict) if complete else 1
 
     def _attempt_path(self, event: Event, commit: str, configuration: str | None) -> Path:
         # Do not automatically retry a failed task. Native resume can supply a
@@ -483,7 +493,14 @@ class GitHubCI:
         superseded = False
         if history_pr is not None:
             checked = self._pr_checked_tree_path(history_pr)
-            superseded = not checked.is_file() or read_json(checked).get("tree") != tree
+            review = read_json(checked) if checked.is_file() else {}
+            superseded = review.get("tree") != tree
+            # A different target can produce the same merge tree. Only rebind
+            # feedback if the files on the target itself are also unchanged.
+            if not superseded and pr_base and review.get("base") != pr_base:
+                superseded = not review.get("base") or git(
+                    self.source, "rev-parse", f"{review['base']}^{{tree}}"
+                ) != git(self.source, "rev-parse", f"{pr_base}^{{tree}}")
         # A native resume can publish a result after this event recorded a
         # failure. Reconcile validated publications before consulting attempts.
         if candidate and not force and not superseded and configuration is not None:
@@ -522,6 +539,10 @@ class GitHubCI:
                 return ci_verdict.exit_code(reused["verdict"])
         if attempt_path.exists() and not force and not superseded:
             previous = read_json(attempt_path)
+            if history_pr is not None and previous.get("run_id") and previous.get("verdict") in ci_verdict.VERDICTS:
+                previous["verdict"] = reviewed_verdict(self.store, previous["run_id"], previous["verdict"])
+                if previous["verdict"] == "INCOMPLETE":
+                    previous.update(complete=False, status="incomplete", exit_code=1)
             # Asking again is a reason to retry an unfinished check, not a finished one.
             if previous.get("complete") is not True and not requested:
                 self.rows.append(
@@ -536,7 +557,6 @@ class GitHubCI:
                 return update_workflow.COST_LIMIT_EXIT_CODE
             if previous.get("verdict") in ("PASS", "WARNING", "FAIL"):
                 if history_pr is not None and previous.get("run_id"):
-                    previous["verdict"] = reviewed_verdict(self.store, previous["run_id"], previous["verdict"])
                     self._reused_review(event, previous["run_id"], pr_base)
                 self.rows.append({**previous, "status": f"already attempted ({previous['status']})"})
                 return ci_verdict.exit_code(previous["verdict"])
@@ -765,6 +785,8 @@ class GitHubCI:
         if str(row["status"]).startswith("not run:"):
             return CommitStatus(sha, "success", str(row["status"]))
         verdict = row.get("verdict")
+        if verdict == "INCOMPLETE":
+            return CommitStatus(sha, "error", f"INCOMPLETE: {row['status']}")
         if row.get("complete") is not True:
             return CommitStatus(sha, "error", str(row["status"]))
         if verdict == "FAIL":
@@ -929,6 +951,7 @@ class GitHubCI:
                 code = self.check(event, target, candidate=True, force=force, pr_base=pr_base)
                 if event.kind == "pr" and self.use_update_workflow:
                     self.commit_status = self._status_of(event.target, self.rows[-1])
+                    self.commit_status.base = pr_base
                 return code
             target = event.target
             if event.kind in {"schedule", "workflow_dispatch"}:
@@ -986,6 +1009,8 @@ class GitHubCI:
                 ("fails_later_head", str(self.commit_status.fails_later_head).lower()),
             ):
                 stream.write(f"status_{key}={value}\n")
+            if self.commit_status.base:
+                stream.write(f"status_base={self.commit_status.base}\nstatus_time={self.commit_status.result_time}\n")
 
     def report(self, error: str | None = None) -> None:
         self.reports.mkdir(parents=True, exist_ok=False)

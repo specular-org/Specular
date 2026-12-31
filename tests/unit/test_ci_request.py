@@ -122,14 +122,31 @@ def test_feedback_refuses_closed_pr() -> None:
     assert result == "PR 7 is closed"
 
 
-@pytest.mark.parametrize("live", ["open head base", "open head newer", "open newer base", "closed head base"])
-def test_feedback_status_only_goes_to_the_reviewed_open_pr(live: str) -> None:
+@pytest.mark.parametrize(
+    ("event", "base", "live", "previous", "post"),
+    [
+        ("issue_comment", "base", "open head base", "", True),
+        ("issue_comment", "base", "open head newer", "", False),
+        ("issue_comment", "base", "open newer base", "", False),
+        ("issue_comment", "base", "closed head base", "", False),
+        ("pull_request_target", "base", "open head base", "success PASS: ignored", True),
+        ("pull_request_target", "base", "open head base", "run?specular_result=100", True),
+        ("pull_request_target", "base", "open head base", "run?specular_result=200", False),
+        ("pull_request_target", "base", "open head newer", "success PASS: ignored", False),
+        ("pull_request_target", "base", "open head base", "run?specular_result=300", False),
+        ("issue_comment", "base", "open head base", "run?specular_result=300", False),
+        ("pull_request_target", "", "", "failure FAIL: checked", False),
+        ("pull_request_target", "", "", "", True),
+    ],
+)
+def test_only_current_results_replace_the_status(event: str, base: str, live: str, previous: str, post: bool) -> None:
     job = yaml.safe_load((Path(__file__).parents[2] / "examples/ci/specular-ci.yml").read_text())["jobs"]["status"]
     (step,) = job["steps"]
     script = """
     gh() {
       case "$2" in
         repos/example/project/pulls/7) echo "$LIVE" ;;
+        repos/example/project/commits/head/statuses*) echo "$PREVIOUS" ;;
         repos/example/project/statuses/head) echo "$@" >&2 ;;
         *) exit 1 ;;
       esac
@@ -138,16 +155,20 @@ def test_feedback_status_only_goes_to_the_reviewed_open_pr(live: str) -> None:
     env = {
         **dict.fromkeys(step["env"], ""),
         "GITHUB_REPOSITORY": REPOSITORY,
-        "GITHUB_EVENT_NAME": "issue_comment",
+        "GITHUB_EVENT_NAME": event,
         "PR": "7",
         "SHA": "head",
-        "FEEDBACK_BASE": "base",
-        "STATE": "success",
+        "CHECKED_BASE": base,
+        "RESULT_TIME": "200",
+        "PREVIOUS": previous,
+        "STATE": "failure" if event == "pull_request_target" and base else "success",
         "LIVE": live,
     }
     result = subprocess.run(["bash", "-ec", script + step["run"]], env=env, capture_output=True, text=True, check=True)
-    if live == "open head base":
-        assert "statuses/head" in result.stderr and "state=success" in result.stderr
+    if post:
+        assert "statuses/head" in result.stderr and f"state={env['STATE']}" in result.stderr
+        if base:
+            assert "?specular_result=200" in result.stderr
     else:
         assert not result.stderr
 

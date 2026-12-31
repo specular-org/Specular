@@ -235,13 +235,11 @@ def ignore(output: Path, attempt: str, bug: str, actor: str, reason: str) -> str
         f"--attempt={attempt}",
     ]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    # argparse errors and an accepted dismissal with open issues both exit with 2.
+    # A dismissal can expose an unfinished TLC check. Like other non-PASS
+    # results it exits with 2, so verify the receipt as well as the exit code.
     value = verdict(output)
-    if (
-        value not in {"PASS", "WARNING", "FAIL"}
-        or result.returncode != (0 if value == "PASS" else 2)
-        or result.stdout.strip() != f"{value} {output / 'ci-bugs.json'}"
-    ):
+    expected = f"{value} {output / 'ci-bugs.json'}"
+    if result.returncode != (0 if value == "PASS" else 2) or result.stdout.strip() != expected:
         raise CIError(
             result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "could not ignore the finding"
         )

@@ -1481,7 +1481,8 @@ class GitHubEvents(unittest.TestCase):
             "report = (control / 'report').read_text() if (control / 'report').exists() else '{\"bugs\": []}'\n"
             "incomplete = (control / 'incomplete').exists()\n"
             "state['checks'] = {'sany-Update': 'failed' if incomplete else 'completed'}\n"
-            "result = bug_records.publish(run, state['ci'], bug_records.parse(report), review=bool(review), incomplete=incomplete)\n"
+            "result = bug_records.publish(run, state['ci'], bug_records.parse(report), review=bool(review),\n"
+            "                             incomplete=incomplete, tlc_incomplete=(control / 'tlc-timeout').exists())\n"
             "finish('completed', 0) if result['verdict'] == 'PASS' else finish('needs_review', 2)\n"
         )
         return {"SPECULAR_WORKFLOW_RUN": str(script), "PATH": f"{control}{os.pathsep}{os.environ['PATH']}"}
@@ -1748,6 +1749,106 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(merged.returncode, 0, merged.stderr)
         self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
         self.assertEqual(len(self.workflow_calls()), 1)
+
+    def test_feedback_after_empty_target_commit_requires_a_new_comment(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        self.assertEqual(self.open_pr("--workflow", extra_env=environment)[0].returncode, 2)
+        run = self.fixture.latest()
+        bug = json.loads((run / "workflow/ci-bugs.json").read_text())["bugs"][0]["id"]
+        record = self.ci / ".github-ci/prs/7.json"
+        before = json.loads(record.read_text())
+        self.fixture.git("commit", "-q", "--allow-empty", "-m", "Same target files")
+        rejected, _, _ = self.ignore_comment(environment, bug)
+        self.assertNotEqual(rejected.returncode, 0)
+        reused, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(reused.returncode, 2, reused.stderr)
+        self.assertIn("reused candidate result", self.summary_row(reports))
+        self.assertGreater(json.loads(record.read_text())["reviewed_at"], before["reviewed_at"])
+        stale_comments: list[dict[str, Any]] = [{"base": "trunk^"}, {"created": "2020-01-01T00:00:00Z"}]
+        for stale in stale_comments:
+            rejected, _, output = self.ignore_comment(environment, bug, **stale)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertEqual(output, "")
+        accepted, _, output = self.ignore_comment(environment, bug)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("status_state=success", output)
+        self.assertEqual(len(self.workflow_calls()), 1)
+
+    def test_changed_target_tree_cannot_rebind_feedback_even_if_the_merge_tree_matches(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        self.fixture.git("checkout", "-q", "feature")
+        (self.source / "shared.txt").write_text("shared change\n")
+        self.fixture.commit("Change on PR")
+        self.fixture.git("checkout", "-q", "trunk")
+        self.assertEqual(self.open_pr("--workflow", extra_env=environment)[0].returncode, 2)
+        first = self.workflow_history()[-1]
+        (self.source / "shared.txt").write_text("shared change\n")
+        self.fixture.commit("Same change on target")
+        self.assertEqual(self.open_pr("--workflow", extra_env=environment)[0].returncode, 2)
+        latest = self.workflow_history()[-1]
+        self.assertEqual(latest["revision"], first["revision"])
+        self.assertNotEqual(latest["pr-base"], first["pr-base"])
+        self.assertEqual(len(self.workflow_calls()), 2)
+
+    def test_ignore_after_tlc_timeout_keeps_the_check_incomplete(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.control("tlc-timeout")
+        self.prepare_pr()
+        self.assertEqual(self.open_pr("--workflow", extra_env=environment)[0].returncode, 2)
+        run = self.fixture.latest()
+        bug = json.loads((run / "workflow/ci-bugs.json").read_text())["bugs"][0]["id"]
+        for _ in range(2):  # Retrying the same comment must not lose the decision or turn the check green.
+            result, reports, output = self.ignore_comment(environment, bug)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("status_state=error", output)
+            self.assertIn("### Specular CI: Incomplete", output)
+            self.assertIn(f"Ignored `{bug}`", output)
+            receipt = json.loads((reports / run.name / "ci-result.json").read_text())
+            self.assertFalse(receipt["complete"])
+            self.assertEqual(receipt["verdict"], "INCOMPLETE")
+            self.assertIn("| INCOMPLETE |", self.summary_row(reports))
+            report = (reports / run.name / "ci-report.md").read_text()
+            self.assertIn("TLC did not finish", report)
+            self.assertEqual(report.count(f"Ignored {bug} by dev"), 1)
+        repeated, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(repeated.returncode, 1, repeated.stderr)
+        self.assertIn("| INCOMPLETE |", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 1)
+        self.squash()
+        self.control("report", '{"bugs": []}')
+        self.control("tlc-timeout", None)
+        _, reports = self.workflow_push(environment)
+        self.assertNotIn("inherited PR result", self.summary_row(reports))
+        self.assertEqual(len(self.workflow_calls()), 2)
+
+    def test_auto_recheck_after_ignore_reports_failure_on_the_same_head(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        self.assertEqual(self.open_pr("--workflow", extra_env=environment)[0].returncode, 2)
+        run = self.fixture.latest()
+        bug = json.loads((run / "workflow/ci-bugs.json").read_text())["bugs"][0]["id"]
+        ignored, _, output = self.ignore_comment(environment, bug)
+        self.assertEqual(ignored.returncode, 0, ignored.stderr)
+        self.assertIn("status_state=success", output)
+        (self.source / "other.txt").write_text("different target\n")
+        self.fixture.commit("Update target")
+        self.control("report", REPRODUCED.replace("lease.renew:stale", "lease.retry"))
+        outputs = self.fixture.work / "fresh-status"
+        failed, _ = self.open_pr("--workflow", extra_env={**environment, "GITHUB_OUTPUT": str(outputs)})
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        status = self.status(outputs)
+        self.assertEqual(status["status_sha"], self.fixture.git("rev-parse", "feature"))
+        self.assertEqual(status["status_state"], "failure")
+        self.assertEqual(status["status_base"], self.fixture.git("rev-parse", "trunk"))
+        ignored_time = re.search(r"^status_time=(\d+)$", output, re.MULTILINE)
+        assert ignored_time is not None
+        self.assertGreater(int(status["status_time"]), int(ignored_time[1]))
 
     def test_ignore_rejects_stale_feedback_and_preserves_other_findings_and_review_notes(self) -> None:
         environment = self.workflow()

@@ -47,11 +47,12 @@ def reviewed_verdict(store: CIStore, run_id: str, original: str, *, snapshot: st
         receipt.get("feedback")
         and receipt.get("run_id") == run_id
         and receipt.get("candidate") is True
-        and receipt.get("complete") is True
         and (snapshot is None or receipt.get("snapshot") == snapshot)
-        and receipt.get("verdict") in ("FAIL", "WARNING", "PASS")
     ):
-        return str(receipt["verdict"])
+        if receipt.get("complete") is False and receipt.get("verdict") == "INCOMPLETE":
+            return "INCOMPLETE"
+        if receipt.get("complete") is True and receipt.get("verdict") in ("FAIL", "WARNING", "PASS"):
+            return str(receipt["verdict"])
     return original
 
 
@@ -73,6 +74,8 @@ def candidate_for(store: CIStore, current: dict[str, Any], tree: str, configurat
         candidate["verdict"] = reviewed_verdict(
             store, candidate["run_id"], candidate["verdict"], snapshot=candidate["token"]
         )
+        if candidate["verdict"] == "INCOMPLETE":
+            return None  # A dismissal cannot make an unfinished check safe to inherit.
     return candidate
 
 

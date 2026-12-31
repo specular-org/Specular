@@ -96,6 +96,8 @@ def _findings(run: Path | None, verdict: str) -> Iterable[str]:
 
 
 def _why_incomplete(row: dict[str, Any]) -> str:
+    if row.get("verdict") == "INCOMPLETE":
+        return "TLC did not finish. Ignoring a finding does not complete the check."
     failure, reason = row.get("failure"), str(row.get("reason"))
     period, _, not_started = reason.partition(", ")
     if failure == "cost_limit":

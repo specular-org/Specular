@@ -97,6 +97,8 @@ jobs:
     timeout-minutes: 1440
     outputs:
       status_sha: ${{ steps.check.outputs.status_sha }}
+      status_base: ${{ steps.check.outputs.status_base }}
+      status_time: ${{ steps.check.outputs.status_time }}
       status_state: ${{ steps.check.outputs.status_state }}
       status_description: ${{ steps.check.outputs.status_description }}
       status_fails_later_head: ${{ steps.check.outputs.status_fails_later_head }}
@@ -186,6 +188,9 @@ jobs:
   # was handled before the failure was known.
   status:
     needs: [check, authorize]
+    concurrency:
+      group: specular-status-${{ needs.check.outputs.status_sha || github.event.pull_request.head.sha || github.run_id }}
+      queue: max
     if: >-
       !cancelled() && (needs.check.outputs.status_sha != '' || (
       github.event_name == 'pull_request_target' &&
@@ -197,8 +202,9 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.issue.number }}
-          FEEDBACK_BASE: ${{ needs.authorize.outputs.feedback_base }}
+          PR: ${{ github.event.issue.number || github.event.pull_request.number }}
+          CHECKED_BASE: ${{ needs.check.outputs.status_base }}
+          RESULT_TIME: ${{ needs.check.outputs.status_time }}
           SHA: ${{ needs.check.outputs.status_sha || github.event.pull_request.head.sha }}
           STATE: ${{ needs.check.outputs.status_state || 'success' }}
           DESCRIPTION: "${{ needs.check.outputs.status_description || 'not run: PRs from forks are not checked' }}"
@@ -215,11 +221,19 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/commits/$1/statuses?per_page=100" \
               --jq '.[] | select(.context == "Specular CI") | "\(.state) \(.description)"' | head -n 1
           }
-          if [[ -n "$FEEDBACK_BASE" ]]; then
+          if [[ -n "$CHECKED_BASE" ]]; then
             live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.state, .head.sha, .base.sha] | join(" ")')
-            [[ "$live" == "open $SHA $FEEDBACK_BASE" ]] || exit 0
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == issue_comment || -z "$(latest "$SHA")" ]]; then
+            [[ "$live" == "open $SHA $CHECKED_BASE" ]] || exit 0
+            # A recheck can replace an earlier result on the same head. Order by
+            # when Specular saved the result, not when the status job started.
+            previous=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/statuses?per_page=100" \
+              --jq '[.[] | select(.context == "Specular CI")][0].target_url // ""')
+            if [[ "$previous" =~ [?]specular_result=([0-9]+)$ ]] && (( BASH_REMATCH[1] >= RESULT_TIME )); then
+              exit 0
+            fi
+            RUN_URL+="?specular_result=$RESULT_TIME"
+            post "$SHA" "$STATE" "$DESCRIPTION"
+          elif [[ "$GITHUB_EVENT_NAME" == issue_comment || -z "$(latest "$SHA")" ]]; then
             post "$SHA" "$STATE" "$DESCRIPTION"
           fi
           if [[ "$FAILS_LATER_HEAD" == true && -n "$PR" ]]; then
