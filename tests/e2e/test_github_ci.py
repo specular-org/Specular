@@ -1858,7 +1858,7 @@ class GitHubEvents(unittest.TestCase):
         self.control("report", json.dumps(report))
         self.control("review", "yes")
         self.prepare_pr()
-        failed, _, _ = self.comment("--workflow", extra_env=environment)
+        failed, _, checked = self.comment("--workflow", extra_env=environment)
         self.assertEqual(failed.returncode, 2, failed.stderr)
         path = self.fixture.latest() / "workflow/ci-bugs.json"
         before = path.read_text()
@@ -1871,6 +1871,9 @@ class GitHubEvents(unittest.TestCase):
         result, _, output = self.ignore_comment(environment, first)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("status_state=failure", output)
+        ignored = re.search(r"^status_time=(\d+)$", output, re.MULTILINE)
+        assert ignored is not None
+        self.assertLess(int(checked["status_time"]), int(ignored[1]))
         self.assertIn(second, output)
         result, _, output = self.ignore_comment(environment, second)
         self.assertEqual(result.returncode, 0, result.stderr)

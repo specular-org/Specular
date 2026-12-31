@@ -135,6 +135,10 @@ def test_feedback_refuses_closed_pr() -> None:
         ("pull_request_target", "base", "open head newer", "success PASS: ignored", False),
         ("pull_request_target", "base", "open head base", "run?specular_result=300", False),
         ("issue_comment", "base", "open head base", "run?specular_result=300", False),
+        # A requested check still resolves its pending status if the PR has moved,
+        # but must not overwrite a later dismissal on the same commit.
+        ("issue_comment", "base", "", "run?specular_result=300", False),
+        ("issue_comment", "base", "", "pending Specular CI is checking", True),
         ("pull_request_target", "", "", "failure FAIL: checked", False),
         ("pull_request_target", "", "", "", True),
     ],
@@ -159,6 +163,7 @@ def test_only_current_results_replace_the_status(event: str, base: str, live: st
         "PR": "7",
         "SHA": "head",
         "CHECKED_BASE": base,
+        "FEEDBACK_BASE": base if event == "issue_comment" and live else "",
         "RESULT_TIME": "200",
         "PREVIOUS": previous,
         "STATE": "failure" if event == "pull_request_target" and base else "success",

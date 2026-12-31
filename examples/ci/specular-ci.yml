@@ -204,6 +204,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.issue.number || github.event.pull_request.number }}
           CHECKED_BASE: ${{ needs.check.outputs.status_base }}
+          FEEDBACK_BASE: ${{ needs.authorize.outputs.feedback_base }}
           RESULT_TIME: ${{ needs.check.outputs.status_time }}
           SHA: ${{ needs.check.outputs.status_sha || github.event.pull_request.head.sha }}
           STATE: ${{ needs.check.outputs.status_state || 'success' }}
@@ -222,8 +223,11 @@ jobs:
               --jq '.[] | select(.context == "Specular CI") | "\(.state) \(.description)"' | head -n 1
           }
           if [[ -n "$CHECKED_BASE" ]]; then
-            live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.state, .head.sha, .base.sha] | join(" ")')
-            [[ "$live" == "open $SHA $CHECKED_BASE" ]] || exit 0
+            # A requested check must resolve its pending status even after a push.
+            if [[ "$GITHUB_EVENT_NAME" != issue_comment || -n "$FEEDBACK_BASE" ]]; then
+              live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.state, .head.sha, .base.sha] | join(" ")')
+              [[ "$live" == "open $SHA $CHECKED_BASE" ]] || exit 0
+            fi
             # A recheck can replace an earlier result on the same head. Order by
             # when Specular saved the result, not when the status job started.
             previous=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/statuses?per_page=100" \

@@ -817,6 +817,8 @@ class GitHubCI:
             notes.append(f"also covers {unchecked} unchecked commit{'s' if unchecked > 1 else ''} on {event.branch}")
         row["status"] = f"{row['status']} ({'; '.join(notes)})"
         self.commit_status = self._status_of(event.target, row)
+        if self.use_update_workflow:
+            self.commit_status.base = pr_base
         self.commit_status.fails_later_head = self.commit_status.state == "failure"
         self._save_pr_result(event, row)
         return code
