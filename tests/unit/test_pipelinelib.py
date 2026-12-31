@@ -2831,7 +2831,7 @@ class TestRepairLoop(RRDirCase):
         def launcher(script: str, args: list[str]) -> None:
             launched.append(args)
 
-        self.p._run_launcher = launcher  # type: ignore[method-assign]
+        self.p._run_launcher = launcher  # type: ignore[assignment]
         for reconfirm_all in (False, True):
             with self.subTest(reconfirm_all=reconfirm_all):
                 self.p.reconfirm_all = reconfirm_all
@@ -3112,7 +3112,7 @@ class TestRepairLoop(RRDirCase):
             else:
                 calls.append((script, selected))
 
-        p._run_launcher = launcher  # type: ignore[method-assign]
+        p._run_launcher = launcher  # type: ignore[assignment]
         return p, calls, tracker
 
     def test_partial_repair_confirms_only_uncovered_targets(self) -> None:
@@ -3208,7 +3208,7 @@ class TestRepairLoop(RRDirCase):
                 rr_dir.mkdir(parents=True, exist_ok=True)
                 make_rr(rr_dir, "RR-1", "OPEN", bug_id="beta-1")
 
-        p._run_launcher = confirmation_requests_repair  # type: ignore[method-assign]
+        p._run_launcher = confirmation_requests_repair  # type: ignore[assignment]
 
         rc, _out = quiet(p.main)
 
@@ -3259,7 +3259,7 @@ class TestRepairLoop(RRDirCase):
                 raise SystemExit(7)
             launcher(script, args)
 
-        p._run_launcher = fail_confirmation  # type: ignore[method-assign]
+        p._run_launcher = fail_confirmation  # type: ignore[assignment]
 
         with self.assertRaises(SystemExit) as raised:
             quiet(p.main)

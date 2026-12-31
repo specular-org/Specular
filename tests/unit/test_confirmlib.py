@@ -3493,7 +3493,7 @@ class TestRepairScopedConfirmation(ConfirmCase):
             if code:
                 raise SystemExit(code)
 
-        pipeline._run_launcher = in_process_launcher  # type: ignore[method-assign]
+        pipeline._run_launcher = in_process_launcher  # type: ignore[assignment]
         out = io.StringIO()
         with mock.patch.object(C, "run_agent_blocking", _boom), contextlib.redirect_stdout(out):
             self.assertEqual(pipeline.run_repair_loop(), {name})
@@ -3566,7 +3566,7 @@ class TestRepairScopedConfirmation(ConfirmCase):
             if code:
                 raise SystemExit(code)
 
-        pipeline._run_launcher = in_process_launcher  # type: ignore[method-assign]
+        pipeline._run_launcher = in_process_launcher  # type: ignore[assignment]
         calls: list[str] = []
 
         def agent(*args: object, **_kwargs: object) -> tuple[int, str]:
