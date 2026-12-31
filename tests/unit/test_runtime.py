@@ -782,6 +782,7 @@ def test_blocked_check_does_not_consume_ci_attempt(tmp_path: Path) -> None:
     from specular.github_ci import GitHubCI
 
     ci = GitHubCI(tmp_path / "ci", tmp_path / "repo", tmp_path / "reports", [])
+    ci.store.root.mkdir()
     attempt = tmp_path / "attempt.json"
     with (
         patch.object(runtime, "check_agents", side_effect=ValueError("missing CLI")),
