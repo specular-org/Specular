@@ -69,6 +69,8 @@ python3 run.py start case run-17 --ci-dir /data/my-project/main \
 
 Use consistent, immutable IDs for the old source, new source and actual PR target. Omit both PR flags for a branch update. The caller must serialize checks for the same target branch and reject stale events. Only the latest run for each PR or branch can be checked or repaired again. Without these flags, the workflow still produces its usual Markdown report.
 
+In such a run, the workflow removes binary files over 100 KB, such as TLC states and build output, from the folder of each finished step and compresses logs and traces over 100 KB. `specular ci` also removes the source copies of a finished run, which can then no longer be checked or repaired again.
+
 `specular ci --workflow` is such a caller. It keeps the history in `update-workflow/bug-history` in its CI directory and passes Git tree IDs: the tree of the current model's source as `--base`, of the checked source as `--revision`, and of the target branch revision that the PR was merged into as `--pr-base`. The target can be ahead of the model, when the branch has commits the model has not checked; the check then covers them too. It checks a PR as a local merge, and GitHub lands the PR as another commit with the same files, so the tree ID matches the merge to its check. A PR reuses only the result of its own latest check. Before it reuses a PR result after the merge, it runs `record-merge`; unless that prints `reusable`, it checks the merged code. It does not run a merge queue group that matches no checked PR, since a group has no single PR.
 
 Read [`ci-bugs.json`](ci-bugs.schema.json) from the finished run. Verify the run, PR and revision IDs. The exit code signals whether the workflow needs review; it is not the verdict.

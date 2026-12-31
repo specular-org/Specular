@@ -191,6 +191,11 @@ def test_the_cost_of_the_month(month: dict[str, Any], limit: float | None, shown
         (None, "The check stopped on an error."),
         ({"failure": "error"}, "The check stopped on an error."),
         ({"failure": "interrupted"}, "The check was interrupted."),
+        ({"failure": "disk_full"}, "The check stopped: the runner's disk is almost full."),
+        (
+            {"failure": "disk_full", "reason": "not started"},
+            "The check did not start: the runner's disk is almost full.",
+        ),
         ({"failure": "provider", "reason": "rate_limit"}, "The provider of the agent stopped the check (rate_limit)."),
         (
             {"failure": "cost_limit", "reason": "reached", "resume": "specular run"},

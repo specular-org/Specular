@@ -9,7 +9,7 @@ import shlex
 import shutil
 import subprocess
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -79,6 +79,8 @@ class ResumeTest(unittest.TestCase):
             return self.actual(command, **kwargs)
         self.on_call()
         work = kwargs["cwd"]
+        (work / "work/states").mkdir(exist_ok=True)
+        (work / "work/states/1.st").write_bytes(b"\0" * 200_000)
         role = work.name.split("-")[0]
         prompt, sid = self.claude_input(command) if self.agent else self.codex_input(command, kwargs)
         self.turns.append((role, "resume" if sid else "start", prompt))
@@ -174,6 +176,29 @@ class ResumeTest(unittest.TestCase):
                 diff = (self.out / f"{index + 2:02}-{role}.diff").read_text()
                 self.assertIn(f"+{role}\n", diff)
                 self.assertEqual(diff.count("+old"), 0)
+
+    def test_only_the_unfinished_step_of_a_ci_run_keeps_its_large_files(self):
+        def large():
+            return sorted(path.relative_to(self.out).parts[0] for path in self.out.rglob("*.st"))
+
+        report = {**REPORT, "bugs": '{"bugs": []}'}
+        with patch.dict(REPORT, report):
+            ci = ["--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b"]
+            self.interrupt("checking", *self.start, *ci)
+            self.assertEqual(large(), ["checking-04"])
+            self.assertTrue((self.out / "model/new-source/code.go").exists())
+            self.assertEqual(self.resume()["status"], "completed")
+        self.assertEqual(large(), [])
+        self.assertEqual(self.candidate()["base.tla"], "old\n" + "".join(f"{role}\n" for role in ORDER))
+
+    def test_a_ci_run_without_its_source_is_not_checked_again(self):
+        self.main(*self.start)
+        shutil.rmtree(self.out / "inputs/new-source")
+        for command in (["check", str(self.out)], ["repair", str(self.out), "model", "Look again."]):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as errors:
+                run.main(command)
+            self.assertIn("Start a new check", errors.getvalue())
+        self.assertEqual(self.state()["status"], "completed")
 
     def test_the_printed_command_resumes_the_run(self):
         self.out = self.root / "my run"

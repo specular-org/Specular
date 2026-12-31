@@ -243,6 +243,10 @@ Specular takes the source changes since the current model's version and runs an 
 
 A completed run updates `current/model/` in the CI directory. Reports, diffs, and logs are saved under `runs/<run-id>/`.
 
+To save disk space, each check removes files of earlier checks that no later check needs. With the update workflow, TLC states, build output and other binary files over 100 KB in the folder of a step go as soon as the step is finished, and logs and traces over 100 KB are compressed (`.gz`). A stopped check therefore only keeps the large files of the step it stopped in, until the current model moves on and it can no longer be resumed. Copies of the source go when the check is finished, and the saved source of older checks later, except for the current model and the one before it. Models, reports, costs, logs and bug tests stay. Copy anything else you want to keep out of the CI directory.
+
+A check with the update workflow stops when the disk with the CI directory has less than 2 GB free. It can be resumed once there is space; TLC states and other large files that its last step left are removed. With GitHub Actions, no new check starts until then.
+
 The check exits with `2` when the confirmation results contain `REPRODUCED` or `ENV_LIMITED` bugs, whether or not the update introduced them. A remaining `PENDING REPAIR` also fails the check; `NEEDS MORE INFO` and `DEFERRED` do not. `MASKED` findings print a warning and exit `0`, as do checks without findings. An unfinished check exits nonzero. `ci-report.md` and `ci-verdict.json` hold the result and its evidence; initialization derives the same verdict from the full confirmation record.
 
 For automation, each run records its outcome in `runs/<run-id>/ci-result.json`: `"complete": true` with the verdict, or `"complete": false` with the exit code, a `failure` category, and `resume`, the command that resumes the run (`null` when it cannot be resumed):
@@ -251,6 +255,7 @@ For automation, each run records its outcome in `runs/<run-id>/ci-result.json`: 
 |---|---|
 | `provider` | The agent's provider stopped the run after its retry budget; `reason` is `rate_limit`, `temporary`, `credentials`, or `policy`. |
 | `interrupted` | The run received SIGINT, SIGTERM, or SIGHUP. |
+| `disk_full` | The disk with the CI directory has less than 2 GB free. |
 | `incomplete` | The workflow did not produce an accepted result, but its conversation or post-confirmation work can be resumed. |
 | `error` | Specular stopped on an error and the run cannot be resumed; fix it and start a new run. |
 

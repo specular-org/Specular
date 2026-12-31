@@ -19,7 +19,9 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 import bug_records
 import checking
-import cost
+import cost  # Also makes the specular package importable.
+
+from specular.ci_cleanup import clean_step
 
 HERE = Path(__file__).resolve().parent
 ROLES = ("model", "properties")
@@ -575,8 +577,13 @@ def run_steps(run, state):
                 print(f"The result of {state['step']['turn']} was rejected: {error}. Trying once more", flush=True)
                 continue
             del state["todo"][0]
-            state.pop("step", None)
+            step = state.pop("step", None)
             save(run, state)
+            if step and state.get("ci"):
+                try:
+                    clean_step(run / step["workspace"], run / "inputs", keep_copies=True)
+                except OSError as error:
+                    print(f"Could not remove large files of {step['turn']}: {error}", flush=True)
 
 
 def can_retry(run, state, error):
@@ -737,6 +744,8 @@ def main(argv=None):
                 parser.error("The run was started before runs could be resumed")
             if args.action != "resume" and not finished:
                 parser.error("Check or repair requires a finished run. Use resume to finish it")
+            if args.action != "resume" and not (run / "inputs/new-source").is_dir():
+                parser.error("Specular CI removed the source of this finished run. Start a new check")
         if "cost_limit" in args:
             state["cost_limit_usd"] = args.cost_limit
         if args.action in ("check", "repair"):

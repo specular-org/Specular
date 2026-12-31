@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from specular import (
+    ci_cleanup,
     ci_init,
     ci_result,
     ci_verdict,
@@ -32,7 +33,7 @@ from specular.ci_store import CIError, CIStore, freeze_source, git, read_json, w
 from specular.context_control import CONFIRMATION_REQUEST, CONFIRMATION_YIELD_RC
 from specular.finding_reports import CONFIRMATION, record_path
 from specular.output_index import BYOM_REPORT_FILENAME
-from specular.pipelinelib import CHECKER_HELP, PHASE_TIME_LIMIT_RC, Pipeline, _valid_run_id
+from specular.pipelinelib import CHECKER_HELP, DISK_FULL_RC, PHASE_TIME_LIMIT_RC, Pipeline, _valid_run_id
 from specular.snapshotlib import load_sources
 
 INCREMENTAL_PHASE_OPTIONS = frozenset({"--legacy-confirm", "--max-repair-rounds"})
@@ -78,6 +79,8 @@ def failure_result(
         failure = "provider"
     elif exit_code in INTERRUPTED_EXIT_CODES:
         failure = "interrupted"
+    elif exit_code == DISK_FULL_RC:
+        failure = "disk_full"
     else:
         failure = "incomplete" if resume is not None else "error"
     result: dict[str, Any] = {
@@ -655,10 +658,15 @@ class CIPipeline(Pipeline):
         code = 0
         if not update_workflow.finished(update_workflow.load(output)):
             try:
-                self._run_launcher("launch_update_workflow.sh", [str(update_workflow.script()), *arguments])
+                script = str(update_workflow.script())
+                self._run_launcher("launch_update_workflow.sh", [script, *arguments], watch_disk=self.store.root)
             except SystemExit as exc:
                 code = exc.code if isinstance(exc.code, int) else 1
             if code in INTERRUPTED_EXIT_CODES or code == PHASE_TIME_LIMIT_RC:
+                raise SystemExit(code)
+            if code == DISK_FULL_RC:
+                with contextlib.suppress(OSError, ValueError, CIError):
+                    ci_cleanup.clean_stopped_step(output)
                 raise SystemExit(code)
             if code == update_workflow.COST_LIMIT_EXIT_CODE:
                 self._cost_limit_stop = update_workflow.limit_reason(update_workflow.load(output))
@@ -733,6 +741,17 @@ class CIPipeline(Pipeline):
     def finalize_ci_run(self, exit_code: int) -> tuple[str | None, int]:
         if self.dry_run:
             return None, exit_code
+        message, code = self._finish_ci_run(exit_code)
+        # A canceled job has little time left; the next check cleans up.
+        if exit_code not in INTERRUPTED_EXIT_CODES and self.store is not None and self.store.fd is not None:
+            try:
+                cleaned = ci_cleanup.clean(self.store)
+            except (OSError, ValueError, KeyError, CIError) as exc:
+                cleaned = [f"Could not remove old files of the CI directory: {exc}"]
+            message = "\n".join([message, *cleaned])
+        return message, code
+
+    def _finish_ci_run(self, exit_code: int) -> tuple[str, int]:
         if exit_code:
             resume = self._resume_command()
             self._record_failure(exit_code, resume)

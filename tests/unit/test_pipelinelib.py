@@ -4370,6 +4370,17 @@ class TestRunLauncherExitCodes(TmpCwd):
         self.assertIn("  specular run --run-id=my-run\n", out.getvalue())
         self.assertIn("specular run --run-id=my-run --fresh-context --skip-analysis --skip-specgen\n", out.getvalue())
 
+    def test_a_phase_stops_when_the_disk_is_almost_full(self) -> None:
+        p = self._pipeline("sleep 10 &\necho $! > child.pid\nwait\n")
+        with (
+            mock.patch.object(pl, "disk_is_full", side_effect=lambda path: (self.tmp / "child.pid").exists()),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            p._run_launcher("launch_harness_generation.sh", [], watch_disk=self.tmp)
+        self.assertEqual(ctx.exception.code, pl.DISK_FULL_RC)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int((self.tmp / "child.pid").read_text()), 0)
+
     def test_phase_time_limit_leaves_other_phases_alone(self) -> None:
         p = self._pipeline("sleep 0.5\n")
         for limits, script, args in (

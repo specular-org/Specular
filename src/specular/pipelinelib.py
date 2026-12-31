@@ -22,6 +22,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import signal
 import stat
 import subprocess
@@ -149,6 +150,9 @@ PHASE_TERMINATION_GRACE_SECONDS = 3.0
 # A phase stopped at its --phase-time-limit. Next after transient.py's STALL_TIMEOUT_RC (81); not 1,
 # which run_confirm_first_stage takes for an unfinished finding and continues after.
 PHASE_TIME_LIMIT_RC = 82
+# A CI check stopped, or not started, because the disk is almost full.
+DISK_FULL_RC = 83
+MINIMUM_FREE_BYTES = 2_000_000_000
 # The --phase-time-limit name of the phase each launcher runs; launch_spec_validation.sh --repair is "repair".
 LAUNCHER_PHASES = {
     "launch_code_analysis.sh": "analyze",
@@ -432,6 +436,10 @@ def wait_for_quota(
         agent=agent,
         model=model,
     )
+
+
+def disk_is_full(directory: Path) -> bool:
+    return shutil.disk_usage(directory).free < MINIMUM_FREE_BYTES
 
 
 def _signal_group(pgid: int, sig: int) -> bool:
@@ -3850,7 +3858,7 @@ class Pipeline:
         args += positional
         return args
 
-    def _run_launcher(self, script: str, args: list[str]) -> None:
+    def _run_launcher(self, script: str, args: list[str], *, watch_disk: Path | None = None) -> None:
         env = os.environ.copy()
         env.pop("SPECULAR_TLC_BINARY", None)
         if self._checker_binary is not None:
@@ -3902,7 +3910,7 @@ class Pipeline:
             env.pop(specs_export.SPECS_DIR_ENV, None)
         time_limit = self.phase_time_limits.get(phase)
         time_limit_deadline = time.monotonic() + time_limit * 60 if time_limit else None
-        time_limit_reached = False
+        time_limit_reached = disk_full = False
         proc: subprocess.Popen[bytes] | None = None
         received: list[tuple[int, float]] = []
 
@@ -3938,6 +3946,12 @@ class Pipeline:
                         time_limit_reached = True
                         log(f"The {phase} phase reached its time limit ({time_limit} min); stopping it")
                         forward(signal.SIGTERM, None)
+                    if watch_disk is not None and not received and disk_is_full(watch_disk):
+                        disk_full = True
+                        log(
+                            f"Less than {MINIMUM_FREE_BYTES / 1e9:.0f} GB are free on the disk of {watch_disk}; stopping"
+                        )
+                        forward(signal.SIGTERM, None)
                     if received and time.monotonic() >= received[0][1] + PHASE_TERMINATION_GRACE_SECONDS:
                         _signal_group(proc.pid, signal.SIGKILL)
                         returncode = proc.wait()
@@ -3960,6 +3974,8 @@ class Pipeline:
             log(f"The {phase} phase was stopped at its time limit (--phase-time-limit={phase}={time_limit}).")
             self._explain_ways_on()
             raise SystemExit(PHASE_TIME_LIMIT_RC)
+        if disk_full:
+            raise SystemExit(DISK_FULL_RC)
         if forwarded_exit is not None:
             raise SystemExit(forwarded_exit)
         if returncode == 0:

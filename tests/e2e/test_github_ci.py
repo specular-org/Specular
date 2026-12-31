@@ -1741,6 +1741,65 @@ class GitHubEvents(unittest.TestCase):
         resumed, _ = self.resume_workflow(self.fixture.latest())
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
 
+    def test_files_of_earlier_checks_are_removed_when_no_check_needs_them(self) -> None:
+        environment = self.workflow()
+        self.prepare_pr()
+        self.control("fail")
+        self.open_pr("--workflow", extra_env=environment)
+        stopped = self.fixture.latest()
+        self.control("fail", None)
+        states = stopped / "workflow/model/work/states/1.st"
+        states.parent.mkdir(parents=True)
+        states.write_bytes(b"\0" * 1_000_000)
+        checked, _ = self.open_pr("--workflow", number=8, extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        run = self.fixture.latest()
+        self.assertFalse((run / "case").exists())
+        self.assertTrue(states.exists() and (stopped / "case").exists())
+        self.squash()
+        merged, reports = self.workflow_push(environment)
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+        self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
+        self.fixture.change_source("After the merge\n")
+        pushed, reports = self.workflow_push(environment)
+        self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        self.assertIn("| checked | PASS |", self.summary_row(reports))
+        self.assertRegex(pushed.stdout, r"Removed \d+ MB of files that later checks do not need")
+        self.assertFalse(states.exists() or (stopped / "ci-source").exists())
+        self.assertTrue((stopped / "workflow/run.json").exists())
+        self.assertTrue((run / "ci-source").exists())
+        self.assertEqual(CIStore(self.ci).current()["source_commit"], self.fixture.git("rev-parse", "HEAD"))
+
+    def test_a_check_stops_before_the_disk_is_full_and_resumes(self) -> None:
+        environment = self.workflow()
+        running = self.fixture.work / "workflow/pid"
+        # The disk is full while the file pid exists, which the workflow writes in its first step.
+        with (self.root / "src/specular/runtime.py").open("a") as fixture:
+            fixture.write(
+                "\nimport shutil\nfrom types import SimpleNamespace\nactual = shutil.disk_usage\n"
+                f"full = Path({str(running)!r}).exists\n"
+                "shutil.disk_usage = lambda path: SimpleNamespace(free=0) if full() else actual(path)\n"
+            )
+        self.prepare_pr()
+        self.control("hang")
+        stopped, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(stopped.returncode, 83, stopped.stdout + stopped.stderr)
+        self.assertNotIn("Traceback", stopped.stdout + stopped.stderr)
+        self.assertIn("| incomplete (disk_full) |", self.summary_row(reports))
+        self.assertIn("less than 2 GB free", self.summary(reports))
+        run = self.fixture.latest()
+        waiting, reports = self.open_pr("--workflow", number=8, extra_env=environment)
+        self.assertEqual(waiting.returncode, 83, waiting.stdout + waiting.stderr)
+        self.assertIn("| incomplete (disk_full: not started) |", self.summary_row(reports))
+        self.assertEqual(self.fixture.latest(), run)
+        running.unlink()
+        self.control("hang", None)
+        checked, reports = self.open_pr("--workflow", number=8, extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        resumed, reports = self.resume_workflow(run)
+        self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
+        self.assertIn("| resumed | PASS |", self.summary_row(reports))
+
     def test_a_result_of_two_workflow_versions_is_not_reused(self) -> None:
         environment, _ = self.stop_at_limit()
         script = Path(environment["SPECULAR_WORKFLOW_RUN"])

@@ -40,7 +40,7 @@ from specular.ci_identity import check_key
 from specular.ci_inheritance import candidate_for, inherit, matches_source, result_key
 from specular.ci_store import CIError, CIStore, git, read_json, write_json
 from specular.ci_workflow import INTERRUPTED_EXIT_CODES, CIPipeline, can_resume, failure_result, resume_command
-from specular.pipelinelib import Pipeline, _valid_run_id
+from specular.pipelinelib import DISK_FULL_RC, MINIMUM_FREE_BYTES, Pipeline, _valid_run_id, disk_is_full
 from specular.resource_summary import format_brief_usage
 
 
@@ -495,6 +495,11 @@ class GitHubCI:
                 reason = f"{period}, not started"
                 self.rows.append({**result, "run_id": resume_run_id, "failure": "cost_limit", "reason": reason})
                 return update_workflow.COST_LIMIT_EXIT_CODE
+            if disk_is_full(self.store.root):
+                # Without an attempt record, so re-running the job starts the check once there is space.
+                print("Not started: the disk with the CI directory is almost full")
+                self.rows.append({**result, "run_id": resume_run_id, "failure": "disk_full", "reason": "not started"})
+                return DISK_FULL_RC
             if attempt_path is not None:
                 try:
                     runtime.preflight(stack, *pipeline.runtime_requirements(), interactive=False)
@@ -758,6 +763,12 @@ class GitHubCI:
                 "",
                 "Cost limits do not work without a known price for the model. Enter `none` in **Cost limit**, and remove "
                 f"any limit per week, month or year from `{ci_config.FILE}`.",
+            ]
+        if any(row.get("failure") == "disk_full" for row in self.rows):
+            lines += [
+                "",
+                f"The disk with the CI directory has less than {MINIMUM_FREE_BYTES / 1e9:.0f} GB free. Free some space, "
+                "then re-run a job that was not started and resume a check that was stopped.",
             ]
         if needs_fresh_check:
             lines += ["", "An interrupted check has no usable resume checkpoint. Start a new check for that revision."]

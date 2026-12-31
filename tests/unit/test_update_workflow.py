@@ -219,7 +219,7 @@ def test_time_limits_and_interrupts_keep_their_exit_code(
     (tmp_path / "workflow/run.json").write_text('{"status": "running 01-model", "todo": ["model"]}')
     pipeline = CIPipeline()
     pipeline.run_dir, pipeline.ci_dir, pipeline.run_id = tmp_path, tmp_path, "my-run"
-    pipeline.inputs, pipeline.store, pipeline._attached_existing_run = {}, Mock(), True
+    pipeline.inputs, pipeline.store, pipeline._attached_existing_run = {}, Mock(root=tmp_path), True
     pipeline.phase_time_limits = limits
     with pytest.raises(SystemExit) as stopped:
         pipeline._run_update_workflow(tmp_path)

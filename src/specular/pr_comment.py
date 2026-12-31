@@ -102,6 +102,10 @@ def _why_incomplete(row: dict[str, Any]) -> str:
         text = f"The provider of the agent stopped the check ({reason})."
     elif failure == "interrupted":
         text = "The check was interrupted."
+    elif failure == "disk_full":
+        text = (
+            f"The check {'did not start' if reason == 'not started' else 'stopped'}: the runner's disk is almost full."
+        )
     else:
         text = "The check stopped on an error."
     return text + (" It can be resumed." if row.get("resume") else "") + " The Actions run shows what to do."
