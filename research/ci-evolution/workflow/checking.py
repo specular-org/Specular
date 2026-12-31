@@ -3,36 +3,25 @@
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from watch.history import history, report
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+
+from specular.workflow_jdk import JDK_HELP, java_version, require_jdk  # noqa: E402
+
 HERE = Path(__file__).resolve().parent
 WATCH = HERE / "watch"
-JDK_HELP = "Put java, javac and jar from the same JDK (21 or later) on PATH."
-
-
-def java_version(tool):
-    try:
-        result = subprocess.run([tool, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    except OSError as error:
-        raise ValueError(f"Cannot run {tool}: {error}. {JDK_HELP}") from error
-    match = re.search(r"^(?:openjdk|java|javac)\s+(\d+)", result.stdout, re.MULTILINE)
-    if result.returncode or not match:
-        raise ValueError(f"Cannot determine the version of {tool}. {JDK_HELP}")
-    return int(match[1])
 
 
 def install(work, jar):
     if not jar or not Path(jar).is_file():
         raise ValueError("The TLC review needs TLA2TOOLS pointing to the tested tla2tools.jar")
-    version = java_version("java")
-    compiler = java_version("javac")
-    if version < 21 or version != compiler:
-        raise ValueError(f"Found java {version} and javac {compiler}. {JDK_HELP}")
+    version = require_jdk()
     observer = "CheckObserverClassFile" if version >= 24 else "CheckObserver"
     exports = [] if version >= 24 else ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED"]
     tools = work / "tools"

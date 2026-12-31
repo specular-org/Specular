@@ -218,20 +218,22 @@ class JdkTest(unittest.TestCase):
             ("java", "Picked up JAVA_TOOL_OPTIONS: -Xmx1g\nopenjdk 25.0.1 2025-10-21 LTS", 25),
             ("java", "java 21 2023-09-19 LTS", 21),
             ("javac", "javac 24-ea", 24),
+            ("jar", "jar 21.0.13.1", 21),
         ]:
             with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text)):
                 self.assertEqual(checking.java_version(tool), version)
-        with (
-            patch.object(subprocess, "run", side_effect=FileNotFoundError),
-            self.assertRaisesRegex(ValueError, "Cannot run javac.*JDK"),
-        ):
-            checking.java_version("javac")
+        for error in (FileNotFoundError(), subprocess.TimeoutExpired("javac", 10)):
+            with (
+                patch.object(subprocess, "run", side_effect=error),
+                self.assertRaisesRegex(ValueError, "Cannot run javac.*JDK"),
+            ):
+                checking.java_version("javac")
 
     def test_incompatible_toolchain(self):
-        for versions in [(17, 17), (21, 25), (25, 21)]:
+        for versions in [(17, 17, 17), (21, 25, 21), (25, 21, 25), (21, 21, 17)]:
             with (
                 TemporaryDirectory() as tmp,
-                patch.object(checking, "java_version", side_effect=versions),
+                patch("specular.workflow_jdk.java_version", side_effect=versions),
                 self.assertRaisesRegex(ValueError, "same JDK"),
             ):
                 checking.install(Path(tmp), __file__)

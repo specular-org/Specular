@@ -29,10 +29,11 @@ TINY = "---- MODULE Tiny ----\nVARIABLE x\nInit == x = FALSE\nNext == x' = ~x\n=
 MISSING_ASSIGNMENT = "---- MODULE Missing ----\nVARIABLES x, y\nStep == x' = ~x\n====\n"
 
 
-def valid(path: Path) -> bool:
+def valid(path: Path, *, name: str | None = None) -> bool:
+    """An override may have a different filename from the installed JAR."""
     try:
         with zipfile.ZipFile(path) as jar:
-            return CONTENTS[path.name].issubset(jar.namelist()) and jar.testzip() is None
+            return CONTENTS[name or path.name].issubset(jar.namelist()) and jar.testzip() is None
     except (OSError, zipfile.BadZipFile, EOFError, RuntimeError, zlib.error):
         return False
 

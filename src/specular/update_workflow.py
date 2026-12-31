@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from specular import jars, layout
+from specular import jars, layout, workflow_jdk
 from specular.ci_store import CIError, git, read_json
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,7 +28,10 @@ VERDICTS = ("PASS", "WARNING", "FAIL", "INCOMPLETE")
 
 
 def script() -> Path:
-    return Path(os.environ.get(RUN_ENV) or WORKFLOW / "run.py")
+    path = Path(os.environ.get(RUN_ENV) or WORKFLOW / "run.py")
+    if not path.is_file():
+        raise CIError(f"--workflow needs a Specular source checkout; {path} is missing")
+    return path
 
 
 def digest() -> str:
@@ -67,6 +70,25 @@ def build_case(case: Path, source: Path, old: str, new: str, work: Path, patch: 
     shutil.copyfile(patch, case / "update.patch")
 
 
+def preflight() -> None:
+    """Reject setup errors before GitHub CI records a new workflow attempt."""
+    script()
+    if not os.environ.get(RUN_ENV) and not (WORKFLOW / "default.json").is_file():
+        raise CIError(f"--workflow needs a Specular source checkout; {WORKFLOW / 'default.json'} is missing")
+
+    # Runtime preflight already checks the installed JARs.
+    for key, name in (("TLA2TOOLS", jars.TLC), ("TLC_COMMUNITY_MODULES", jars.COMMUNITY)):
+        path = os.environ.get(key)
+        if path is None or (key == "TLC_COMMUNITY_MODULES" and not path):
+            continue
+        if not os.path.isfile(path) or not jars.valid(Path(path), name=name):
+            raise CIError(f"For --workflow, set {key} to a valid {name} file or unset it.")
+    try:
+        workflow_jdk.require_jdk()
+    except ValueError as exc:
+        raise CIError(str(exc)) from exc
+
+
 @dataclass(frozen=True)
 class Revisions:
     """The source revisions that a check compares, as Git tree IDs; the bug history records the check under them.
@@ -89,8 +111,7 @@ class Revisions:
 
 
 def prepare() -> None:
-    if not script().is_file():
-        raise CIError(f"--workflow needs a Specular source checkout; {script()} is missing")
+    script()
     os.environ.setdefault("TLA2TOOLS", str(layout.runtime_root(ROOT) / "lib" / jars.TLC))
 
 
