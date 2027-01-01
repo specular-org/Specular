@@ -4,7 +4,7 @@ Read this when the user asks you to set up Specular for a new target, or to writ
 
 ## What this file is
 
-Modeling guidance is an optional text file supplied to a single-target run with `--guidance=/absolute/path/to/file`. Specular adds the same guidance to analysis, specification generation, harness generation, validation and repair, bug confirmation, and severity classification. Severity ratings follow what it says about which failures are acceptable and how the system is meant to recover.
+Modeling guidance is an optional text file supplied to a single-target run with `--guidance=/absolute/path/to/file`. Specular adds the same guidance to analysis, specification generation, harness generation, validation and repair, bug confirmation, and severity classification.
 
 The file may live anywhere and may use any filename. Specular records its absolute path when the run is created. A resumed run reuses that path and reads its current contents, so the user may edit the file between invocations without selecting a new path.
 

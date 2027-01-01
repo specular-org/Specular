@@ -35,7 +35,7 @@ For a current confirmation, `id`, `title`, `status`, `source`, `cause`, `trigger
 
 Evidence paths must identify existing nonempty files under `spec/`, `harness/`, or `traces/`, or top-level Markdown files. Do not cite the generated final reports as their own confirmation evidence. Keep reproduction commands, observed outcomes, and source identity in the evidence.
 
-First assess `severity` (`Critical`, `High`, `Medium`, or `Low`) for `REPRODUCED`, `ENV_LIMITED` and `MASKED` using the [severity rubric](../../bug-classification/guide.md#severity-rubric), including its rule that the user's instructions take precedence. Explain the impact in `consequence`. Omitted severity is shown as unassessed.
+First assess `severity` (`Critical`, `High`, `Medium`, or `Low`) for `REPRODUCED`, `ENV_LIMITED` and `MASKED` using the [severity rubric](../../bug-classification/guide.md#severity-rubric). Explain the impact in `consequence`. Omitted severity is shown as unassessed.
 
 Then, for each `REPRODUCED` bug only, use the [likelihood rubric](../../bug-classification/guide.md#likelihood-rubric) to rate how easily a user can hit it. Set `likelihood` to `High`, `Medium` or `Low` and explain the required `conditions` in one sentence. Rate every reproduced bug. If the evidence leaves room for doubt, choose the best-supported level and explain the uncertainty in `conditions`. Do not change severity based on likelihood. Keep ratings in their own fields, not in the narrative.
 
@@ -49,7 +49,7 @@ To reuse a historical conclusion instead of confirming it again, use a short ent
 
 The command checks the historical record and dependencies and generates the reuse receipt. Do not copy the original conclusion into this entry or relabel it as a current reproduction. A failed applicability check requires targeted reanalysis; it does not silently reuse stale evidence.
 
-Omit `likelihood` and `conditions` on reuse. The command keeps the previous severity of any reused finding if you omit `severity`. Set it again if the user's instructions now call for a different tier. For a previously reproduced bug, it also retains the original likelihood and conditions when available. If the trigger or its prerequisites changed, reassess the bug instead of reusing it.
+Omit `likelihood` and `conditions` on reuse. The command keeps the previous severity of any reused finding if you omit `severity`. For a previously reproduced bug, it also retains the original likelihood and conditions when available. If the trigger or its prerequisites changed, reassess the bug instead of reusing it.
 
 Include every prior unresolved finding, even if no new defect was found. Use `"findings": []` only when there are no new or prior unresolved findings. An omitted prior defect is not considered fixed.
 
