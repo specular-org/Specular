@@ -298,6 +298,8 @@ With `SPECULAR_CI_WORKFLOW=1`, anyone with write access can dismiss a finding on
 
 This works in both automatic and manual mode. Specular records who dismissed the finding and why. It updates the report, the PR comment and the **Specular CI** commit status without running the agent or TLC again. The original Actions run stays in the history. Other bugs and review notes still count.
 
+In automatic mode, the original GitHub Actions `check` job stays red even if `/specular ignore` changes the result to `PASS`. Re-run the job to show the updated result. As long as the PR, its target branch and the CI settings are unchanged, Specular reuses the saved result. No additional AI calls or TLC checks are needed.
+
 If the PR, its target or the checked version changed, review the latest check and post a new comment. If the update was interrupted, retry the same command and reason. Ignoring a finding does not verify a fix. See [CI behavior](CI-behavior.md) for later pushes and merges.
 
 ## Bring Your Own Model (BYOM)
