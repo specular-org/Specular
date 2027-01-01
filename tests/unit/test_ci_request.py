@@ -192,7 +192,8 @@ def test_authorized_feedback_passes_only_the_verified_identity_to_the_template(
     assert request == {"head": "a" * 40, "branch": "main", "requested_by": "dev", "feedback_base": "b" * 40}
     jobs = yaml.safe_load((Path(__file__).parents[2] / "examples/ci/specular-ci.yml").read_text())["jobs"]
     job = jobs["check"]
-    assert "feedback_base == ''" in jobs["start"]["if"]
+    for name in ("start", "comment-pending"):
+        assert "feedback_base == ''" in jobs[name]["if"]
     checkout = next(step for step in job["steps"] if "actions/checkout" in step.get("uses", ""))
     assert "feedback_base == ''" in checkout["if"]
     script = next(step["run"] for step in job["steps"] if step.get("id") == "check")

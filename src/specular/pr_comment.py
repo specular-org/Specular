@@ -1,4 +1,4 @@
-"""The text of the comment that shows the latest check of a PR."""
+"""The texts of the comments on a PR: a summary of its current state and, in manual mode, the result of each request."""
 
 from __future__ import annotations
 
@@ -8,10 +8,11 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from specular.ci_request import COMMAND
 from specular.ci_store import CIError, read_json
 from specular.resource_summary import format_brief_usage
 
-MARKER = "specular-ci"  # examples/ci/specular-ci.yml finds the comment by it.
+MARKER = "specular-ci"  # examples/ci/specular-ci.yml finds the summary by it.
 MOST_BUGS = 20
 LONGEST_TEXT = 200
 RESULTS = {"PASS": "Passed", "WARNING": "Warning", "FAIL": "Failed"}
@@ -29,6 +30,14 @@ SHARED_ORIGINS = {
         " makes it reachable"
     ),
 }
+# Why the PR's current commit was not checked, by the reason in the Actions summary.
+NOT_RUN = {
+    "no check was requested": f"has not been checked. Comment `{COMMAND}` to check it.",
+    "draft": "was not checked because the PR is a draft.",
+    "only ignored paths changed": "was not checked because the PR only changes paths in `ignore_paths`.",
+}
+# LATER_HEAD is for the comment job, which puts in the PR's commit if the check was of an earlier one.
+PENDING = ("Pending", "Waiting for the result of commit LATER_HEAD.")
 COST_LIMITS = {
     "reached": "it reached the cost limit of a check",
     "per_week": "the checks reached the cost limit of the week",
@@ -54,7 +63,7 @@ def _new_bug(bug: dict[str, Any], origins: dict[str, str]) -> str:
     return f"{_code(bug['title'])} ({bug['id']}): {origin}.{test}"
 
 
-def _bug_lists(bugs: list[dict[str, Any]], origins: dict[str, str]) -> Iterable[str]:
+def _bug_groups(bugs: list[dict[str, Any]], origins: dict[str, str]) -> Iterable[tuple[str, list[str]]]:
     known = [f"{bug['id']}: {_code(bug['title'])}" for bug in bugs if bug["reported_before"]]
     # Older bugs last, so a long list does not hide the bugs of this PR.
     new = sorted((bug for bug in bugs if not bug["reported_before"]), key=lambda bug: bug["origin"] == "PRE_EXISTING")
@@ -69,14 +78,10 @@ def _bug_lists(bugs: list[dict[str, Any]], origins: dict[str, str]) -> Iterable[
         ("Reported before", known),
     ):
         if rows:
-            yield f"**{title} ({len(rows)})**\n"
-            yield from (f"- {row}" for row in rows[:MOST_BUGS])
-            if len(rows) > MOST_BUGS:
-                yield f"- {len(rows) - MOST_BUGS} more in the report"
-            yield ""
+            yield title, rows
 
 
-def _findings(run: Path | None, verdict: str) -> Iterable[str]:
+def _findings(run: Path | None, verdict: str, short: bool) -> Iterable[str]:
     path = run / "workflow/ci-bugs.json" if run is not None else None
     if path is None or not path.is_file():
         if verdict != "PASS":
@@ -86,16 +91,35 @@ def _findings(run: Path | None, verdict: str) -> Iterable[str]:
     if result.get("version") != 1:
         raise CIError(f"unsupported version of {path}")
     only_the_pr = result.get("pr_base") in (None, result.get("base"))
-    yield from _bug_lists(result["bugs"], ORIGINS if only_the_pr else SHARED_ORIGINS)
+    groups = list(_bug_groups(result["bugs"], ORIGINS if only_the_pr else SHARED_ORIGINS))
+    warnings = [_code(warning) for warning in dict.fromkeys(result.get("warnings", []))]
+    if warnings and verdict == "WARNING":
+        groups.append(("To review", warnings))
+    if short and groups:
+        yield "".join(f"- {title}: {len(rows)}\n" for title, rows in groups)
+        return
+    for title, rows in groups:
+        yield f"**{title} ({len(rows)})**\n"
+        yield from (f"- {row}" for row in rows[:MOST_BUGS])
+        if len(rows) > MOST_BUGS:
+            yield f"- {len(rows) - MOST_BUGS} more in the report"
+        yield ""
     if result["bugs"]:
         yield "With write access, comment `/specular ignore BUG-<id> <reason>` to dismiss a finding.\n"
-    if verdict == "WARNING" and result.get("warnings"):
-        yield "**To review**\n"
-        yield from (f"- {_code(warning)}" for warning in dict.fromkeys(result["warnings"]))
-        yield ""
 
 
-def _why_incomplete(row: dict[str, Any]) -> str:
+def _covered(branch: str, base: str, model: str, unchecked: int) -> str:
+    """What the check compared. The target branch can be ahead of its latest checked model."""
+    text = f"The check merged it into {_code(branch)} at {base} and started from the model of "
+    if model == base:
+        return f"{text}the same commit."
+    if unchecked:
+        commits = f"{unchecked} unchecked commit{'s' if unchecked > 1 else ''}"
+        return f"{text}{model}, so it also covers {commits} on {_code(branch)}."
+    return f"{text}{model}."
+
+
+def _why_incomplete(row: dict[str, Any], manual: bool) -> str:
     if row.get("verdict") == "INCOMPLETE":
         return "TLC did not finish. Ignoring a finding does not complete the check."
     failure, reason = row.get("failure"), str(row.get("reason"))
@@ -112,6 +136,8 @@ def _why_incomplete(row: dict[str, Any]) -> str:
         )
     else:
         text = "The check stopped on an error."
+    if manual and row.get("resume") and failure != "cost_limit":
+        return f"{text} Comment `{COMMAND}` to continue it."
     return text + (" It can be resumed." if row.get("resume") else "") + " The Actions run shows what to do."
 
 
@@ -120,42 +146,71 @@ def _cost(row: dict[str, Any], run: Path | None, month: dict[str, Any] | None, l
     reused = "usage" not in row
     if reused and run is not None and (run / "ci-result.json").is_file():
         usage = read_json(run / "ci-result.json").get("usage")
-    if usage:
-        yield f"This check: {format_brief_usage(usage)}{', reused at no new cost' if reused else ''}."
+    shown = format_brief_usage(usage)
+    if shown != "-":
+        yield f"This check: {shown}{', reused at no new cost' if reused else ''}."
     if month is not None:
         yield f"All checks this month: {format_brief_usage(month)}{f' of ${limit:.2f}' if limit is not None else ''}."
 
 
-def body(
-    commit: str, row: dict[str, Any] | None, run: Path | None, month: dict[str, Any] | None, limit: float | None
-) -> str:
-    """row is the result of the check, or None if it stopped before one."""
+def check(
+    commit: str,
+    row: dict[str, Any] | None,
+    run: Path | None,
+    covered: dict[str, Any] | None,
+    month: dict[str, Any] | None,
+    limit: float | None,
+    *,
+    manual: bool = False,
+    short: bool = False,
+) -> tuple[str, str]:
+    """The title and text for the result of a check. row is None if the check stopped before a result."""
     row = row or {}
     complete = row.get("complete") is True
-    result = RESULTS[row["verdict"]] if complete else "Incomplete"
-    lines = [f"<!-- {MARKER} {int(time.time())} -->", f"### Specular CI: {result}", "", f"Checked commit: {commit}", ""]
+    lines = [f"Checked commit: {commit}", ""]
     if row.get("ignored"):
         lines += [f"Ignored {_code(row['ignored'])}. The report records who dismissed it and why.", ""]
-    lines += _findings(run, row["verdict"]) if complete else [_why_incomplete(row), ""]
+    if complete:
+        if covered is not None:
+            lines += [_covered(**covered), ""]
+        lines += _findings(run, row["verdict"], short)
+    else:
+        lines += [_why_incomplete(row, manual), ""]
     lines.append(" ".join(_cost(row, run, month, limit)))
-    return "\n".join(lines).strip()
+    return RESULTS[row["verdict"]] if complete else "Incomplete", "\n".join(lines).strip()
 
 
-def conflict(commit: str, files: list[str], last: str | None) -> str:
-    lines = [
-        f"<!-- {MARKER} {int(time.time())} -->",
-        "### Specular CI: Not run",
-        "",
-        f"Commit {commit} does not merge cleanly into the target branch, so it was not checked."
-        " Merge the target branch into the PR or rebase it first.",
-        "",
-        "Conflicts in:",
-        "",
-        *(f"- {_code(name)}" for name in files[:MOST_BUGS]),
-    ]
-    if len(files) > MOST_BUGS:
-        lines.append(f"- {len(files) - MOST_BUGS} more")
+def not_run(commit: str, reason: str, conflicts: list[str], failed: str | None) -> tuple[str, str] | None:
+    """The title and text for a commit that no check covers, or None if the summary stays as it is.
+
+    failed is an earlier commit whose failure still counts.
+    """
+    if conflicts:
+        text = (
+            f"Commit {commit} does not merge cleanly into the target branch, so it was not checked."
+            " Merge the target branch into the PR or rebase it first."
+        )
+    elif reason in NOT_RUN:
+        text = f"Commit {commit} {NOT_RUN[reason]}"
+    else:
+        return None
+    if failed is not None:
+        text += f" The failure of {failed} counts until a check passes."
+    lines = [text]
+    if conflicts:
+        lines += ["", "Conflicts in:", "", *(f"- {_code(name)}" for name in conflicts[:MOST_BUGS])]
+        if len(conflicts) > MOST_BUGS:
+            lines.append(f"- {len(conflicts) - MOST_BUGS} more")
+    return "Failed on an earlier commit" if failed is not None else "Not run", "\n".join(lines)
+
+
+def titled(title: str, text: str) -> str:
+    return f"### Specular CI: {title}\n\n{text}"
+
+
+def summary(title: str, text: str, last: dict[str, Any] | None = None) -> str:
+    """The PR's current state. last is its last check if that does not cover the current commit."""
+    lines = [f"<!-- {MARKER} {int(time.time())} -->", titled(title, text)]
     if last is not None:
-        lines += ["", "---", "", "The last check:", "", last.partition("\n")[2], "", "---", ""]
-        lines.append(f"Commit {commit}, not checked:")
+        lines += ["", f"#### Last check: {last['result']}", "", last["text"]]
     return "\n".join(lines)

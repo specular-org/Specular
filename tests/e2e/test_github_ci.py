@@ -65,6 +65,7 @@ class GitHubEvents(unittest.TestCase):
         model: str | None = "fixture-model",
         extra_env: dict[str, str] | None = None,
         signal_on: Path | None = None,
+        crash: bool = False,
     ) -> tuple[subprocess.CompletedProcess[str], Path]:
         request = self.fixture.work / f"event-{secrets.token_hex(4)}.json"
         request.write_text(json.dumps({"repository": {"full_name": "example/project"}, **payload}))
@@ -124,7 +125,14 @@ class GitHubEvents(unittest.TestCase):
                     while not signal_on.exists() and process.poll() is None and time.monotonic() < deadline:
                         time.sleep(0.05)
                     self.assertTrue(signal_on.exists(), "the fixture Agent did not reach the interruption point")
-                    process.send_signal(signal.SIGTERM)
+                    if crash:
+                        # As if the machine went down: no process can write a result.
+                        workflow = signal_on.read_text()
+                        pipeline = subprocess.check_output(["ps", "-o", "ppid=", "-p", workflow], text=True)
+                        for pid in (process.pid, int(pipeline), int(workflow)):
+                            os.kill(pid, signal.SIGKILL)
+                    else:
+                        process.send_signal(signal.SIGTERM)
                     stdout, stderr = process.communicate(timeout=30)
                     result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
                 finally:
@@ -941,25 +949,27 @@ class GitHubEvents(unittest.TestCase):
     def manual(self, ignore: str = "") -> None:
         self.write_config(f"trigger:\n  mode: manual\n{ignore}")
 
-    def status(self, outputs: Path) -> dict[str, str]:
-        lines = iter(outputs.read_text().splitlines() if outputs.exists() else [])
+    def outputs(self, path: Path) -> dict[str, str]:
+        """What the check hands to the jobs that write the commit status and the PR comments."""
+        lines = iter(path.read_text().splitlines() if path.exists() else [])
         found = {}
         for line in lines:
             if "<<" in line.split("=", 1)[0]:
-                # A multiline output, such as the PR comment: key<<delimiter, the lines, delimiter.
                 key, delimiter = line.split("<<", 1)
                 found[key] = "\n".join(iter(lambda: next(lines), delimiter))
             else:
                 key, value = line.split("=", 1)
                 found[key] = value
-        # Only the commit status; the PR comment has its own tests.
-        return {key: value for key, value in found.items() if key.startswith("status_")}
+        return found
+
+    def status(self, outputs: Path) -> dict[str, str]:
+        return {key: value for key, value in self.outputs(outputs).items() if key.startswith("status_")}
 
     def comment(
         self, *options: str, head: str | None = None, **kwargs: Any
     ) -> tuple[subprocess.CompletedProcess[str], Path, dict[str, str]]:
         """A `/specular run` comment that `specular ci --authorize` accepted."""
-        outputs = self.fixture.work / f"outputs-{secrets.token_hex(4)}"
+        self.last_outputs = outputs = self.fixture.work / f"outputs-{secrets.token_hex(4)}"
         environment = {**kwargs.pop("extra_env", {}), "GITHUB_OUTPUT": str(outputs)}
         head = head or self.fixture.git("rev-parse", "feature")
         result, reports = self.event(
@@ -1065,22 +1075,37 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual((fixed.returncode, status["status_state"]), (0, "success"), fixed.stdout + fixed.stderr)
         self.assertEqual(len(self.workflow_calls()), 3)
 
-    def test_asking_again_retries_an_unfinished_check_and_reuses_a_finished_one(self) -> None:
+    def test_asking_again_continues_an_unfinished_check_and_reuses_a_finished_one(self) -> None:
         self.manual()
         self.prepare_pr()
-        adapter = self.fixture.adapter.read_text()
-        self.fixture.interrupt_incremental((75,))
-        interrupted, _, status = self.comment()
-        self.assertEqual(interrupted.returncode, 75, interrupted.stdout + interrupted.stderr)
-        self.assertEqual(status["status_state"], "error")
-        self.fixture.adapter.write_text(adapter)  # The agent works again.
-        retried, _, status = self.comment()
-        self.assertEqual((retried.returncode, status["status_state"]), (0, "success"), retried.stdout + retried.stderr)
-        self.assertEqual(self.calls(), 2)
+        fail = Path(f"{self.fixture.adapter}.fail")
+        fail.touch()
+        stopped, _, status = self.comment()
+        self.assertEqual((stopped.returncode, status["status_state"]), (9, "error"), stopped.stdout + stopped.stderr)
+        run = self.fixture.latest()
+        fail.unlink()
+        continued, _, status = self.comment()
+        self.assertEqual(continued.returncode, 0, continued.stdout + continued.stderr)
+        self.assertEqual(status["status_state"], "success")
+        self.assertTrue(status["status_description"].startswith("PASS: resumed (requested by @dev"), status)
+        self.assertEqual((self.calls(), self.fixture.latest()), (2, run))
         reused, reports, status = self.comment()
         self.assertEqual((reused.returncode, status["status_state"]), (0, "success"), reused.stdout + reused.stderr)
         self.assertIn("reused candidate result (requested by @dev", self.summary(reports))
         self.assertEqual(self.calls(), 2)
+
+    def test_asking_again_checks_a_new_version_from_the_start(self) -> None:
+        environment = self.workflow()
+        self.manual()
+        self.prepare_pr()
+        self.control("fail")
+        self.comment("--workflow", extra_env=environment)
+        self.control("fail", None)
+        self.push_to_feature("PR change, second try\n")
+        checked, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertTrue(status["status_description"].startswith("PASS: candidate checked (requested by @dev"), status)
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "start"])
 
     def merge_queue(self) -> tuple[subprocess.CompletedProcess[str], Path, dict[str, str]]:
         base = self.fixture.git("rev-parse", "trunk")
@@ -2293,12 +2318,186 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(len(self.workflow_calls()), 1)
         self.assertEqual(status["status_state"], "error")
         self.assertIn(f"resume run {run.name} with Run workflow", status["status_description"])
+        self.assertIn(
+            "The check stopped: it reached the cost limit of a check. It can be resumed. The Actions run shows",
+            self.outputs(self.last_outputs)["comment_result"],
+        )
         resumed, _ = self.resume_workflow(run, "--cost-limit=10")
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
         reused, reports, status = self.comment("--workflow", extra_env=environment)
         self.assertEqual((reused.returncode, status["status_state"]), (0, "success"), reused.stdout + reused.stderr)
         self.assertIn("reused candidate result", self.summary_row(reports))
         self.assertEqual(len(self.workflow_calls()), 2)
+
+    def test_asking_again_continues_a_check_of_the_workflow_however_it_stopped(self) -> None:
+        environment = self.workflow()
+        running = self.fill_disk_during_a_check()
+        self.manual()
+        self.prepare_pr()
+        self.control("hang")
+        full, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual((full.returncode, status["status_state"]), (83, "error"), full.stdout + full.stderr)
+        run = self.fixture.latest()
+        hint = " Comment `/specular run` to continue it."
+        reason = "The check stopped: the runner's disk is almost full."
+        for shown in (self.shown("comment"), self.outputs(self.last_outputs)["comment_result"]):
+            self.assertIn(reason + hint, shown)
+        # Below a later commit, it would ask for a check of that one.
+        self.assertIn(reason, self.shown("comment_later"))
+        self.assertNotIn(hint, self.shown("comment_later"))
+        running.unlink()
+        self.control("hang", None)
+        self.control("fail")
+        failed, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual((failed.returncode, status["status_state"]), (1, "error"), failed.stdout + failed.stderr)
+        self.assertIn("The check stopped on an error." + hint, self.shown("comment"))
+        self.control("fail", None)
+        finished, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
+        self.assertEqual(
+            status["status_description"], "PASS: resumed (requested by @dev; also covers 1 unchecked commit on trunk)"
+        )
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "resume", "resume"])
+        self.assertEqual(self.fixture.latest(), run)
+
+    def test_asking_again_continues_a_canceled_or_killed_check_of_the_workflow(self) -> None:
+        environment = self.workflow()
+        pid = self.fixture.work / "workflow/pid"
+        self.manual()
+        self.prepare_pr()
+        self.control("hang")
+        self.comment("--workflow", extra_env=environment, signal_on=pid, crash=True)
+        run = self.fixture.latest()
+        self.assertFalse(self.last_outputs.exists() or (run / "ci-result.json").exists())
+        pid.unlink()
+        _, _, status = self.comment("--workflow", extra_env=environment, signal_on=pid)
+        self.assertEqual(status["status_state"], "error")
+        self.assertIn("The check was interrupted. Comment `/specular run` to continue it.", self.shown("comment"))
+        self.control("hang", None)
+        finished, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
+        self.assertTrue(status["status_description"].startswith("PASS: resumed (requested by @dev"), status)
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "resume", "resume"])
+        self.assertEqual(self.fixture.latest(), run)
+
+    def test_asking_again_starts_over_if_a_killed_check_saved_nothing(self) -> None:
+        environment = self.workflow()
+        self.manual()
+        self.prepare_pr()
+        self.control("hang")
+        self.comment("--workflow", extra_env=environment, signal_on=self.fixture.work / "workflow/pid", crash=True)
+        (self.fixture.latest() / "workflow/run.json").unlink()  # As if it was killed before its first step.
+        self.control("hang", None)
+        checked, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertTrue(status["status_description"].startswith("PASS: candidate checked"), status)
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "start"])
+
+    def test_asking_again_starts_over_if_the_stopped_run_was_deleted(self) -> None:
+        environment = self.workflow()
+        self.control("steps", "3")
+        self.write_config("trigger:\n  mode: manual\ncost_limit_usd:\n  per_run: 1.5\n")
+        self.prepare_pr()
+        for stop in ("fail", None):
+            if stop is not None:
+                self.control(stop)
+            stopped, _, _ = self.comment("--workflow", extra_env=environment)
+            self.assertEqual(stopped.returncode, 1 if stop else 3, stopped.stdout + stopped.stderr)
+            shutil.rmtree(self.fixture.latest())
+            if stop is not None:
+                self.control(stop, None)
+        self.control("steps", "1")
+        checked, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertTrue(status["status_description"].startswith("PASS: candidate checked"), status)
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start"] * 3)
+
+    def test_a_deleted_run_offers_no_resume(self) -> None:
+        environment = self.workflow()
+        self.control("fail")
+        self.prepare_pr()
+        self.open_pr("--workflow", extra_env=environment)
+        shutil.rmtree(self.fixture.latest())
+        again, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(again.returncode, 1, again.stdout + again.stderr)
+        self.assertIn("| already attempted (incomplete) |", self.summary_row(reports))
+        self.assertNotIn("--run-id=", self.summary(reports))
+
+    def test_asking_again_starts_over_if_another_check_of_the_pr_replaced_the_stopped_one(self) -> None:
+        environment = self.workflow()
+        self.manual()
+        self.prepare_pr()
+        self.control("fail")
+        for model in ("fixture-model", "other"):
+            self.comment("--workflow", extra_env=environment, model=model)
+        self.control("fail", None)
+        checked, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.assertTrue(status["status_description"].startswith("PASS: candidate checked"), status)
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start"] * 3)
+
+    def check_continued_feedback(self, environment: dict[str, str]) -> None:
+        """Continue a stopped check for a new head with the same files, and ignore the bug that it finds."""
+        self.fixture.git("checkout", "-q", "feature")
+        self.fixture.git("commit", "-q", "--allow-empty", "-m", "Same files")
+        self.fixture.git("checkout", "-q", "trunk")
+        self.control("report", REPRODUCED)
+        failed, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
+        self.assertTrue(status["status_description"].startswith("FAIL: resumed"), status)
+        bug = json.loads((self.fixture.latest() / "workflow/ci-bugs.json").read_text())["bugs"][0]["id"]
+        ignored, _, output = self.ignore_comment(environment, bug)
+        self.assertEqual(ignored.returncode, 0, ignored.stdout + ignored.stderr)
+        self.assertIn("status_description=PASS: ignored", output)
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "resume"])
+
+    def test_findings_of_a_continued_check_can_be_ignored(self) -> None:
+        environment = self.workflow()
+        self.manual()
+        self.prepare_pr()
+        self.control("fail")
+        self.comment("--workflow", extra_env=environment)
+        self.control("fail", None)
+        self.check_continued_feedback(environment)
+
+    def test_findings_of_a_continued_check_that_was_killed_can_be_ignored(self) -> None:
+        environment = self.workflow()
+        self.manual()
+        self.prepare_pr()
+        self.control("hang")
+        self.comment("--workflow", extra_env=environment, signal_on=self.fixture.work / "workflow/pid", crash=True)
+        self.control("hang", None)
+        self.check_continued_feedback(environment)
+
+    def test_ignoring_a_finding_updates_the_summary_in_manual_mode(self) -> None:
+        environment = self.workflow()
+        bug = self.reported_manual_bug(environment)
+        checked = self.shown("comment")
+        covered = next(line for line in checked.splitlines() if line.startswith("The check merged it into "))
+        _, _, output = self.ignore_comment(environment, bug)
+        self.assertIn("### Specular CI: Passed\n", output)
+        self.assertIn(
+            f"Ignored `{bug}`. The report records who dismissed it and why.\n\n{covered}\n\n"
+            "This check: 1m 0s, $1.00, reused at no new cost.",
+            output,
+        )
+        self.assertIn("Commit LATER_HEAD has not been checked.", output)
+        self.push_to_feature("Later change\n")
+        later = self.commented("--workflow", extra_env=environment)
+        self.assertTrue(later.startswith("### Specular CI: Not run\n"), later)
+        self.assertIn(f"#### Last check: Passed\n\nChecked commit: {self.fixture.git('rev-parse', 'feature^')}", later)
+
+    def test_a_killed_check_shows_how_to_resume_it(self) -> None:
+        environment = self.workflow()
+        self.control("hang")
+        self.prepare_pr()
+        self.open_pr("--workflow", extra_env=environment, signal_on=self.fixture.work / "workflow/pid", crash=True)
+        run = self.fixture.latest()
+        again, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(again.returncode, 1, again.stdout + again.stderr)
+        self.assertIn(f"| already attempted (incomplete) (interrupted) | - | {run.name} |", self.summary_row(reports))
+        self.assertIn(f"<code>specular run --ci-dir={self.ci} --run-id={run.name}</code>", self.summary(reports))
+        self.assertEqual(len(self.workflow_calls()), 1)
 
     def test_manual_mode_workflow_fail_fails_the_pr_status(self) -> None:
         environment = self.workflow()
@@ -2496,44 +2695,121 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(len(self.workflow_calls()), 2)
 
     def commented(self, *options: str, **kwargs: Any) -> str:
-        """The PR comment that a PR event hands to the comment job, without its first line; empty if none."""
-        output = self.fixture.work / f"output-{secrets.token_hex(4)}"
-        kwargs["extra_env"] = {**kwargs.get("extra_env", {}), "GITHUB_OUTPUT": str(output)}
+        """The summary that a PR event hands to the comment job, without its first line; empty if none."""
+        self.last_outputs = self.fixture.work / f"output-{secrets.token_hex(4)}"
+        kwargs["extra_env"] = {**kwargs.get("extra_env", {}), "GITHUB_OUTPUT": str(self.last_outputs)}
         self.open_pr(*options, **kwargs)
-        if not output.exists():
-            return ""
-        delimiter, marker, *body, last = output.read_text().split("comment<<", 1)[1].splitlines()
-        self.assertEqual(delimiter, last)
-        self.assertRegex(marker, r"^<!-- specular-ci \d+ -->$")
-        return "\n".join(body)
+        return self.shown("comment")
 
-    def test_requested_check_hands_the_pr_comment_to_the_comment_job(self) -> None:
+    def shown(self, name: str) -> str:
+        """A text of the summary from the last event, without the line that has its time; empty if none."""
+        text = self.outputs(self.last_outputs).get(name)
+        if text is None:
+            return ""
+        marker, _, body = text.partition("\n")
+        self.assertRegex(marker, r"^<!-- specular-ci \d+ -->$")
+        return body
+
+    def test_a_request_gets_its_own_comment_and_updates_the_summary(self) -> None:
+        environment = {**self.workflow(), "GITHUB_RUN_ID": "17"}
+        model = self.fixture.git("rev-parse", "trunk")
         self.manual()
         self.prepare_pr()
-        head = self.fixture.git("rev-parse", "feature")
-        output = self.fixture.work / "output"
-        result, _ = self.event(
-            "issue_comment",
-            {"action": "created", "issue": {"number": 7, "pull_request": {}}, "comment": {"body": "/specular run"}},
-            f"--requested-head={head}",
-            "--requested-branch=trunk",
-            "--requested-by=dev",
-            extra_env={"GITHUB_OUTPUT": str(output)},
+        self.control("report", REPRODUCED)
+        self.comment("--workflow", extra_env=environment)
+        head, base = (self.fixture.git("rev-parse", name) for name in ("feature", "trunk"))
+        start = (
+            f"### Specular CI: Failed\n\nChecked commit: {head}\n\n"
+            f"The check merged it into `trunk` at {base} and started from the model of {model},"
+            " so it also covers 1 unchecked commit on `trunk`.\n\n"
         )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        text = output.read_text()
-        self.assertIn("status_state=success\n", text)
-        self.assertIn(f"### Specular CI: Passed\n\nChecked commit: {head}\n", text)
+        (bug,) = json.loads((self.fixture.latest() / "workflow/ci-bugs.json").read_text())["bugs"]
+        origin = "introduced by this PR or by a commit on the target branch that was not checked before"
+        cost = "This check: 1m 0s, $1.00. All checks this month: $1.00."
+        outputs = self.outputs(self.last_outputs)
+        self.assertEqual(
+            outputs["comment_result"],
+            f"{start}**New bugs (1)**\n\n- `{bug['title']}` ({bug['id']}): {origin}. Test: `renew(2)`\n\n"
+            f"With write access, comment `/specular ignore BUG-<id> <reason>` to dismiss a finding.\n\n{cost}",
+        )
+        self.assertEqual(self.shown("comment"), f"{start}- New bugs: 1\n\n{cost}")
+        self.assertEqual(outputs["comment_run"], "17")
+
+    def test_the_summary_follows_the_head_of_the_pr_in_manual_mode(self) -> None:
+        environment = self.workflow()
+        self.manual()
+        self.prepare_pr()
+        self.assertIn(
+            "has not been checked. Comment `/specular run`", self.commented("--workflow", extra_env=environment)
+        )
+        self.assertNotIn("comment_run", self.outputs(self.last_outputs))
+        self.control("report", REPRODUCED)
+        self.comment("--workflow", extra_env={**environment, "GITHUB_RUN_ID": "17"})
+        failed = self.fixture.git("rev-parse", "feature")
+        during = self.shown("comment_later")
+        last = during[during.index("#### Last check: Failed\n\nChecked commit: ") :]
+        self.assertIn(f"Checked commit: {failed}\n\nThe check merged it into `trunk` at ", last)
+        self.assertTrue(last.endswith("- New bugs: 1\n\nThis check: 1m 0s, $1.00."), last)
+        ask = "Commit {} has not been checked. Comment `/specular run` to check it."
+        counts = f" The failure of {failed} counts until a check passes."
+
+        def summary() -> str:
+            shown = self.commented("--workflow", extra_env={**environment, "GITHUB_RUN_ID": "18"})
+            outputs = self.outputs(self.last_outputs)
+            self.assertEqual((outputs["comment_run"], "comment_result" in outputs), ("17", False))
+            return shown
+
+        self.push_to_feature("PR change, second try\n")
+        head = self.fixture.git("rev-parse", "feature")
+        self.assertEqual(
+            summary(), f"### Specular CI: Failed on an earlier commit\n\n{ask.format(head)}{counts}\n\n{last}"
+        )
+        self.assertEqual(during.replace("LATER_HEAD", head), summary())
+        self.fixture.change_source("Conflicting branch change\n")
+        self.assertEqual(
+            summary(),
+            f"### Specular CI: Failed on an earlier commit\n\nCommit {head} does not merge cleanly into the target"
+            " branch, so it was not checked. Merge the target branch into the PR or rebase it first."
+            f"{counts}\n\nConflicts in:\n\n- `logic.txt`\n\n{last}",
+        )
+        self.fixture.git("checkout", "-q", "feature")
+        self.fixture.git("merge", "-q", "-X", "ours", "--no-edit", "trunk")
+        self.fixture.git("checkout", "-q", "trunk")
+        self.assertIn(f"{ask.format(self.fixture.git('rev-parse', 'feature'))}{counts}\n\n{last}", summary())
+        for action in ("reopened", "ready_for_review"):
+            self.assertEqual(self.commented("--workflow", action=action, extra_env=environment), "")
+        self.control("report", FIXED)
+        self.comment("--workflow", extra_env={**environment, "GITHUB_RUN_ID": "17"})
+        self.assertTrue(self.shown("comment").startswith("### Specular CI: Passed\n"), self.shown("comment"))
+        self.push_to_feature("PR change, third try\n")
+        head = self.fixture.git("rev-parse", "feature")
+        shown = summary()
+        self.assertTrue(
+            shown.startswith(f"### Specular CI: Not run\n\n{ask.format(head)}\n\n#### Last check: Passed\n"), shown
+        )
+        self.assertEqual(len(self.workflow_calls()), 2)
+
+    def test_a_requested_check_of_a_conflict_says_so(self) -> None:
+        self.manual()
+        self.prepare_pr()
+        self.fixture.change_source("Conflicting branch change\n")
+        self.comment(extra_env={"GITHUB_RUN_ID": "17"})
+        outputs = self.outputs(self.last_outputs)
+        self.assertTrue(outputs["comment_result"].startswith("### Specular CI: Not run\n"), outputs)
+        self.assertTrue(outputs["comment_result"].endswith("Conflicts in:\n\n- `logic.txt`"), outputs)
+        self.assertEqual((self.shown("comment"), outputs["comment_run"]), (outputs["comment_result"], "17"))
 
     def test_pr_comment_shows_the_result_bugs_and_cost(self) -> None:
         environment = self.workflow()
         self.prepare_pr()
-        head = self.fixture.git("rev-parse", "feature")
+        head, base = (self.fixture.git("rev-parse", name) for name in ("feature", "trunk"))
         self.assertEqual(
             self.commented("--workflow", extra_env=environment),
             f"### Specular CI: Passed\n\nChecked commit: {head}\n\n"
+            f"The check merged it into `trunk` at {base} and started from the model of the same commit.\n\n"
             "This check: 1m 0s, $1.00. All checks this month: $1.00.",
         )
+        self.assertNotIn("comment_result", self.outputs(self.last_outputs))
         bug = {"id": "BUG-7ce9ea1112f604ac", "title": "Stale lease", "reported_before": True}
         path = self.fixture.latest() / "workflow/ci-bugs.json"
         path.write_text(json.dumps({"version": 1, "bugs": [bug]}))
@@ -2577,36 +2853,44 @@ class GitHubEvents(unittest.TestCase):
         self.prepare_pr()
         self.assertIn("The check stopped on an error. The Actions run shows what to do.", self.commented())
 
-    def test_pr_comment_of_a_conflict_keeps_the_last_check(self) -> None:
+    def test_the_summary_follows_the_head_of_the_pr_in_auto_mode(self) -> None:
         environment = self.workflow()
         self.prepare_pr()
         self.control("report", REPRODUCED)
-        run = {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "17"}
-        checked = self.commented("--workflow", extra_env={**environment, **run})
-        self.assertIn("### Specular CI: Failed", checked)
+        checked = self.commented("--workflow", extra_env={**environment, "GITHUB_RUN_ID": "17"})
+        self.assertIn("**New bugs (1)**", checked)
+        body, _, month = checked.removeprefix("### Specular CI: Failed\n\n").rpartition(" All checks this month: ")
+        self.assertEqual(month, "$1.00.")
+        last = f"#### Last check: Failed\n\n{body}"
+        self.assertEqual(
+            self.shown("comment_later"),
+            f"### Specular CI: Pending\n\nWaiting for the result of commit LATER_HEAD.\n\n{last}",
+        )
+        head = self.fixture.git("rev-parse", "feature")
         self.fixture.change_source("Conflicting branch change\n")
-        for _ in range(2):
-            conflict = self.commented("--workflow", extra_env=environment)
-            self.assertTrue(conflict.startswith("### Specular CI: Not run\n"), conflict)
-            self.assertEqual(conflict.count("### Specular CI: Not run"), 1)
-            self.assertIn("Conflicts in:\n\n- `logic.txt`\n", conflict)
-            link = "[Actions run](https://github.com/example/project/actions/runs/17)"
-            self.assertIn(f"The last check:\n\n{checked}\n\n{link}\n\n---\n\nCommit ", conflict)
-            self.assertTrue(conflict.endswith(", not checked:"), conflict)
-        self.assertEqual(self.commented("--workflow", draft=True, extra_env=environment), "")
+        conflict = (
+            f"### Specular CI: Not run\n\nCommit {head} does not merge cleanly into the target branch, so it was"
+            " not checked. Merge the target branch into the PR or rebase it first.\n\n"
+            f"Conflicts in:\n\n- `logic.txt`\n\n{last}"
+        )
+        draft = f"### Specular CI: Not run\n\nCommit {head} was not checked because the PR is a draft.\n\n{last}"
+        for shown, options in ((conflict, {}), (draft, {"draft": True}), (conflict, {})):
+            self.assertEqual(self.commented("--workflow", extra_env=environment, **options), shown)
+            self.assertEqual(self.outputs(self.last_outputs)["comment_run"], "17")
         self.fixture.git("checkout", "-q", "feature")
         self.fixture.git("merge", "-q", "-X", "ours", "--no-edit", "trunk")
         self.fixture.git("checkout", "-q", "trunk")
         resolved = self.commented("--workflow", extra_env=environment)
         self.assertTrue(resolved.startswith("### Specular CI: Failed\n"), resolved)
-        self.assertNotIn("Not run", resolved)
+        self.assertNotIn("Last check", resolved)
 
     def test_pr_comment_of_a_conflict_without_an_earlier_check(self) -> None:
         self.prepare_pr()
         self.fixture.change_source("Conflicting branch change\n")
-        conflict = self.commented()
+        conflict = self.commented(extra_env={"GITHUB_RUN_ID": "17"})
         self.assertTrue(conflict.startswith("### Specular CI: Not run\n"), conflict)
-        self.assertNotIn("The last check", conflict)
+        self.assertTrue(conflict.endswith("- `logic.txt`"), conflict)
+        self.assertEqual(self.outputs(self.last_outputs)["comment_run"], "17")
 
     def test_pr_comment_names_unchecked_commits_of_the_target(self) -> None:
         environment = self.workflow()
@@ -2620,9 +2904,18 @@ class GitHubEvents(unittest.TestCase):
         self.assertIn("### Specular CI: Failed", shown)
         self.assertIn("introduced by this PR or by a commit on the target branch that was not checked before", shown)
 
-    def test_no_pr_comment_when_the_pr_was_not_run_or_for_a_push(self) -> None:
-        self.prepare_pr()
-        self.assertEqual(self.commented(draft=True), "")
+    def test_an_event_without_a_check_starts_no_summary(self) -> None:
+        self.write_config("trigger:\n  mode: auto\n  ignore_paths: ['docs/**']\n")
+        self.pr_changing("docs/guide.txt")
+        run = {"GITHUB_RUN_ID": "17"}
+        self.assertIn("was not checked because the PR is a draft.", self.commented(draft=True, extra_env=run))
+        self.assertEqual(self.outputs(self.last_outputs).keys(), {"comment"})
+        shown = self.commented(extra_env=run)
+        self.assertIn("was not checked because the PR only changes paths in `ignore_paths`.", shown)
+        self.assertEqual(self.outputs(self.last_outputs).keys(), {"comment"})
+        old = self.fixture.git("rev-parse", "feature")
+        self.push_to_feature("PR change\n")
+        self.assertEqual(self.commented(head=old, extra_env=run), "")
         output = self.fixture.work / "push-output"
         self.push(extra_env={"GITHUB_OUTPUT": str(output)})
         self.assertFalse(output.exists())
@@ -2736,16 +3029,20 @@ class GitHubEvents(unittest.TestCase):
         self.assertTrue((run / "ci-source").exists())
         self.assertEqual(CIStore(self.ci).current()["source_commit"], self.fixture.git("rev-parse", "HEAD"))
 
-    def test_a_check_stops_before_the_disk_is_full_and_resumes(self) -> None:
-        environment = self.workflow()
+    def fill_disk_during_a_check(self) -> Path:
+        """The disk is full while the returned file exists, which the workflow writes in its first step."""
         running = self.fixture.work / "workflow/pid"
-        # The disk is full while the file pid exists, which the workflow writes in its first step.
         with (self.root / "src/specular/runtime.py").open("a") as fixture:
             fixture.write(
                 "\nimport shutil\nfrom types import SimpleNamespace\nactual = shutil.disk_usage\n"
                 f"full = Path({str(running)!r}).exists\n"
                 "shutil.disk_usage = lambda path: SimpleNamespace(free=0) if full() else actual(path)\n"
             )
+        return running
+
+    def test_a_check_stops_before_the_disk_is_full_and_resumes(self) -> None:
+        environment = self.workflow()
+        running = self.fill_disk_during_a_check()
         self.prepare_pr()
         self.control("hang")
         stopped, reports = self.open_pr("--workflow", extra_env=environment)

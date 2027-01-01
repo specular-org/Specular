@@ -17,6 +17,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -202,8 +203,11 @@ class GitHubCI:
         self.source = self.directory / "source"
         self.fd: int | None = None
         self.rows: list[dict[str, Any]] = []
+        self.manual = False
         # Manual mode reports a PR's result as a commit status on its head, written by another job.
         self.commit_status: CommitStatus | None = None
+        # What a PR check covers: the target branch, its tip, and the commit of its model.
+        self.covered: dict[str, str] | None = None
 
     def validate_reports(self) -> None:
         if self.reports == self.reports.parent or self.reports.exists():
@@ -410,7 +414,9 @@ class GitHubCI:
                 or ci.get("attempt") != review["attempt"]
             ):
                 raise CIError("The PR check has changed. Review the latest result before ignoring a finding.")
-            self.cost_limits = self._configuration_file(base).cost_limits
+            config = self._configuration_file(base)
+            self.cost_limits, self.manual = config.cost_limits, config.mode == "manual"
+            self.covered = {"branch": event.branch, "base": base, "model": self.store.current()["source_commit"]}
             target = inputs["target"].split("|", 1)[0].strip()
             work = self.store.path(f"runs/{run_id}/{target}/.specular-output")
             verdict = update_workflow.ignore(output, review["attempt"], bug, event.requested_by, reason)
@@ -452,8 +458,18 @@ class GitHubCI:
         )
         return self.directory / "attempts" / f"{result_key(identity, '', '')}.json"
 
+    def _receipt(self, request: str) -> dict[str, Any]:
+        path = self.directory / "receipts" / f"{request}.json"
+        return read_json(path) if path.is_file() else {}
+
     def _invoke(
-        self, *, candidate: bool, resume_run_id: str | None, cost_limit: str | None, pr: PRCheck | None
+        self,
+        request: str,
+        *,
+        candidate: bool,
+        resume_run_id: str | None,
+        cost_limit: str | None,
+        pr: PRCheck | None,
     ) -> tuple[int, dict[str, Any]]:
         arguments = ["--incremental", f"--ci-dir={self.store.root}"]
         if candidate:
@@ -466,7 +482,6 @@ class GitHubCI:
             arguments.extend([f"--artifact={self.source}", *self.options])
         if cost_limit is not None:
             arguments.append(f"--cost-limit={cost_limit}")
-        request = secrets.token_hex(16)
         previous = os.environ.get("SPECULAR_CI_RECEIPT")
         prior_borrow = os.environ.get("SPECULAR_CI_BORROW_LEASE")
         os.environ["SPECULAR_CI_RECEIPT"] = request
@@ -485,21 +500,28 @@ class GitHubCI:
                 os.environ.pop("SPECULAR_CI_RECEIPT", None)
             else:
                 os.environ["SPECULAR_CI_RECEIPT"] = previous
-        receipt = self.directory / "receipts" / f"{request}.json"
-        return code, read_json(receipt) if receipt.is_file() else {}
+        return code, self._receipt(request)
 
     def _latest_outcome(self, row: dict[str, Any]) -> dict[str, Any]:
         # A manual resume updates the run's result record, not this attempt.
         run_id = row.get("run_id")
+        if run_id is None and "request" in row:
+            run_id = self._receipt(row["request"]).get("run_id")
         if not isinstance(run_id, str) or not _valid_run_id(run_id):
             return row
+        run = self.store.path(f"runs/{run_id}")
+        if not (run / "ci-input.json").is_file():
+            return {**row, "resume": None}  # Someone deleted the run.
         try:
-            latest = read_json(self.store.path(f"runs/{run_id}/ci-result.json"))
+            latest = read_json(run / "ci-result.json")
         except (OSError, ValueError, CIError):
-            return row
+            if not can_resume(run):
+                return row
+            command = resume_command(self.store.root, run_id)
+            latest = {"run_id": run_id, "complete": False, "failure": "interrupted", "resume": command}
         row = {key: value for key, value in row.items() if key not in ("failure", "reason", "resume")}
         if latest.get("complete") is False and latest.get("run_id") == run_id:
-            row.update({key: latest[key] for key in ("failure", "reason", "resume") if key in latest})
+            row.update({key: latest[key] for key in ("run_id", "failure", "reason", "resume") if key in latest})
         return row
 
     def check(
@@ -524,6 +546,7 @@ class GitHubCI:
         # from another PR with the same tree.
         history_pr = event.pr_number if candidate and self.use_update_workflow else None
         superseded = False
+        review: dict[str, Any] = {}
         if history_pr is not None:
             checked = self._pr_latest_check_path(history_pr)
             review = read_json(checked) if checked.is_file() else {}
@@ -590,11 +613,22 @@ class GitHubCI:
                 )
                 return 1
             outcome = self._latest_outcome(previous)
-            if requested and outcome.get("failure") == "cost_limit" and outcome.get("resume"):
+            # The bug history only continues the PR's latest check, which can be one with another configuration.
+            latest = history_pr is None or review.get("request") == previous.get("request")
+            if requested and outcome.get("resume") and latest:
                 # Starting over would pay again for what the stopped check already did.
-                status = f"stopped at a cost limit; resume run {outcome['run_id']} with Run workflow"
-                self.rows.append({**outcome, "status": status})
-                return update_workflow.COST_LIMIT_EXIT_CODE
+                run_id = outcome["run_id"]
+                if outcome.get("failure") == "cost_limit":
+                    status = f"stopped at a cost limit; resume run {run_id} with Run workflow"
+                    self.rows.append({**outcome, "status": status})
+                    return update_workflow.COST_LIMIT_EXIT_CODE
+                # The run has its own copy of this code, which was merged as another commit then.
+                merged = sha(read_json(self.store.path(f"runs/{run_id}/ci-input.json")).get("source_commit"))
+                code = self._run_check(merged, candidate=candidate, resume_run_id=run_id)
+                if history_pr is not None:
+                    self._record_review(history_pr, self.rows[-1])
+                    self._reused_review(event, run_id, pr_base)
+                return code
             if previous.get("verdict") in ("PASS", "WARNING", "FAIL"):
                 if history_pr is not None and previous.get("run_id"):
                     self._reused_review(event, previous["run_id"], pr_base)
@@ -706,6 +740,7 @@ class GitHubCI:
         pr: PRCheck | None = None,
     ) -> int:
         result = {"commit": commit, "status": "incomplete", "complete": False}
+        request = secrets.token_hex(16)
         with contextlib.ExitStack() as stack:
             if attempt_path is not None:
                 pipeline = CIPipeline()
@@ -733,16 +768,19 @@ class GitHubCI:
                     raise CIError(str(exc)) from exc
                 if pipeline.use_update_workflow:
                     update_workflow.preflight()
-                write_json(attempt_path, result)
+                write_json(attempt_path, {**result, "request": request})
                 # A refused start must not invalidate feedback on the last completed check.
                 if pr is not None:
                     write_json(
-                        self._pr_latest_check_path(pr.number), {"tree": pr.tree, "head": pr.head, "base": pr.base}
+                        self._pr_latest_check_path(pr.number),
+                        {"tree": pr.tree, "head": pr.head, "base": pr.base, "request": request},
                     )
             cost_limit = str(round(limit, 6)) if limit is not None else None
             if cost_limit is None and run is not None and (run / "workflow").is_dir():
                 cost_limit = "none"  # The run would keep its earlier limit.
-            code, receipt = self._invoke(candidate=candidate, resume_run_id=resume_run_id, cost_limit=cost_limit, pr=pr)
+            code, receipt = self._invoke(
+                request, candidate=candidate, resume_run_id=resume_run_id, cost_limit=cost_limit, pr=pr
+            )
         run_id = receipt.get("run_id", resume_run_id)
         if resume_run_id is not None and run_id != resume_run_id:
             raise CIError("resume receipt does not match the requested run ID")
@@ -784,7 +822,7 @@ class GitHubCI:
                 result.update({key: receipt[key] for key in ("failure", "reason", "resume") if key in receipt})
                 usage = receipt.get("usage")
         if attempt_path is not None:
-            write_json(attempt_path, result)
+            write_json(attempt_path, {**result, "request": request})
         # Only a row that launched the Agent in this workflow run shows usage.
         self.rows.append({**result, "usage": usage})
         if code in INTERRUPTED_EXIT_CODES:
@@ -845,8 +883,6 @@ class GitHubCI:
         self,
         event: Event,
         target: str,
-        base: str,
-        model_commit: str,
         *,
         force: bool,
         pr_base: str,
@@ -856,7 +892,7 @@ class GitHubCI:
         row = self.rows[-1]
         notes = [f"requested by @{event.requested_by}"]
         # Manual mode leaves main unchecked, so this check also covers the commits since the model.
-        unchecked = int(git(self.source, "rev-list", "--count", f"{model_commit}..{base}"))
+        unchecked = self._unchecked_commits()
         if unchecked:
             notes.append(f"also covers {unchecked} unchecked commit{'s' if unchecked > 1 else ''} on {event.branch}")
         row["status"] = f"{row['status']} ({'; '.join(notes)})"
@@ -866,6 +902,11 @@ class GitHubCI:
         self.commit_status.fails_later_head = self.commit_status.state == "failure"
         self._save_pr_result(event, row)
         return code
+
+    def _unchecked_commits(self) -> int:
+        """How many commits the target branch of the PR is ahead of its latest checked model."""
+        assert self.covered is not None
+        return int(git(self.source, "rev-list", "--count", f"{self.covered['model']}..{self.covered['base']}"))
 
     def _save_pr_result(self, event: Event, row: dict[str, Any]) -> None:
         """Keep the last finished check and any later dismissal on that check."""
@@ -911,15 +952,19 @@ class GitHubCI:
         self.commit_status = self._unchecked_head_status(event, "comment /specular run to check")
         return code
 
+    def _failed_head(self, number: int) -> str | None:
+        """The PR head whose failure still counts. A new push does not clear it; only a check of that version can."""
+        record = self._pr_record(number)
+        previous = read_json(record) if record.is_file() else {}
+        return str(previous["head"]) if previous.get("verdict") == "FAIL" else None
+
     def _unchecked_head_status(self, event: Event, reason: str) -> CommitStatus:
         """A PR head that no check covers passes as not run, or keeps the PR's failure."""
         assert event.pr_number is not None
-        record = self._pr_record(event.pr_number)
-        previous = read_json(record) if record.is_file() else {}
-        # A new push does not clear a failure; only a check of this version can.
-        if previous.get("verdict") == "FAIL":
+        failed = self._failed_head(event.pr_number)
+        if failed is not None:
             return CommitStatus(
-                event.target, "failure", f"FAIL on {previous['head'][:12]}; comment /specular run to check this version"
+                event.target, "failure", f"FAIL on {failed[:12]}; comment /specular run to check this version"
             )
         return CommitStatus(event.target, "success", f"not run: {reason}")
 
@@ -933,7 +978,7 @@ class GitHubCI:
             current = self.store.current()
             config = self._configuration_file(self._branch_tip(event.branch, current["source_commit"]))
             self.cost_limits = config.cost_limits
-            manual = config.mode == "manual"
+            manual = self.manual = config.mode == "manual"
             if event.kind == "pr":
                 if event.requested_by is not None and not manual:
                     return self._not_run(event, "manual commands are off")
@@ -983,10 +1028,9 @@ class GitHubCI:
                             self.commit_status = self._unchecked_head_status(event, reason)
                         return self._not_run(event, reason, conflicts=conflicts.splitlines())
                     target = git(self.source, "rev-parse", "HEAD")
+                    self.covered = {"branch": event.branch, "base": base, "model": current["source_commit"]}
                     if event.requested_by is not None:
-                        return self._requested_check(
-                            event, target, base, current["source_commit"], force=force, pr_base=pr_base
-                        )
+                        return self._requested_check(event, target, force=force, pr_base=pr_base)
                     if manual:
                         return self._unrequested_pr(event, target, base)
                     if self._only_ignored(base, target, config):
@@ -1175,38 +1219,60 @@ class GitHubCI:
             with Path(summary).open("a") as stream:
                 stream.write(content)
 
-    def _result_comment(self, event: Event, row: dict[str, Any] | None) -> str:
+    def _checked_comments(self, event: Event, row: dict[str, Any] | None) -> tuple[dict[str, str], dict[str, Any]]:
+        """The comments on a check, and what the summary keeps of it when a later commit is on the PR."""
         run_id = row.get("run_id") if row is not None else None
         run = self.store.path(f"runs/{run_id}") if isinstance(run_id, str) and _valid_run_id(run_id) else None
         month = None
         if self.use_update_workflow:
             start = ci_cost_limits.period_start("per_month", datetime.now())
             month = ci_cost_limits.usage_since(self.store.path("runs"), start)
-        return pr_comment.body(event.target, row, run, month, self.cost_limits.get("per_month"))
+        limit = self.cost_limits.get("per_month")
+        covered = None
+        if row is not None and row.get("complete") is True and self.covered is not None:
+            covered = {**self.covered, "unchecked": self._unchecked_commits()}
+        check = partial(pr_comment.check, event.target, row, run, covered)
+        texts = {"comment": pr_comment.summary(*check(month, limit, manual=self.manual, short=self.manual))}
+        if event.requested_by is not None:
+            texts["comment_result"] = pr_comment.titled(*check(month, limit, manual=self.manual))
+        result, text = check(None, None, short=self.manual)
+        return texts, {"result": result, "text": text, "run": os.environ.get("GITHUB_RUN_ID", "")}
 
     def comment(self, event: Event | None) -> None:
-        """Hand the text of the PR comment to the job that may post it."""
+        """Hand the texts of the PR comments to the job that may post them."""
         output = os.environ.get("GITHUB_OUTPUT")
-        row = self.rows[-1] if self.rows else None
         if not output or event is None or event.pr_number is None:
             return
+        row = self.rows[-1] if self.rows else None
+        failed = self._failed_head(event.pr_number) if self.manual else None
         saved = self.directory / "comments" / f"{event.pr_number}.json"
-        if row is not None and "conflicts" in row:
-            last = read_json(saved)["text"] if saved.is_file() else None
-            text = pr_comment.conflict(event.target, row["conflicts"], last)
-        elif row is not None and str(row["status"]).startswith("not run"):
-            return
+        if row is not None and str(row["status"]).startswith("not run: "):
+            if self.manual and self.commit_status is None:
+                return  # The PR's commit and its status are unchanged.
+            reason = str(row["status"]).removeprefix("not run: ")
+            state = pr_comment.not_run(event.target, reason, row.get("conflicts", []), failed)
+            if state is None:
+                return
+            last = read_json(saved).get("last") if saved.is_file() else None
+            texts = {"comment": pr_comment.summary(*state, last)}
+            if event.requested_by is not None:
+                texts["comment_result"] = pr_comment.titled(*state)
         else:
-            text = self._result_comment(event, row)
+            texts, last = self._checked_comments(event, row)
             if saved.parent.is_dir():
-                server, repository, run = (
-                    os.environ.get(f"GITHUB_{name}") for name in ("SERVER_URL", "REPOSITORY", "RUN_ID")
-                )
-                link = f"\n\n[Actions run]({server}/{repository}/actions/runs/{run})" if run else ""
-                write_json(saved, {"text": text + link})
+                write_json(saved, {"last": last})
+        # The run that the summary links. Without one, the job does not start a summary.
+        if last is not None:
+            texts["comment_run"] = last["run"]
+            # For a commit pushed since the check started. In manual mode, nobody asked to check it yet.
+            later = pr_comment.not_run("LATER_HEAD", "no check was requested", [], failed) if self.manual else None
+            texts["comment_later"] = pr_comment.summary(*(later or pr_comment.PENDING), last)
+        elif row is not None and row.get("conflicts"):
+            texts["comment_run"] = os.environ.get("GITHUB_RUN_ID", "")
         delimiter = secrets.token_hex(16)
         with Path(output).open("a") as stream:
-            stream.write(f"comment<<{delimiter}\n{text}\n{delimiter}\n")
+            for key, text in texts.items():
+                stream.write(f"{key}<<{delimiter}\n{text}\n{delimiter}\n")
 
 
 def _append(variable: str, text: str) -> None:

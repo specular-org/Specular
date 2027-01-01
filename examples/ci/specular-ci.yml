@@ -119,6 +119,9 @@ jobs:
       status_description: ${{ steps.check.outputs.status_description }}
       status_fails_later_head: ${{ steps.check.outputs.status_fails_later_head }}
       comment: ${{ steps.check.outputs.comment }}
+      comment_later: ${{ steps.check.outputs.comment_later }}
+      comment_result: ${{ steps.check.outputs.comment_result }}
+      comment_run: ${{ steps.check.outputs.comment_run }}
       report: ${{ steps.report.outputs.artifact-url }}
     env:
       CI_DIR: ${{ vars.SPECULAR_CI_DIR }}
@@ -268,26 +271,78 @@ jobs:
             esac
           fi
 
-  # A separate job, so the agent never has write access.
-  comment:
-    needs: [authorize, check]
+  # Shows in the PR's summary comment that a result is not there yet. This job and
+  # the next one are separate from the check, so the agent never has write access.
+  comment-pending:
+    needs: authorize
     if: >-
-      !cancelled() && (github.event_name == 'pull_request_target' || github.event_name == 'issue_comment') &&
-      needs.check.result != 'skipped' &&
-      (needs.check.outputs.comment != '' || (needs.check.result != 'success' && needs.authorize.outputs.feedback_base == ''))
+      !cancelled() && ((needs.authorize.outputs.head != '' && needs.authorize.outputs.feedback_base == '') || (
+      github.event_name == 'pull_request_target' && github.event.action == 'synchronize' &&
+      github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
-    concurrency: specular-comment-${{ github.event.pull_request.number || github.event.issue.number }}
+    concurrency:
+      group: specular-comment-${{ github.event.pull_request.number || github.event.issue.number }}
+      queue: max # Without it, a waiting job is canceled when another one arrives.
     steps:
-      - name: Update the PR comment
+      - name: Update the summary
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
           HEAD: ${{ github.event.pull_request.head.sha || needs.authorize.outputs.head }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The event of a later push shows that commit.
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)" == "$HEAD" ]] || exit 0
+          found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq '
+            .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- specular-ci ")))
+            | .id, .body')
+          id=${found%%$'\n'*} summary=${found#*$'\n'}
+          # The last check has its own heading, unless the summary is only about that check.
+          last=${summary#*$'\n#### Last check: '}
+          [[ "$last" != "$summary" ]] || last=${summary#*$'\n### Specular CI: '}
+          [[ "$last" == *$'\nChecked commit: '* ]] || last=
+          text="### Specular CI: Pending
+
+          Waiting for the result of commit $HEAD. [Actions run]($RUN)${last:+
+
+          #### Last check: $last}"
+          if [[ -n "$id" ]]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" --silent \
+              -f body="${summary%%$'\n'*}"$'\n'"$text"
+          elif [[ "$GITHUB_EVENT_NAME" == issue_comment ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --silent -f body="<!-- specular-ci 0 -->"$'\n'"$text"
+          fi
+
+  # Updates the summary after the check, also if someone canceled it. In manual
+  # mode, it also answers each `/specular run` with a comment that shows the result.
+  comment:
+    needs: [authorize, comment-pending, check]
+    if: >-
+      always() && (github.event_name == 'pull_request_target' || github.event_name == 'issue_comment') &&
+      needs.check.result != 'skipped' &&
+      (needs.check.outputs.comment != '' || (needs.check.result != 'success' && needs.authorize.outputs.feedback_base == ''))
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    concurrency:
+      group: specular-comment-${{ github.event.pull_request.number || github.event.issue.number }}
+      queue: max
+    steps:
+      - name: Update the PR comments
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          HEAD: ${{ github.event.pull_request.head.sha || needs.authorize.outputs.head }}
+          SUMMARY: ${{ needs.check.outputs.comment }}
+          LATER: ${{ needs.check.outputs.comment_later }}
+          RESULT: ${{ needs.check.outputs.comment_result }}
+          LAST_RUN: ${{ needs.check.outputs.comment_run }}
           FEEDBACK_BASE: ${{ needs.authorize.outputs.feedback_base }}
-          COMMENT: ${{ needs.check.outputs.comment }}
           REPORT: ${{ needs.check.outputs.report }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -296,24 +351,48 @@ jobs:
             live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.state, .head.sha, .base.sha] | join(" ")')
             [[ "$live" == "open $HEAD $FEEDBACK_BASE" ]] || exit 0
           fi
-          if [[ -z "$COMMENT" ]]; then
-            COMMENT="<!-- specular-ci $(date +%s) -->
-          ### Specular CI: Incomplete
+          comments="repos/$GITHUB_REPOSITORY/issues/$PR/comments"
+          if [[ -z "$SUMMARY" ]]; then
+            RESULT="### Specular CI: Incomplete
 
           Checked commit: $HEAD
 
           The check did not finish. The Actions run shows why."
+            SUMMARY="<!-- specular-ci $(date +%s) -->"$'\n'"$RESULT"
+            LAST_RUN=$GITHUB_RUN_ID
           fi
-          COMMENT+=$'\n\n'"${REPORT:+[Report]($REPORT) | }[Actions run]($RUN)"
-          # The first line of the comment holds the time of its check.
-          found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --jq '
-            .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- specular-ci ")))
-            | "\(.id) \(.body | split(" ")[2])"')
-          read -r id time <<< "$found" || true
+          found=$(gh api --paginate "$comments?per_page=100" --jq '
+            .[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- specular-ci")))
+            | "\(.body | split("\n")[0]) \(.id) \(.html_url)"')
+          id='' time=0 result=''
+          while read -r _ kind key _ number link; do
+            if [[ "$kind" == specular-ci ]]; then
+              id=$number time=$key
+            elif [[ "$key" == "$LAST_RUN" ]]; then
+              result=$link
+            fi
+          done <<< "$found"
+          report=${REPORT:+"[Report]($REPORT) | "}
+          if [[ "$GITHUB_EVENT_NAME" == issue_comment && -z "$FEEDBACK_BASE" ]]; then
+            link=$(gh api "$comments" --jq .html_url \
+              -f body="<!-- specular-ci-result $GITHUB_RUN_ID -->"$'\n'"$RESULT"$'\n\n'"${report}[Actions run]($RUN)")
+            [[ "$LAST_RUN" != "$GITHUB_RUN_ID" ]] || result=$link
+          fi
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          if [[ "$head" != "$HEAD" ]]; then
+            [[ -n "$LATER" ]] || exit 0
+            SUMMARY=${LATER/LATER_HEAD/$head}
+          fi
+          if [[ -n "$LAST_RUN" ]]; then
+            [[ "$LAST_RUN" == "$GITHUB_RUN_ID" ]] || report=''
+            SUMMARY+=$'\n\n'"${result:+[Result]($result) | }${report}[Actions run](${RUN%/*}/$LAST_RUN)"
+          fi
+          # The first line of the summary holds the time of its text.
           if [[ -z "$id" ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$COMMENT" --silent
-          elif (( $(cut -d ' ' -f 3 <<< "${COMMENT%%$'\n'*}") >= time )); then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$COMMENT" --silent
+            # Only a check or a conflict starts a summary.
+            [[ -z "$LAST_RUN" ]] || gh api "$comments" --silent -f body="$SUMMARY"
+          elif (( $(cut -d ' ' -f 3 <<< "${SUMMARY%%$'\n'*}") >= time )); then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" --silent -f body="$SUMMARY"
           else
-            echo "The comment already shows a later check."
+            echo "The summary already shows a later check."
           fi
