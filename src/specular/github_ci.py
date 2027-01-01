@@ -39,7 +39,14 @@ from specular import (
 from specular.adapters.utils.run_lock import CI_EVENT_LOCK_FD_ENV
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.ci_identity import check_key
-from specular.ci_inheritance import candidate_for, inherit, matches_source, result_key, reviewed_verdict
+from specular.ci_inheritance import (
+    MergedPr,
+    candidate_for,
+    inherit,
+    matches_source,
+    result_key,
+    reviewed_verdict,
+)
 from specular.ci_store import CIError, CIStore, git, read_json, write_json
 from specular.ci_workflow import INTERRUPTED_EXIT_CODES, CIPipeline, can_resume, failure_result, resume_command
 from specular.pipelinelib import DISK_FULL_RC, MINIMUM_FREE_BYTES, Pipeline, _valid_run_id, disk_is_full
@@ -89,6 +96,8 @@ class Event:
     head_ref: str | None = None
     requested_by: str | None = None
     action: str | None = None
+    # The PR that a push merged, as `specular ci --find-merged-pr` found it.
+    merged_pr: int | None = None
 
     @classmethod
     def parse(cls, name: str, payload: dict[str, Any], environment: dict[str, str]) -> Event | None:
@@ -298,13 +307,30 @@ class GitHubCI:
             raise CIError("automatic CI needs an explicit model (--model or a configured model environment variable)")
         return key
 
-    def _pr_checked_tree_path(self, pr_number: int) -> Path:
-        """Where the tree of a PR's latest check with the update workflow is kept."""
+    def _pr_latest_check_path(self, pr_number: int) -> Path:
+        """Where a PR's latest check with the update workflow is kept: its tree, and its snapshot once complete."""
         return self.directory / "prs" / f"{pr_number}.json"
+
+    def _record_complete_pr_check(self, token: str, snapshot: dict[str, Any]) -> None:
+        """Keep the snapshot of a PR's latest check, so the merge finds the PR's own result by its number."""
+        pr = (snapshot.get("revisions") or {}).get("pr")
+        path = self._pr_latest_check_path(pr) if pr is not None else None
+        # A resumed check is still the latest only if no later push started another.
+        if path is not None and path.is_file():
+            latest = read_json(path)
+            if latest.get("tree") == snapshot["source_tree"]:
+                write_json(path, {**latest, "snapshot": token})
+
+    def _merged_pr(self, event: Event) -> MergedPr | None:
+        """The PR that this push merged, for the update workflow, which records the merge of that PR."""
+        if event.merged_pr is None or not self.use_update_workflow:
+            return None
+        path = self._pr_latest_check_path(event.merged_pr)
+        return MergedPr(event.merged_pr, read_json(path).get("snapshot") if path.is_file() else None)
 
     def _record_review(self, number: int, row: dict[str, Any], *, resume: bool = False) -> None:
         """Pin the attempt shown to the developer, not the one on disk when a comment arrives."""
-        path = self._pr_checked_tree_path(number)
+        path = self._pr_latest_check_path(number)
         if not path.is_file() or not row.get("run_id"):
             return
         review = read_json(path)
@@ -320,7 +346,7 @@ class GitHubCI:
         """A rebase or empty commit can reuse a check but needs a new feedback cutoff."""
         if event.pr_number is None or not self.use_update_workflow:
             return
-        path = self._pr_checked_tree_path(event.pr_number)
+        path = self._pr_latest_check_path(event.pr_number)
         review = read_json(path)
         if review.get("run_id") != run_id or not review.get("attempt") or not base:
             return
@@ -344,7 +370,7 @@ class GitHubCI:
         created = datetime.strptime(str(comment.get("created_at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         with self.serialized():
             self._bind_branch(event, create=False)
-            path = self._pr_checked_tree_path(event.pr_number)
+            path = self._pr_latest_check_path(event.pr_number)
             review = read_json(path) if path.is_file() else {}
             run_id = review.get("run_id")
             if (
@@ -499,7 +525,7 @@ class GitHubCI:
         history_pr = event.pr_number if candidate and self.use_update_workflow else None
         superseded = False
         if history_pr is not None:
-            checked = self._pr_checked_tree_path(history_pr)
+            checked = self._pr_latest_check_path(history_pr)
             review = read_json(checked) if checked.is_file() else {}
             superseded = review.get("tree") != tree
             # A different target can produce the same merge tree. Only rebind
@@ -516,6 +542,8 @@ class GitHubCI:
                 if (reused_candidate.get("revisions") or {}).get("pr") != history_pr:
                     reused_candidate = None
             from_current = matches_source(self.store, current, tree, configuration)
+            if history_pr is not None and reused_candidate is not None:
+                self._record_complete_pr_check(reused_candidate["token"], reused_candidate)
             if from_current or reused_candidate is not None:
                 evidence = current if from_current else reused_candidate
                 assert evidence is not None
@@ -532,11 +560,16 @@ class GitHubCI:
                 self.rows.append(result)
                 return ci_verdict.exit_code(evidence["verdict"])
         if not candidate and not force:
-            reused = inherit(self.store, self.source, commit, configuration)
+            merged_pr = self._merged_pr(event)
+            reused = inherit(self.store, self.source, commit, configuration, merged_pr=merged_pr)
             if reused is not None:
+                status = "inherited PR result" if reused["reuse_kind"] == "candidate" else "reused current result"
+                if status == "inherited PR result" and self.use_update_workflow and merged_pr is None:
+                    # Without the merged PR's number, the result of another PR with the same tree can match.
+                    status += " (matched by files; the merged PR is unknown)"
                 result = {
                     "commit": commit,
-                    "status": "inherited PR result" if reused["reuse_kind"] == "candidate" else "reused current result",
+                    "status": status,
                     "complete": True,
                     "verdict": reused["verdict"],
                     "run_id": reused["evidence_run_id"],
@@ -704,7 +737,7 @@ class GitHubCI:
                 # A refused start must not invalidate feedback on the last completed check.
                 if pr is not None:
                     write_json(
-                        self._pr_checked_tree_path(pr.number), {"tree": pr.tree, "head": pr.head, "base": pr.base}
+                        self._pr_latest_check_path(pr.number), {"tree": pr.tree, "head": pr.head, "base": pr.base}
                     )
             cost_limit = str(round(limit, 6)) if limit is not None else None
             if cost_limit is None and run is not None and (run / "workflow").is_dir():
@@ -733,6 +766,8 @@ class GitHubCI:
                 or ci_verdict.exit_code(snapshot.get("verdict")) != code
             ):
                 raise CIError("completed result does not match the CI verdict/exit status")
+            if candidate:
+                self._record_complete_pr_check(receipt["snapshot"], snapshot)
             status = "candidate checked" if candidate else "checked"
             result.update(
                 {
@@ -1208,6 +1243,31 @@ def authorize_comment(event_name: str | None, event_path: Path | None, branch: s
     return 0
 
 
+def find_merged_pr(event_name: str | None, event_path: Path | None) -> int:
+    """The workflow's merged-pr job: it has a read-only token and no checkout, and starts no check.
+
+    If it fails, the check job still runs and finds a PR result by the merged files.
+    """
+    try:
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        repository = os.environ.get("GITHUB_REPOSITORY")
+        if event_name != "push" or event_path is None:
+            raise ValueError("--find-merged-pr handles a push event")
+        if not token or not repository:
+            raise ValueError("--find-merged-pr needs GH_TOKEN and GITHUB_REPOSITORY")
+        result = ci_request.merged_pr(read_json(event_path), repository, ci_request.github_get(token))
+    except (OSError, ValueError, CIError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        _append("GITHUB_STEP_SUMMARY", f"# Specular CI\n\nCannot find the merged PR: {html.escape(str(error))}\n")
+        return 1
+    if isinstance(result, str):
+        print(f"No merged PR: {result}")
+        return 0
+    print(f"Merged PR: {result}")
+    _append("GITHUB_OUTPUT", f"merged_pr={result}\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     rename_check.exit_on_legacy_settings()
     exit_on_invalid_switches()
@@ -1236,9 +1296,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--requested-by", help="GitHub user who asked for the check")
     parser.add_argument("--requested-base", help="Target commit authorized for feedback on a PR check")
     parser.add_argument("--cost-limit", help="New cost limit in USD for the resumed check, or none")
+    parser.add_argument(
+        "--find-merged-pr",
+        action="store_true",
+        help="Find the PR that a push merged (with GH_TOKEN); write its number to GITHUB_OUTPUT",
+    )
+    parser.add_argument("--merged-pr", type=int, help="PR that `--find-merged-pr` found for a push event")
     args, options = parser.parse_known_args(argv)
     if args.authorize:
         return authorize_comment(args.event_name, args.event_path, args.branch)
+    if args.find_merged_pr:
+        return find_merged_pr(args.event_name, args.event_path)
     if args.ci_dir is None or args.artifact is None or args.reports_dir is None:
         parser.error("--ci-dir, --artifact and --reports-dir are required")
     runner = GitHubCI(args.ci_dir, args.artifact, args.reports_dir, options)
@@ -1271,6 +1339,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.event_name not in {"schedule", "workflow_dispatch"} and args.branch != event.branch:
                 raise CIError("configured branch does not match the source event")
             event = replace(event, branch=args.branch)
+        if args.merged_pr is not None and event is not None:
+            if args.event_name != "push" or args.merged_pr <= 0:
+                raise CIError("--merged-pr needs a push event and a PR number")
+            event = replace(event, merged_pr=args.merged_pr)
         if args.force and args.event_name != "workflow_dispatch":
             raise CIError("--force is only available for an explicit manual dispatch")
         if args.revision and (args.event_name != "workflow_dispatch" or args.revision.startswith("-")):

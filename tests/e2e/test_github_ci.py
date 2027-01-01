@@ -1413,7 +1413,7 @@ class GitHubEvents(unittest.TestCase):
             "sys.path.insert(0, WORKFLOW)\n"
             "import bug_records\n"
             "control = Path(__file__).parent\n"
-            "HISTORY = ('--ci-dir=', '--base=', '--revision=', '--pr=', '--pr-base=')\n"
+            "HISTORY = ('--ci-dir=', '--base=', '--revision=', '--pr=', '--pr-base=', '--pr-revision=')\n"
             "history = {arg[2:].partition('=')[0]: arg.partition('=')[2] for arg in sys.argv[1:] if arg.startswith(HISTORY)}\n"
             "if history:\n"
             "    with (control / 'history').open('a') as stream:\n"
@@ -1558,9 +1558,13 @@ class GitHubEvents(unittest.TestCase):
     def tree(self, revision: str) -> str:
         return self.fixture.git("rev-parse", f"{revision}^{{tree}}")
 
-    def workflow_push(self, environment: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], Path]:
+    def workflow_push(
+        self, environment: dict[str, str], *options: str
+    ) -> tuple[subprocess.CompletedProcess[str], Path]:
         head = self.fixture.git("rev-parse", "HEAD")
-        return self.event("push", {"ref": "refs/heads/trunk", "after": head}, "--workflow", extra_env=environment)
+        return self.event(
+            "push", {"ref": "refs/heads/trunk", "after": head}, "--workflow", *options, extra_env=environment
+        )
 
     def pr_push(self, text: str) -> None:
         self.fixture.git("checkout", "-q", "feature")
@@ -1632,15 +1636,24 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         self.assertEqual(len(self.workflow_calls()), 1)
         self.squash()
-        pushed, reports = self.event(
-            "push",
-            {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")},
-            "--workflow",
-            extra_env=environment,
-        )
+        pushed, reports = self.workflow_push(environment, "--merged-pr=7")
         self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
         self.assertEqual(len(self.workflow_calls()), 1)
-        self.assertRegex((reports / "summary.md").read_text(), r"\| inherited PR result \| PASS \|")
+        self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
+
+    def test_workflow_merge_without_the_pr_number_finds_the_pr_check_by_its_tree(self) -> None:
+        environment = self.workflow()
+        self.prepare_pr()
+        checked, _ = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        self.squash()
+        # For example, the job that finds the merged PR failed.
+        pushed, reports = self.workflow_push(environment)
+        self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        self.assertEqual(len(self.workflow_calls()), 1)
+        self.assertIn(
+            "| inherited PR result (matched by files; the merged PR is unknown) | PASS |", self.summary_row(reports)
+        )
 
     def test_workflow_review_notes_without_bugs_warn_and_reach_the_report(self) -> None:
         environment = self.workflow()
@@ -1681,7 +1694,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
         self.assertIn("| candidate checked | PASS |", self.summary_row(reports))
         self.squash()
-        merged, reports = self.workflow_push(environment)
+        merged, reports = self.workflow_push(environment, "--merged-pr=7")
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
         self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
         self.assertEqual(len(self.workflow_calls()), 3)
@@ -1746,7 +1759,7 @@ class GitHubEvents(unittest.TestCase):
         again, _ = self.open_pr("--workflow", extra_env=environment)
         self.assertEqual(again.returncode, 0, again.stderr)
         self.squash()
-        merged, reports = self.workflow_push(environment)
+        merged, reports = self.workflow_push(environment, "--merged-pr=7")
         self.assertEqual(merged.returncode, 0, merged.stderr)
         self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
         self.assertEqual(len(self.workflow_calls()), 1)
@@ -2044,10 +2057,140 @@ class GitHubEvents(unittest.TestCase):
         started = self.workflow_history()[-1]
         self.assertEqual((started["base"], started["pr-base"]), (model, self.tree("trunk")))
         self.squash()
-        merged, reports = self.workflow_push(environment)
+        merged, reports = self.workflow_push(environment, "--merged-pr=7")
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
         self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
         self.assertEqual(len(self.workflow_calls()), 2)
+
+    def land_other_change_on_the_target(self, environment: dict[str, str]) -> None:
+        """Another change lands on the target after the PR check; the branch checks it without findings."""
+        self.control("report", '{"bugs": []}')
+        (self.source / "other.txt").write_text("Other change\n")
+        self.fixture.commit("Other change")
+        other, reports = self.workflow_push(environment)
+        self.assertEqual(other.returncode, 0, other.stdout + other.stderr)
+        self.assertIn("| checked | PASS |", self.summary_row(reports))
+
+    def test_workflow_bug_reported_on_a_pr_stays_known_after_the_target_moved(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        reported, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(reported.returncode, 2, reported.stdout + reported.stderr)
+        self.assertIn("| candidate checked | FAIL |", self.summary_row(reports))
+        self.land_other_change_on_the_target(environment)
+        # The merged tree differs from the PR's checked tree, and the check of the merged code finds the same bug.
+        self.control("report", REPRODUCED)
+        self.squash()
+        merged, reports = self.workflow_push(environment, "--merged-pr=7")
+        # The merge of PR 7 is recorded with the base and tree of its check.
+        pr_check, *_, merge, branch_check = self.workflow_history()
+        self.assertEqual(merge["command"], "record-merge")
+        self.assertEqual(
+            (merge["pr"], merge["base"], merge["pr-revision"]), ("7", pr_check["base"], pr_check["revision"])
+        )
+        self.assertEqual(branch_check["command"], "start")
+        # The PR reported the bug before the merge, so the branch shows it as a known bug, not a new failure.
+        self.assertIn("| checked | WARNING |", self.summary_row(reports))
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+
+    def test_workflow_bug_ignored_on_a_pr_is_known_after_the_target_moved(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        reported, _ = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(reported.returncode, 2, reported.stdout + reported.stderr)
+        run = self.fixture.latest() / "workflow"
+        bug = json.loads((run / "ci-bugs.json").read_text())["bugs"][0]["id"]
+        ignored = subprocess.run(
+            [
+                sys.executable,
+                str(update_workflow.WORKFLOW / "run.py"),
+                "ignore",
+                str(run),
+                bug,
+                "--actor=alice",
+                "--reason=Expected behavior",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(ignored.returncode, 0, ignored.stdout + ignored.stderr)
+        self.land_other_change_on_the_target(environment)
+        self.control("report", REPRODUCED)
+        self.squash()
+        merged, reports = self.workflow_push(environment, "--merged-pr=7")
+        # The bug was ignored on the PR, so it does not fail the branch as a new bug. The decision was about the
+        # PR's files, so the branch still shows the bug as known.
+        self.assertIn("| checked | WARNING |", self.summary_row(reports))
+        self.assertNotIn("| FAIL |", self.summary_row(reports))
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+
+    def test_workflow_bug_reported_on_a_pr_is_known_when_the_merge_is_checked_with_another_model(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        reported, _ = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(reported.returncode, 2, reported.stdout + reported.stderr)
+        # The merged tree is the PR's checked tree, but the branch cannot reuse a check by another model.
+        self.control("report", REPRODUCED)
+        self.squash()
+        head = self.fixture.git("rev-parse", "HEAD")
+        merged, reports = self.event(
+            "push",
+            {"ref": "refs/heads/trunk", "after": head},
+            "--workflow",
+            "--merged-pr=7",
+            model="different-model",
+            extra_env=environment,
+        )
+        pr_check, merge, branch_check = self.workflow_history()
+        self.assertEqual(merge["command"], "record-merge")
+        self.assertEqual((merge["pr"], merge["pr-revision"]), ("7", pr_check["revision"]))
+        self.assertEqual(branch_check["command"], "start")
+        self.assertIn("| checked | WARNING |", self.summary_row(reports))
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+
+    def test_workflow_merge_finds_a_pr_check_published_after_its_job_failed(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        reported, _ = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(reported.returncode, 2, reported.stdout + reported.stderr)
+        # As if the job failed after the check published its result: the PR's record has only what was checked.
+        latest = self.ci / ".github-ci/prs/7.json"
+        started = {key: json.loads(latest.read_text())[key] for key in ("tree", "head", "base")}
+        latest.write_text(json.dumps(started))
+        again, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(again.returncode, 2, again.stdout + again.stderr)
+        self.assertIn("reused candidate result", self.summary_row(reports))
+        self.land_other_change_on_the_target(environment)
+        self.control("report", REPRODUCED)
+        self.squash()
+        merged, reports = self.workflow_push(environment, "--merged-pr=7")
+        self.assertEqual(self.workflow_history()[-2]["command"], "record-merge")
+        self.assertIn("| checked | WARNING |", self.summary_row(reports))
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+
+    def test_workflow_merge_uses_the_merged_pr_not_another_pr_with_the_same_tree(self) -> None:
+        environment = self.workflow()
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        failed, reports = self.open_pr("--workflow", extra_env=environment)
+        self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
+        self.assertIn("| candidate checked | FAIL |", self.summary_row(reports))
+        # PR 8 has the same files and passes.
+        self.control("report", '{"bugs": []}')
+        passed, reports = self.open_pr("--workflow", number=8, extra_env=environment)
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        self.assertIn("| candidate checked | PASS |", self.summary_row(reports))
+        # PR 7 merges.
+        self.squash()
+        merged, reports = self.workflow_push(environment, "--merged-pr=7")
+        self.assertEqual(self.workflow_history()[-1]["command"], "record-merge")
+        self.assertEqual(self.workflow_history()[-1]["pr"], "7")
+        self.assertIn("| inherited PR result | FAIL |", self.summary_row(reports))
+        self.assertEqual(merged.returncode, 2, merged.stdout + merged.stderr)
 
     def test_workflow_incomplete_result_keeps_the_model_and_offers_no_resume(self) -> None:
         environment = self.workflow()
@@ -2102,15 +2245,40 @@ class GitHubEvents(unittest.TestCase):
             {"command": "start", "base": model_source, "pr": "7", "pr-base": self.tree("trunk")},
         )
         self.squash()
-        pushed, reports = self.event(
-            "push",
-            {"ref": "refs/heads/trunk", "after": self.fixture.git("rev-parse", "HEAD")},
-            "--workflow",
-            extra_env=environment,
-        )
+        pushed, reports = self.workflow_push(environment, "--merged-pr=7")
         self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
-        self.assertRegex((reports / "summary.md").read_text(), r"\| inherited PR result \| PASS \|")
+        self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
         self.assertEqual(len(self.workflow_calls()), 1)
+
+    def test_manual_mode_merge_of_an_unchecked_head_is_recorded_with_the_last_check(self) -> None:
+        environment = self.workflow()
+        self.manual("  ignore_paths:\n    - .specular/**\n")
+        self.control("report", REPRODUCED)
+        self.prepare_pr()
+        checked, _, status = self.comment("--workflow", extra_env=environment)
+        self.assertEqual(checked.returncode, 2, checked.stdout + checked.stderr)
+        pr_check = self.workflow_history()[-1]
+        # The author pushes again, nobody asks for a check, and the PR merges.
+        self.push_to_feature("Unchecked PR change\n")
+        self.squash()
+        merged, reports = self.workflow_push(environment, "--merged-pr=7")
+        self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+        self.assertIn("| not run: manual mode |", self.summary_row(reports))
+        merge = self.workflow_history()[-1]
+        self.assertEqual(
+            (merge["command"], merge["pr"], merge["pr-revision"]), ("record-merge", "7", pr_check["revision"])
+        )
+        # The next check of the branch finds the bug again and shows it as known.
+        dispatched, reports = self.event("workflow_dispatch", {}, "--workflow", extra_env=environment)
+        self.assertEqual(dispatched.returncode, 0, dispatched.stdout + dispatched.stderr)
+        self.assertIn("| checked | WARNING |", self.summary_row(reports))
+
+    def test_merged_pr_option_needs_a_push_event(self) -> None:
+        self.prepare_pr()
+        result, reports = self.open_pr("--merged-pr=7")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--merged-pr needs a push event and a PR number", self.summary(reports))
+        self.assertEqual(self.calls(), 0)
 
     def test_asking_again_after_a_cost_limit_points_to_the_resume_instead_of_starting_over(self) -> None:
         environment = self.workflow()
@@ -2555,7 +2723,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertFalse((run / "case").exists())
         self.assertTrue(states.exists() and (stopped / "case").exists())
         self.squash()
-        merged, reports = self.workflow_push(environment)
+        merged, reports = self.workflow_push(environment, "--merged-pr=8")
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
         self.assertIn("| inherited PR result | PASS |", self.summary_row(reports))
         self.fixture.change_source("After the merge\n")
@@ -2640,6 +2808,40 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("--cost-limit only works for runs of the update workflow", result.stderr + result.stdout)
         self.assertEqual(self.calls(), 1)
+
+    def test_template_passes_the_merged_pr_of_a_push(self) -> None:
+        template = Path(__file__).resolve().parents[2] / "examples/ci/specular-ci.yml"
+        jobs = yaml.safe_load(template.read_text())["jobs"]
+        finder = jobs["merged-pr"]
+        # Like authorize: a read-only token, and no checkout of the code.
+        self.assertEqual(finder["if"], "github.event_name == 'push'")
+        self.assertEqual(finder["permissions"], {"pull-requests": "read"})
+        self.assertFalse(any("uses" in step for step in finder["steps"]))
+        self.assertEqual(finder["steps"][0]["run"], "exec specular ci --find-merged-pr")
+        job = jobs["check"]
+        self.assertIn("merged-pr", job["needs"])
+        self.assertEqual(job["env"]["MERGED_PR"], "${{ needs.merged-pr.outputs.merged_pr }}")
+        script = next(step["run"] for step in job["steps"] if step.get("name") == "Check the update")
+        command = self.fixture.work / "bin/specular"
+        command.parent.mkdir()
+        command.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        command.chmod(0o755)
+        environment = {
+            **{name: "" for name in job["env"]},
+            "PATH": f"{command.parent}:{os.environ['PATH']}",
+            "CI_DIR": "/ci",
+            "GITHUB_WORKSPACE": "/source",
+            "REPORTS": "/reports",
+            "GITHUB_EVENT_NAME": "push",
+            "SPECULAR_MODEL": "model",
+        }
+        common = ["ci", "--ci-dir=/ci", "--artifact=/source", "--reports-dir=/reports"]
+        common += ["--agent=", "--model=model", "--effort="]
+        for number, options in (("", []), ("7", ["--merged-pr=7"])):
+            result = subprocess.run(
+                ["bash", "-c", script], env={**environment, "MERGED_PR": number}, capture_output=True, text=True
+            )
+            self.assertEqual((result.returncode, result.stdout.splitlines()), (0, [*common, *options]), result.stderr)
 
     def test_template_passes_the_cost_limit_of_a_resumed_check(self) -> None:
         template = Path(__file__).resolve().parents[2] / "examples/ci/specular-ci.yml"

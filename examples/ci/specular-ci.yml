@@ -67,6 +67,22 @@ jobs:
           CI_BRANCH: ${{ vars.SPECULAR_CI_BRANCH || github.event.repository.default_branch }}
         run: exec specular ci --authorize --branch="$CI_BRANCH"
 
+  # Finds the PR that a push merged; the push event does not name it. The check
+  # records that PR's merge in the bug history by its number. Like authorize, it
+  # checks out no code. If it fails, the check still runs.
+  merged-pr:
+    if: github.event_name == 'push'
+    runs-on: [self-hosted, Linux, specular]
+    permissions:
+      pull-requests: read
+    outputs:
+      merged_pr: ${{ steps.find.outputs.merged_pr }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: exec specular ci --find-merged-pr
+
   # Marks a requested check as running, so an unfinished one blocks merging.
   start:
     needs: authorize
@@ -84,7 +100,7 @@ jobs:
           -f state=pending -f description="Specular CI is checking" -f target_url="$RUN_URL"
 
   check:
-    needs: [authorize, start]
+    needs: [authorize, start, merged-pr]
     # pull_request_target uses the base workflow, so a fork cannot remove this
     # guard. Only same-repository PR code runs on the privileged runner.
     if: >-
@@ -120,6 +136,7 @@ jobs:
       REQUESTED_HEAD: ${{ needs.authorize.outputs.head }}
       REQUESTED_BRANCH: ${{ needs.authorize.outputs.branch }}
       REQUESTED_BY: ${{ needs.authorize.outputs.requested_by }}
+      MERGED_PR: ${{ needs.merged-pr.outputs.merged_pr }}
       FEEDBACK_BASE: ${{ needs.authorize.outputs.feedback_base }}
       COST_LIMIT: ${{ inputs.cost_limit }}
     steps:
@@ -164,6 +181,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == issue_comment ]]; then
             args+=(--requested-head="$REQUESTED_HEAD" --requested-branch="$REQUESTED_BRANCH" --requested-by="$REQUESTED_BY")
           fi
+          [[ -z "$MERGED_PR" ]] || args+=(--merged-pr="$MERGED_PR")
           # Use the trusted Specular installation on the runner, not PR-provided scripts.
           # Exec so cancellation signals reach Specular directly.
           exec specular ci "${args[@]}"

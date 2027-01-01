@@ -257,12 +257,13 @@ def verdict(output: Path) -> str:
     return str(result["verdict"])
 
 
-def record_merge(ci_dir: Path, checked: Revisions, merged_tree: str) -> bool:
+def record_merge(ci_dir: Path, checked: Revisions, merged_tree: str, *, pr_revision: str | None = None) -> bool:
     """Tell the bug history that the checked PR was merged; return whether the branch can reuse the PR result.
 
     The workflow refuses when the merge does not match the PR's latest complete check. It records the merge but
     asks for a check of the merged code when the branch was checked again after the PR, or its latest check did
-    not finish and the PR check did not cover that revision.
+    not finish and the PR check did not cover that revision. pr_revision is the checked PR tree when the merged
+    tree differs: the target moved before the merge, and the branch gets the PR's findings, not its result.
     """
     command = [
         sys.executable,
@@ -272,6 +273,7 @@ def record_merge(ci_dir: Path, checked: Revisions, merged_tree: str) -> bool:
         f"--pr={checked.pr}",
         f"--base={checked.base}",
         f"--revision={merged_tree}",
+        *([f"--pr-revision={pr_revision}"] if pr_revision is not None else []),
     ]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if result.returncode:

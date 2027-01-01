@@ -294,3 +294,78 @@ def test_a_refused_comment_starts_nothing(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert github_ci.authorize_comment("issue_comment", event, "main") == 0
     assert not outputs.exists()
     assert "Not run: @dev has no write access" in summary.read_text()
+
+
+def push(**changes: Any) -> dict[str, Any]:
+    return {"ref": "refs/heads/main", "after": "b" * 40, "deleted": False, **changes}
+
+
+def pulls(*entries: tuple[int, str | None, str]) -> ci_request.Get:
+    """GitHub's closed PRs into main: (number, merged_at, merge commit) each."""
+    answer = [
+        {"number": number, "merged_at": merged, "merge_commit_sha": commit, "base": {"ref": "main"}}
+        for number, merged, commit in entries
+    ]
+
+    def get(path: str, raw: bool) -> bytes:
+        assert path == f"repos/{REPOSITORY}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100"
+        return json.dumps(answer).encode()
+
+    return get
+
+
+MERGED = "2026-12-31T00:00:00Z"
+
+
+def test_the_pr_whose_merge_is_the_pushed_commit_is_found() -> None:
+    assert ci_request.merged_pr(push(), REPOSITORY, pulls((6, MERGED, "c" * 40), (7, MERGED, "b" * 40))) == 7
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        (),
+        ((6, MERGED, "c" * 40),),
+        # A PR closed without merging has a test merge commit too.
+        ((7, None, "b" * 40),),
+    ],
+)
+def test_without_a_pr_merged_as_the_pushed_commit_none_is_named(entries: tuple[Any, ...]) -> None:
+    assert ci_request.merged_pr(push(), REPOSITORY, pulls(*entries)) == "no PR merged into main as bbbbbbbbbbbb"
+
+
+def test_a_deleted_branch_or_a_tag_has_no_merged_pr() -> None:
+    assert ci_request.merged_pr(push(deleted=True), REPOSITORY, pulls()) == "not a push to a branch"
+    assert ci_request.merged_pr(push(ref="refs/tags/v1"), REPOSITORY, pulls()) == "not a push to a branch"
+
+
+def test_find_merged_pr_hands_the_number_to_the_check_job(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    event, outputs, summary = tmp_path / "event.json", tmp_path / "outputs", tmp_path / "summary"
+    event.write_text(json.dumps(push()))
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPOSITORY)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(ci_request, "github_get", lambda token: pulls((7, MERGED, "b" * 40)))
+    assert github_ci.find_merged_pr("push", event) == 0
+    assert outputs.read_text() == "merged_pr=7\n"
+    assert not summary.exists()
+
+
+def test_a_failed_lookup_fails_the_job_and_hands_over_no_number(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    event, outputs, summary = tmp_path / "event.json", tmp_path / "outputs", tmp_path / "summary"
+    event.write_text(json.dumps(push()))
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPOSITORY)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(outputs))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+
+    def forbidden(path: str, raw: bool) -> bytes:
+        raise urllib.error.HTTPError(path, 403, "Forbidden", {}, io.BytesIO())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(ci_request, "github_get", lambda token: forbidden)
+    assert github_ci.find_merged_pr("push", event) == 1
+    assert not outputs.exists()
+    assert "Cannot find the merged PR: HTTP Error 403: Forbidden" in summary.read_text()

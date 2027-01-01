@@ -1,4 +1,9 @@
-"""Authorize PR checks and feedback in a read-only job that checks out no PR code."""
+"""What Specular CI asks GitHub before a check, in read-only jobs that check out no PR code.
+
+`specular ci --authorize` decides whether a PR comment may ask for a check (`/specular run`, in manual mode) or
+ignore a finding (`/specular ignore`). `specular ci --find-merged-pr` finds the PR that a push merged, since the
+push event does not name it.
+"""
 
 from __future__ import annotations
 
@@ -109,6 +114,39 @@ def _manual_only(get: Get, repository: str, branch: str) -> str | None:
     if ci_config.parse(text).mode != "manual":
         return "manual commands are off"
     return None
+
+
+def merged_pr(payload: dict[str, Any], repository: str, get: Get) -> int | str:
+    """The PR whose merge is the pushed commit, or why there is none.
+
+    A merged PR records its merge commit (the squash, rebase or merge commit) as soon as it merges, while
+    GitHub's list of the PRs that brought a commit in can lag behind the push. A push of several PRs at once
+    names at most the last one.
+    """
+    ref, sha = payload.get("ref"), payload.get("after")
+    if payload.get("deleted") or not isinstance(ref, str) or not ref.startswith("refs/heads/"):
+        return "not a push to a branch"
+    if not isinstance(sha, str) or not sha:
+        return "the push has no commit"
+    branch = ref.removeprefix("refs/heads/")
+    query = urllib.parse.urlencode(
+        {"state": "closed", "base": branch, "sort": "updated", "direction": "desc", "per_page": 100}
+    )
+    pulls = json.loads(get(f"repos/{repository}/pulls?{query}", False))
+    if not isinstance(pulls, list):
+        raise ValueError(f"unexpected answer for the closed PRs into {branch}")
+    # A PR closed without merging has a test merge commit too.
+    for pull in pulls:
+        if (
+            isinstance(pull, dict)
+            and pull.get("merged_at")
+            and pull.get("merge_commit_sha") == sha
+            and (pull.get("base") or {}).get("ref") == branch
+            and isinstance(pull.get("number"), int)
+        ):
+            number: int = pull["number"]
+            return number
+    return f"no PR merged into {branch} as {sha[:12]}"
 
 
 def github_get(token: str) -> Get:
