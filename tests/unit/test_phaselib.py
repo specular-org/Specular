@@ -787,6 +787,21 @@ class TestDryRunCommand(PhaseCase):
         self.assertIn("**bug-classification**", classification)
         self.assertIn("byom-modification-report.md", classification)
 
+    def test_bug_classification_must_follow_the_user_guidance(self) -> None:
+        guidance = "Exiting on an error and being restarted is intended.\n"
+        bodies = {}
+        for name in ("guided", "plain"):
+            self.work_dir(name).mkdir(parents=True)
+            if name == "guided":
+                (self.work_dir(name) / ".prompt-extra.md").write_text(guidance)
+            rc, out = self.dry_run(BY_KEY["bug_classification"], name=name)
+            self.assertEqual(rc, 0, out)
+            bodies[name] = (self.work_dir(name) / ".bug-classification-prompt.md").read_text()
+        self.assertIn("follow them strictly in every severity rating", bodies["guided"])
+        self.assertTrue(bodies["guided"].endswith("\n## Target-Specific Instructions\n\n" + guidance))
+        self.assertNotIn("User instructions", bodies["plain"])
+        self.assertNotIn("Target-Specific Instructions", bodies["plain"])
+
     def test_ordinary_phase_default_max_parallel_stays_one(self) -> None:
         rc, out = self.dry_run(BY_KEY["code_analysis"])
         self.assertEqual(rc, 0, out)
@@ -915,12 +930,8 @@ class TestWorkingNotes(PhaseCase):
                 self.assertEqual(body.count("## Working Notes"), 1)
                 self.assertIn(section, body)
                 self.assertIn(str(self.work_dir() / "notes"), body)
-                if self.EXTRA in body:
-                    self.assertLess(body.index(section), body.index(self.EXTRA))
-                else:
-                    # Phase 4b appends no target guidance outside BYOM.
-                    self.assertEqual(key, "bug_classification")
-                    self.assertTrue(body.endswith(section))
+                self.assertEqual(body.count(self.EXTRA), 1)
+                self.assertLess(body.index(section), body.index(self.EXTRA))
 
     def test_only_phase_one_opens_the_area(self) -> None:
         for key, extra, filename, first in self.CASES:

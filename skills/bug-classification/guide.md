@@ -36,6 +36,17 @@ Rate the most serious consequence supported by the evidence under realistic cond
 
 A defect type, trigger, novelty, likelihood or ease of reproduction never sets the tier. If the evidence leaves room for doubt, explain the uncertainty in Reasoning. Ignore any rating in a historical input and omit comparisons with earlier ratings.
 
+### The user's instructions take precedence
+
+When the task prompt has a `Target-Specific Instructions` section, read all of it before rating anything. It comes from the user. Follow it strictly wherever it bears on how serious a failure is, even if this rubric would give another tier. It may ask for a rating, accept a kind of failure, or say how the system is meant to recover.
+
+- If the user accepts a failure or a way of recovering, do not count it as harm. Rate only the harm that is left, or `Low` if there is none. For example, if the user wants the program to exit on an error and be restarted by its supervisor, that exit and restart are not an outage.
+- Apply an instruction to what it covers and no further. In the same example, data lost across the restart is still harm, and so is a program that keeps crashing and never recovers.
+- Naming an area or a question as a priority says what to check, not how serious a bug there is. It does not raise a severity by itself.
+- Use the rubric for everything the instructions leave open.
+
+If an instruction decides a severity, give the reason in Reasoning as the project's intent, without mentioning the instructions. For example, "The project intends to exit here and be restarted, and no data is lost." Instructions never change a Status, drop an entry or add a tier.
+
 ## Severity is independent of reproduction status
 
 For `ENV_LIMITED`, use the supported production consequence and name the environment limit. For `MASKED`, assess the consequence without the demonstrated mask and name that mask. Preserve both statuses.
@@ -131,7 +142,7 @@ The Summary section at the top is mandatory. `Total entries = Reproduced bugs + 
 ## Edge cases
 
 - **Composition bugs**: a bug whose impact only manifests when combined with another bug. Use the combined impact only if the evidence supports the entire sequence under realistic conditions. Name the dependency in Reasoning.
-- **Documented design vs bug**: if Phase 4a set `FALSE POSITIVE`, use `—`; if Phase 4a kept it `REPRODUCED`, classify on its actual impact and let Reasoning note the disagreement.
+- **Documented design vs bug**: if Phase 4a set `FALSE POSITIVE`, use `—`; if Phase 4a kept it `REPRODUCED`, classify on its actual impact and let Reasoning note the disagreement. If the design is one the user's instructions accept, follow the instructions.
 - **Entry count mismatch**: if `.confirmed-bugs.md` has 8 `## Entry N:` headers, the output table must have 8 rows. Preserve the input identifiers; do not silently repair the Phase 4 report.
 
 ## Severity validation checklist
@@ -141,6 +152,7 @@ Before finishing, verify:
 - One row per `## Entry N:` header in `.confirmed-bugs.md` (no missing, no extra).
 - Every Severity is one of `Critical` / `High` / `Medium` / `Low` / `—`.
 - Every `REPRODUCED`, `ENV_LIMITED`, or `MASKED` row has a four-tier Severity.
+- No Severity goes against the user's instructions.
 - Every `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, or `INCOMPLETE` row has Severity `—`.
 - Every non-`—` Reasoning names at least one consequence (what goes wrong) and one surface (where it's triggerable from).
 - Every `REPRODUCED` row has a Likelihood of `High` / `Medium` / `Low` and a Conditions sentence that supports it. Every other row has `—` in both columns.

@@ -3397,9 +3397,16 @@ Prerequisites:
         }
 
     def build_prompt(self, ws: Workspace, target: str) -> str:
-        # NOTE: bash bug_classification generate_prompt does NOT inject .prompt-extra.
         name = self.target_name(target)
         wd = ws.work_dir(name)
+        extra = self._read_prompt_extra(ws, name)
+        user_instructions = (
+            "- **User instructions**: the Target-Specific Instructions at the end of this prompt. Read them in full "
+            "before rating any bug, and follow them strictly in every severity rating, even where the severity rubric "
+            "says otherwise. The guide explains how to apply them.\n"
+            if extra
+            else ""
+        )
         prompt = f"""# Final Bug Reporting Task: {name}
 
 You are completing the Phase 4 final reports for **{name}**.
@@ -3408,7 +3415,7 @@ You are completing the Phase 4 final reports for **{name}**.
 
 - **Full confirmation record (from Phase 4a)**: {record_path(wd, CONFIRMATION)}
 - Use this exact input path for every reference to the confirmation record in the guide. The reader-facing report omits unconfirmed entries.
-
+{user_instructions}
 ## Output
 
 - **Severity classification**: {wd}/{CLASSIFICATION} (write the full internal table here)
@@ -3422,7 +3429,7 @@ Do everything the skill specifies. Do not add, relax, or override any step here.
 """
         byom_path = _byom_path()
         if byom_path is None:
-            return prompt + notes_section(wd, first=False)
+            return prompt + notes_section(wd, first=False) + extra
         prompt += f"""
 ## BYOM Modification Report
 
@@ -3434,8 +3441,7 @@ After completing and validating the normal Phase 4b outputs, use the installed S
 
 Compare the supplied artifacts with the final workspace, explain what was reused, modified, or added and why, and state any uncertain correspondence. Do not modify verification artifacts while writing this report.
 """
-        prompt += notes_section(wd, first=False)
-        return prompt + self._read_prompt_extra(ws, name)
+        return prompt + notes_section(wd, first=False) + extra
 
     def prepare_fresh_outputs(self, ws: Workspace, name: str) -> None:
         work = ws.work_dir(name)
