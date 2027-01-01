@@ -7,6 +7,8 @@ from pathlib import Path
 
 import bug_records
 
+UNTOUCHED = "Unresolved on the target branch."  # how the record writes a bug that a check did not look at
+
 
 def listed(ci):
     """The open bugs on record, one line each, for a session that looks for new ones."""
@@ -22,13 +24,28 @@ def listed(ci):
 
 
 def mark(run):
-    """Say in bugs.md which bugs were reported before this run."""
-    path = run / "bugs.md"
-    text = path.read_text()
+    """Say in bugs.md which bugs were reported before this run. Those that it has nothing new about are only counted."""
+    path, rows = run / "bugs.md", {}
     for bug in json.loads((run / "ci-bugs.json").read_text())["bugs"]:
-        if bug.get("reported_before"):
-            text = text.replace(f"(`{bug['id']}`)", f"(`{bug['id']}`, reported before)")
-    path.write_text(text)
+        rows.setdefault(bug["id"], []).append(bug)
+    before = {name for name, bugs in rows.items() if all(bug.get("reported_before") for bug in bugs)}
+    quiet = {name for name in before if all(bug["detail"].startswith(UNTOUCHED) for bug in rows[name])}
+    head, *entries = re.split(r"\n\n(?=\d+\. \*\*)", path.read_text())
+    shown, count, rest = [], 0, ""
+    for entry in entries:
+        name = re.search(r"\(`([\w-]+)`(?:, reported before)?\)  \n", entry)
+        if name and name[1] in quiet:
+            count += 1
+            rest = entry.partition("\n\n")[2]  # the last entry is followed by the notes
+            continue
+        if name and name[1] in before:
+            entry = entry.replace(f"(`{name[1]}`)", f"(`{name[1]}`, reported before)", 1)
+        shown.append(re.sub(r"^\d+", str(len(shown) + 1), entry))
+        rest = ""
+    if count:
+        older = f"{count} older bugs are" if count > 1 else "1 older bug is"
+        head += f"\n\n{older} still on record, and this run has nothing new about them. See `ci-bugs.json`."
+    path.write_text("\n\n".join([head, *shown, *([rest] if rest else [])]).rstrip("\n") + "\n")
 
 
 def findings(spec):

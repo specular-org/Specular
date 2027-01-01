@@ -230,7 +230,11 @@ class FlowTest(unittest.TestCase):
             {title: bug["reported_before"] for title, bug in bugs.items()}, {"m:new": False, "Old bug": True}
         )
         self.assertEqual(verdict, "FAIL")
-        self.assertIn("reported before", (self.out / "bugs.md").read_text())
+        text = (self.out / "bugs.md").read_text()
+        self.assertIn("1. **m:new**", text)
+        self.assertIn("1 older bug is still on record", text)
+        self.assertNotIn("Old bug", text)
+        self.assertIn("changed", text)  # the notes of the session
         self.assertFalse((self.out / "report.md").exists())
         # The next change does not mention either of them. Both stay on record, and neither is new.
         bugs, verdict = self.checked("r1", "r2", {})
@@ -239,6 +243,14 @@ class FlowTest(unittest.TestCase):
             {title: bug["reported_before"] for title, bug in bugs.items()}, {"m:new": True, "Old bug": True}
         )
         self.assertEqual(verdict, "WARNING")
+        text = (self.out / "bugs.md").read_text()
+        self.assertIn("2 older bugs are still on record", text)
+        self.assertNotIn("**", text)
+        # A later change shows one of them with another input. Then it is listed again, as an old one.
+        self.checked("r2", "r3", {"m:new": {"test": {"name": "t(2)", "old": "reproduced", "new": "reproduced"}}})
+        text = (self.out / "bugs.md").read_text()
+        self.assertRegex(text, r"1\. \*\*m:new\*\* .*, reported before\)")
+        self.assertIn("1 older bug is still on record", text)
 
     def test_answer_without_the_bugs_is_asked_for_again(self):
         bugs, _ = self.checked("r0", "r1", {"m:new": {}}, again="I found one bug.")

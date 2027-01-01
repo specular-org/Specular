@@ -109,6 +109,10 @@ jobs:
         env:
           TLA2TOOLS: ${{ github.workspace }}/lib/tla2tools.jar
         run: uv run pytest research/ci-evolution/workflow -q -rs
+      - name: Model maintenance tests
+        env:
+          REAL_TLA2TOOLS: ${{ github.workspace }}/lib/tla2tools.jar
+        run: uv run pytest research/ci-evolution/model-maintenance -q -rs
       - name: tests
         # Bound concurrency on the standard runner and balance slow end-to-end tests.
         run: uv run pytest tests/ -q -rs -n 4 --dist worksteal --durations=20
@@ -177,6 +181,10 @@ jobs:
         env:
           TLA2TOOLS: ${{ github.workspace }}/lib/tla2tools.jar
         run: uv run pytest research/ci-evolution/workflow -q -rs
+      - name: Model maintenance tests
+        env:
+          REAL_TLA2TOOLS: ${{ github.workspace }}/lib/tla2tools.jar
+        run: uv run pytest research/ci-evolution/model-maintenance -q -rs
       - name: tests
         # Bound concurrency on the standard runner and balance slow end-to-end tests.
         run: uv run pytest tests/ -q -rs -n 4 --dist worksteal --durations=20

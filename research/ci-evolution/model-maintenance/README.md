@@ -106,7 +106,7 @@ python3 run.py update case-1 runs/1 --ci-dir record --base "$OLD" --revision "$N
 
 Add `--pr NUMBER --pr-base REVISION` for a pull request. If `REVISION` is not the version that was checked last, put its source into `case/main-source/`. The bugs of the changes in between are then not blamed on the pull request. The first run also records the findings of the starting model if `spec/` has the `findings.json` or `bug-report.md` of the Specular run.
 
-The run then writes `bugs.md` instead of `report.md`, and `ci-bugs.json` with the verdict. Each bug says whether it was reported before. The session gets the bugs on record as a short list and leaves them alone unless the change touches them.
+The run then writes `bugs.md` instead of `report.md`, and `ci-bugs.json` with the verdict. `bugs.md` lists the bugs that are new or that the run has something new about, and counts the others. The session gets the bugs on record as a short list and leaves them alone unless the change touches them.
 
 This is the record of the [PR workflow](../workflow/README.md#save-findings-for-ci). Its guide explains the verdicts. Use its `ignore` and `record-merge` commands for the runs of this flow too.
 
