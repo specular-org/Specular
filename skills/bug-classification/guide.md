@@ -36,6 +36,8 @@ Rate the most serious consequence supported by the evidence under realistic cond
 
 A defect type, trigger, novelty, likelihood or ease of reproduction never sets the tier. If the evidence leaves room for doubt, explain the uncertainty in Reasoning. Ignore any rating in a historical input and omit comparisons with earlier ratings.
 
+If the user has given requirements that affect severity, follow them strictly, even where this rubric would give another tier. For example, if the user wants the program to exit on an error and be restarted, do not count that exit as harm.
+
 ## Severity is independent of reproduction status
 
 For `ENV_LIMITED`, use the supported production consequence and name the environment limit. For `MASKED`, assess the consequence without the demonstrated mask and name that mask. Preserve both statuses.

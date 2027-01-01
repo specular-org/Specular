@@ -915,12 +915,8 @@ class TestWorkingNotes(PhaseCase):
                 self.assertEqual(body.count("## Working Notes"), 1)
                 self.assertIn(section, body)
                 self.assertIn(str(self.work_dir() / "notes"), body)
-                if self.EXTRA in body:
-                    self.assertLess(body.index(section), body.index(self.EXTRA))
-                else:
-                    # Phase 4b appends no target guidance outside BYOM.
-                    self.assertEqual(key, "bug_classification")
-                    self.assertTrue(body.endswith(section))
+                self.assertEqual(body.count(self.EXTRA), 1)
+                self.assertLess(body.index(section), body.index(self.EXTRA))
 
     def test_only_phase_one_opens_the_area(self) -> None:
         for key, extra, filename, first in self.CASES:

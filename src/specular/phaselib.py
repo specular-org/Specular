@@ -3397,7 +3397,6 @@ Prerequisites:
         }
 
     def build_prompt(self, ws: Workspace, target: str) -> str:
-        # NOTE: bash bug_classification generate_prompt does NOT inject .prompt-extra.
         name = self.target_name(target)
         wd = ws.work_dir(name)
         prompt = f"""# Final Bug Reporting Task: {name}
@@ -3422,7 +3421,7 @@ Do everything the skill specifies. Do not add, relax, or override any step here.
 """
         byom_path = _byom_path()
         if byom_path is None:
-            return prompt + notes_section(wd, first=False)
+            return prompt + notes_section(wd, first=False) + self._read_prompt_extra(ws, name)
         prompt += f"""
 ## BYOM Modification Report
 
