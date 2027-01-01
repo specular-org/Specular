@@ -240,6 +240,26 @@ class CIStore:
             return destination
         return self.advance(token)
 
+    def export_history(self, token: str, destination: Path) -> None:
+        """Write the published models up to `token` as a Git history, one commit per publication, oldest first."""
+        chain: list[tuple[str, dict[str, Any]]] = []
+        cursor: str | None = token
+        while cursor is not None:
+            state = read_json(self.path(cursor) / "state.json")
+            chain.append((cursor, state))
+            cursor = state.get("previous")
+        git(destination.parent, "init", "--quiet", "--template=", destination.name)
+        # As in freeze_source: published bytes, without checkout text conversions.
+        (destination / ".git/info").mkdir(exist_ok=True)
+        (destination / ".git/info/attributes").write_text("* -filter -ident -text !eol !working-tree-encoding\n")
+        for published, state in reversed(chain):
+            model = self.path(published) / "model"
+            # Published assets may carry their own .gitignore; keep every file.
+            git(destination, f"--work-tree={model}", "add", "--all", "--force")
+            message = f"{state['run_id']}\n\nsource_commit: {state['source_commit']}\nverdict: {state.get('verdict')}\n"
+            git(destination, "commit", "--quiet", "--allow-empty", "--no-verify", "-m", message)
+        git(destination, "checkout", "--quiet", "--", ".")
+
     def advance(self, token: str) -> Path:
         self.path(token)
         temporary = self.root / f".current-{secrets.token_hex(8)}"

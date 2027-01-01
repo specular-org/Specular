@@ -28,6 +28,7 @@ Require:
 
 - the old and new source revisions, or an exact diff plus both source trees;
 - the prior `.specular-output/`, including its modeling brief, analysis report, specs, instrumentation mapping, traces, validation history, findings, and reproductions when present;
+- the read-only CI history of earlier published models, when the CI task provides it, described in [CI History](references/ci-history.md);
 - a separate working copy for the new artifacts. Never overwrite the prior run.
 
 If prior trace/model validation has unresolved errors, say so in the analysis and treat its conclusions as provisional. Retain its reported coverage limits, including budget-limited model checking.

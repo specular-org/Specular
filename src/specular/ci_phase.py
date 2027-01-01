@@ -61,6 +61,7 @@ class IncrementalPhase(Phase):
             new_source=str(ws.find_repo_dir(target)),
             source_diff=str(ws.run_dir / "source.diff"),
             old_model=inputs["old_model"],
+            history=inputs.get("history", "not available for this run"),
             work_dir=str(ws.work_dir(target)),
             run_id=ws.run_dir.name,
             final_reporting=final_reporting,
