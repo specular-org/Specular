@@ -45,6 +45,7 @@ When `Update.tla` is used, verify:
 - every high-risk producer/consumer/fault interaction identified by analysis is concrete in `InteractionActions`;
 - every other reference Action capable of changing update-visible state or enablement is either concrete or covered by `EnvUpdate`;
 - all generated properties are evidence-backed and enabled by a real cfg;
+- every revised, removed, or preserved property that reads changed state has the TLC-evaluated state that [Chapter 3 §3](03-update-focused-analysis.md#3-derive-properties) requires;
 - discharge obligations name real omitted Actions and include correct frame conditions;
 - source, reference, and `Update.tla` mappings are bidirectional and point to existing definitions;
 - focused specs do not claim to replace full reference validation.

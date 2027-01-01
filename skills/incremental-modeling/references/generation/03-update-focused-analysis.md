@@ -47,6 +47,11 @@ For each changed Action and each old consumer of its result, also state what use
 
 Do not weaken a still-promised property merely because the draft violates it. The later validation phase decides whether a violation is a model issue, property issue, or implementation bug.
 
+Check property decisions on concrete states with TLC rather than by reading the predicates: a changed helper or observer can change what the same text means. Evaluate the old and new definitions together in a single-state spec that extends the new suite and instantiates the prior base copied as `OldBase` (only its `MODULE` line changed); this is a static check, allowed during Generation. Keep each module, cfg, and TLC output under `spec/evidence/`, and record each decision with its evidence in `spec/changelog.md`.
+
+- A revised or removed property needs a state on which the two definitions disagree. Before the final report, the state that justifies a weakening must come from a validated trace or a state TLC reached, not one written by hand.
+- A preserved property that reads changed state needs a state produced by the changed behavior, with the records it reads nonempty. If it accepts a state the new version must forbid, it cannot detect that regression: revise it or add a property.
+
 ## 4. Reuse Finding Lineage
 
 For relevant prior findings, re-read the evidence rather than only the status label:
