@@ -269,6 +269,24 @@ def verdict(output: Path) -> str:
     return str(result["verdict"])
 
 
+def last_complete_check(ci_dir: Path, pr: int) -> dict[str, str] | None:
+    """The run path and revision of the PR's latest complete check in the bug history, the one a merge records."""
+    command = [sys.executable, str(script()), "last-complete-check", f"--ci-dir={ci_dir / BUG_HISTORY}", f"--pr={pr}"]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if result.returncode:
+        raise CIError(f"the update workflow did not find the checks of PR {pr}: {result.stderr.strip()}")
+    # The line that research/ci-evolution/workflow/run.py last-complete-check prints.
+    try:
+        check = json.loads(result.stdout)
+    except ValueError:
+        raise CIError(f"the update workflow printed an invalid check of PR {pr}: {result.stdout.strip()}") from None
+    if check is None:
+        return None
+    if not isinstance(check, dict) or not all(isinstance(check.get(key), str) for key in ("path", "revision")):
+        raise CIError(f"the update workflow printed an invalid check of PR {pr}: {result.stdout.strip()}")
+    return check
+
+
 def record_merge(ci_dir: Path, checked: Revisions, merged_tree: str, *, pr_revision: str | None = None) -> bool:
     """Tell the bug history that the checked PR was merged; return whether the branch can reuse the PR result.
 

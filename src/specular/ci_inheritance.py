@@ -6,7 +6,7 @@ import hashlib
 import json
 import secrets
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from specular import ci_init, update_workflow
 from specular.ci_store import CIError, CIStore, git, read_json, write_json
@@ -84,20 +84,13 @@ def _reviewed(store: CIStore, candidate: dict[str, Any], tree: str, configuratio
     return candidate
 
 
-class MergedPr(NamedTuple):
-    """The PR that a push merged, and the snapshot of its latest check if that check completed."""
-
-    number: int
-    snapshot: str | None
-
-
 def inherit(
     store: CIStore,
     source: Path,
     commit: str,
     configuration: str | None,
     *,
-    merged_pr: MergedPr | None = None,
+    merged_pr: int | None = None,
 ) -> dict[str, Any] | None:
     """Caller holds the ordinary CI store lease; no Agent or TLC is launched.
 
@@ -154,16 +147,32 @@ def inherit(
     return {**store.current(), "reuse_kind": "current" if from_current else "candidate"}
 
 
-def _merged_pr_state(store: CIStore, merged_pr: MergedPr) -> dict[str, Any] | None:
-    """The record of the merged PR's latest check, if that check completed."""
-    if merged_pr.snapshot is None:
-        print(f"Not reusing a PR result: PR {merged_pr.number} has no complete check")
+def _merged_pr_state(store: CIStore, pr: int) -> dict[str, Any] | None:
+    """The record of the merged PR's latest complete check, as the bug history names it: a later check may not
+    have finished."""
+    try:
+        check = update_workflow.last_complete_check(store.root, pr)
+    except CIError as error:
+        # As when record-merge fails: the merge is not recorded, and the branch checks the merged code.
+        print(f"Not reusing a PR result: {error}")
         return None
+    if check is None:
+        print(f"Not reusing a PR result: PR {pr} has no complete check")
+        return None
+    # The bug history names the check by its workflow directory, runs/<run>/workflow.
+    run = Path(check["path"]).resolve()
+    if run.name != "workflow" or run.parent.parent != store.path("runs").resolve():
+        raise CIError(f"the latest complete check of PR {pr} is not a run of this CI directory")
+    published = run.parent / "ci-result.json"
+    snapshot = read_json(published).get("snapshot") if published.is_file() else None
+    if not isinstance(snapshot, str):
+        raise CIError(f"the latest complete check of PR {pr} published no result")
     # Read the record without its source copy: cleanup removes that of a check from an older model.
-    state = read_json(store.path(merged_pr.snapshot) / "state.json")
-    if (state.get("revisions") or {}).get("pr") != merged_pr.number:
-        raise CIError(f"the latest check of PR {merged_pr.number} does not belong to it")
-    return {**state, "token": merged_pr.snapshot}
+    state = read_json(store.path(snapshot) / "state.json")
+    revisions = state.get("revisions") or {}
+    if revisions.get("pr") != pr or revisions.get("revision") != check["revision"]:
+        raise CIError(f"the latest complete check of PR {pr} does not belong to it")
+    return {**state, "token": snapshot}
 
 
 def _reusable_snapshot(

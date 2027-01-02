@@ -259,6 +259,41 @@ class BugRecordsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             records.record_merge(self.ci, 1, "tip", "head")
 
+    def test_merge_after_an_unfinished_pr_check_carries_the_last_complete_check(self):
+        for stop in ("stopped", "incomplete", "tlc-timeout"):
+            with self.subTest(stop=stop):
+                self.ci = self.root / f"ci-{stop}"
+                self.publish([bug()], pr=1, target="a")
+                first = records.last_complete_check(self.ci, 1)
+                self.assertEqual(first["revision"], "b")
+                # The next push's check does not finish: it stops, fails a required check, or TLC times out.
+                run = self.root / f"stopped-{stop}"
+                run.mkdir()
+                context = records.context(self.ci, "a", "push", 1, "a")
+                records.begin(run, context)
+                if stop != "stopped":
+                    flags = {"incomplete": True} if stop == "incomplete" else {"tlc_incomplete": True}
+                    records.publish(run, context, records.parse('{"bugs": []}'), review=False, **flags)
+                self.assertEqual(records.last_complete_check(self.ci, 1), first)
+                self.assertFalse(records.record_merge(self.ci, 1, "a", "merged", pr_revision="b"))
+                self.assertIsNone(records.last_complete_check(self.ci, 1))
+                result = self.publish([bug("PRE_EXISTING", "both")], revision="merged")
+                self.assertEqual(result["verdict"], "WARNING")
+                self.assertTrue(result["bugs"][0]["reported_before"])
+
+    def test_merge_records_only_a_complete_check_of_the_merged_pr(self):
+        self.assertIsNone(records.last_complete_check(self.ci, 1))
+        self.publish([bug()], pr=1, target="a", incomplete=True)
+        self.assertIsNone(records.last_complete_check(self.ci, 1))
+        with self.assertRaises(ValueError):
+            records.record_merge(self.ci, 1, "a", "merged", pr_revision="b")
+        # A later complete check replaces the earlier one; the merge cannot record the older revision.
+        self.publish([bug()], pr=1, target="a")
+        self.publish([], pr=1, target="a", revision="push")
+        self.assertEqual(records.last_complete_check(self.ci, 1)["revision"], "push")
+        with self.assertRaises(ValueError):
+            records.record_merge(self.ci, 1, "a", "merged", pr_revision="b")
+
     def test_merge_against_latest_incomplete_branch_carries_reports_without_promoting(self):
         for base, landed in (("b", "head"), ("b", "merged"), ("docs", "head")):
             with self.subTest(base=base, landed=landed):

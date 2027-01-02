@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import shutil
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import test_ci_store as fixtures
 
+from specular import update_workflow
 from specular.ci_inheritance import inherit, matches_source, register_candidate
 from specular.ci_store import CIError, git
 from specular.github_ci import Event, GitHubCI
@@ -65,6 +69,17 @@ class InheritanceTests(unittest.TestCase):
         self.assertEqual(inherited["checked_source_commit"], self.inputs["source_commit"])
         self.assertEqual(inherited["evidence_run_id"], "candidate")
         self.assertNotEqual(self.store.current_token(), self.initial)
+
+    def test_a_merged_pr_whose_checks_cannot_be_read_is_not_reused(self) -> None:
+        failure = CIError("the update workflow did not find the checks of PR 7: no history")
+        output = io.StringIO()
+        with (
+            mock.patch.object(update_workflow, "last_complete_check", side_effect=failure),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertIsNone(inherit(self.store, self.merged, self.merge_commit, "a" * 64, merged_pr=7))
+        self.assertIn("Not reusing a PR result: the update workflow did not find the checks of PR 7", output.getvalue())
+        self.assertEqual(self.store.current_token(), self.initial)
 
     def test_different_configuration_cannot_inherit(self) -> None:
         self.assertIsNone(inherit(self.store, self.merged, self.merge_commit, "b" * 64))

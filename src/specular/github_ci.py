@@ -41,7 +41,6 @@ from specular.adapters.utils.run_lock import CI_EVENT_LOCK_FD_ENV
 from specular.adapters.utils.switches import exit_on_invalid as exit_on_invalid_switches
 from specular.ci_identity import check_key
 from specular.ci_inheritance import (
-    MergedPr,
     candidate_for,
     inherit,
     matches_source,
@@ -318,25 +317,12 @@ class GitHubCI:
         return key
 
     def _pr_latest_check_path(self, pr_number: int) -> Path:
-        """Where a PR's latest check with the update workflow is kept: its tree, and its snapshot once complete."""
+        """Where a PR's latest check with the update workflow is kept: its tree, head, target and run, for feedback."""
         return self.directory / "prs" / f"{pr_number}.json"
 
-    def _record_complete_pr_check(self, token: str, snapshot: dict[str, Any]) -> None:
-        """Keep the snapshot of a PR's latest check, so the merge finds the PR's own result by its number."""
-        pr = (snapshot.get("revisions") or {}).get("pr")
-        path = self._pr_latest_check_path(pr) if pr is not None else None
-        # A resumed check is still the latest only if no later push started another.
-        if path is not None and path.is_file():
-            latest = read_json(path)
-            if latest.get("tree") == snapshot["source_tree"]:
-                write_json(path, {**latest, "snapshot": token})
-
-    def _merged_pr(self, event: Event) -> MergedPr | None:
+    def _merged_pr(self, event: Event) -> int | None:
         """The PR that this push merged, for the update workflow, which records the merge of that PR."""
-        if event.merged_pr is None or not self.use_update_workflow:
-            return None
-        path = self._pr_latest_check_path(event.merged_pr)
-        return MergedPr(event.merged_pr, read_json(path).get("snapshot") if path.is_file() else None)
+        return event.merged_pr if self.use_update_workflow else None
 
     def _record_review(self, number: int, row: dict[str, Any], *, resume: bool = False) -> None:
         """Pin the attempt shown to the developer, not the one on disk when a comment arrives."""
@@ -571,8 +557,6 @@ class GitHubCI:
                 if (reused_candidate.get("revisions") or {}).get("pr") != history_pr:
                     reused_candidate = None
             from_current = matches_source(self.store, current, tree, configuration)
-            if history_pr is not None and reused_candidate is not None:
-                self._record_complete_pr_check(reused_candidate["token"], reused_candidate)
             if from_current or reused_candidate is not None:
                 evidence = current if from_current else reused_candidate
                 assert evidence is not None
@@ -816,8 +800,6 @@ class GitHubCI:
                 or ci_verdict.exit_code(snapshot.get("verdict")) != code
             ):
                 raise CIError("completed result does not match the CI verdict/exit status")
-            if candidate:
-                self._record_complete_pr_check(receipt["snapshot"], snapshot)
             status = "candidate checked" if candidate else "checked"
             result.update(
                 {

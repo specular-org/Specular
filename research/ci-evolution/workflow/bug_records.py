@@ -743,48 +743,70 @@ def record_merge(directory, pr, base, revision, *, pr_revision=None):
     """
     ci = context(directory, base, revision, pr, base)
     with starting(ci) as db:
-        latest = _load(db, f"last:{pr}")
+        pr_check = _last_complete(db, pr)
         branch = _load(db, "last:None")
         source = "rev:" + base
-        moved = latest.get("branch_attempt") != branch.get("attempt")
+        moved = pr_check.get("branch_attempt") != branch.get("attempt")
         # An unfinished check identifies the current branch revision without
         # advancing the tip. Even a merge after skipped commits must wait.
         unfinished = branch.get("complete") is False
         current = "rev:" + branch["revision"] if unfinished else _load(db, "branch-tip")
         # The PR was checked on its target, which can be ahead of the model.
-        pr_target = latest.get("pr_base") or base
+        pr_target = pr_check.get("pr_base") or base
         target = "rev:" + pr_target
         if (
-            not latest.get("complete")
-            or latest["revision"] != (revision if pr_revision is None else pr_revision)
-            or (base != latest["base"] and not (moved and source == current))
+            not pr_check.get("complete")
+            or pr_check["revision"] != (revision if pr_revision is None else pr_revision)
+            or (base != pr_check["base"] and not (moved and source == current))
             or (branch and "check" not in branch)
             or (not moved and _checked(db, source) and current not in (source, target))
         ):
             raise ValueError("Expected the latest complete PR check and its base or the current target")
-        reports = _merged_reports(db, latest)
+        reports = _merged_reports(db, pr_check)
         # A PR check covers an unfinished branch revision only if that revision was
         # its target and the check started from the branch's last checked revision,
         # or from the initial model when the branch has none.
         tip = _load(db, "branch-tip")
         from_last_checked = not tip or source == tip
         covered = current == target and from_last_checked
-        reusable = not moved and (not unfinished or covered) and revision == latest["revision"]
+        reusable = not moved and (not unfinished or covered) and revision == pr_check["revision"]
         if reusable:
             # Start from the bugs the PR check saw on its target, which include
             # those of an unfinished branch check.
             history = _history(db, {**ci, "pr_base": pr_target})
-            dismissed = latest.get("dismissed", {})
+            dismissed = pr_check.get("dismissed", {})
             _advance(db, history, "rev:" + revision, merged=reports, dismissed=dismissed)
         else:
             # A branch check is still needed. Carry reports without promoting
             # either the PR tree or its verdict to the branch tip.
             _store(db, "pending-merge", _merge(_rows(db, "pending-merge"), _carry(reports)))
         # Another PR may merge before the branch check catches up.
-        marker = {"check": latest["check"], "attempt": latest["attempt"], "revision": revision, "complete": reusable}
+        marker = {
+            "check": pr_check["check"],
+            "attempt": pr_check["attempt"],
+            "revision": revision,
+            "complete": reusable,
+        }
         _store(db, "last:None", marker)
         _store(db, f"last:{pr}", {})
+        _store(db, f"last-complete:{pr}", {})
         return reusable
+
+
+def _last_complete(db, pr):
+    """The PR's latest complete check: its latest check, or the one before a check that did not finish."""
+    latest = _load(db, f"last:{pr}")
+    return latest if latest.get("complete") else _load(db, f"last-complete:{pr}")
+
+
+def last_complete_check(directory, pr):
+    """The run and revision of the PR's latest complete check, the one that record_merge records."""
+    if not (Path(directory) / "bugs.sqlite3").is_file():
+        return None
+    with closing(_connect({"directory": str(Path(directory).resolve())})) as db:
+        _init(db)
+        check = _last_complete(db, pr)
+    return {"path": check["path"], "revision": check["revision"]} if check.get("complete") else None
 
 
 def _verdict(bugs, warnings, incomplete):
@@ -859,6 +881,9 @@ def _save_check(db, folder, run, ci, current, result, report, history=None):
         _record(db, ci, history, current["complete"], check.lastrowid, current.get("dismissed", {}))
     current["check"] = check.lastrowid
     _store(db, f"last:{ci['pr']}", current)
+    if ci["pr"] and current["complete"]:
+        # The next push's check replaces last:<N>; a merge after it did not finish records this one.
+        _store(db, f"last-complete:{ci['pr']}", current)
     db.commit()
     _publish_files(folder, run)
     ci["check"] = check.lastrowid

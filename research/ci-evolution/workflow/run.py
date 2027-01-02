@@ -684,7 +684,18 @@ def main(argv=None):
     merge.add_argument("--base", required=True, help="Target immediately before the merge, or the checked PR base")
     merge.add_argument("--revision", required=True, help="Merged revision")
     merge.add_argument("--pr-revision", help="Verified PR source if different from the merged revision")
+    complete = commands.add_parser("last-complete-check", help="Print the PR check that record-merge records")
+    complete.add_argument("--ci-dir", type=Path, required=True)
+    complete.add_argument("--pr", type=int, required=True)
     args = parser.parse_args(argv)
+    if args.action == "last-complete-check":
+        try:
+            check = bug_records.last_complete_check(args.ci_dir, args.pr)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            parser.error(str(error))
+        # src/specular/update_workflow.py last_complete_check reads this line; null when the PR has none.
+        print(json.dumps(check))
+        return 0
     if args.action == "record-merge":
         try:
             reusable = bug_records.record_merge(

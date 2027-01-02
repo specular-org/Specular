@@ -1503,6 +1503,9 @@ class GitHubEvents(unittest.TestCase):
             "control = Path(__file__).parent\n"
             "HISTORY = ('--ci-dir=', '--base=', '--revision=', '--pr=', '--pr-base=', '--pr-revision=')\n"
             "history = {arg[2:].partition('=')[0]: arg.partition('=')[2] for arg in sys.argv[1:] if arg.startswith(HISTORY)}\n"
+            "if sys.argv[1] == 'last-complete-check':  # A query, not a record of the history file\n"
+            "    sys.argv[0] = os.path.join(WORKFLOW, 'run.py')\n"
+            "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
             "if history:\n"
             "    with (control / 'history').open('a') as stream:\n"
             "        shown = {key: value for key, value in history.items() if key != 'ci-dir'}\n"
@@ -2392,6 +2395,29 @@ class GitHubEvents(unittest.TestCase):
         dispatched, reports = self.event("workflow_dispatch", {}, "--workflow", extra_env=environment)
         self.assertEqual(dispatched.returncode, 0, dispatched.stdout + dispatched.stderr)
         self.assertIn("| checked | WARNING |", self.summary_row(reports))
+
+    def test_workflow_bug_reported_on_a_pr_stays_known_when_its_next_check_did_not_finish(self) -> None:
+        # A workflow that fails, a required check that fails, a TLC review with no valid result.
+        for stop, code in (("fail", 1), ("incomplete", 1), ("tlc-timeout", 2)):
+            with self.subTest(stop=stop):
+                self.setUp()
+                environment = self.workflow()
+                self.control("report", REPRODUCED)
+                self.prepare_pr()
+                reported, reports = self.open_pr("--workflow", extra_env=environment)
+                self.assertEqual(reported.returncode, 2, reported.stdout + reported.stderr)
+                self.assertIn("| candidate checked | FAIL |", self.summary_row(reports))
+                # The author pushes again, and the check of that push does not finish.
+                self.push_to_feature("Second PR change\n")
+                self.control(stop)
+                stopped, _ = self.open_pr("--workflow", extra_env=environment)
+                self.assertEqual(stopped.returncode, code, stopped.stdout + stopped.stderr)
+                self.control(stop, None)
+                # The PR merges, and the check of the merged code finds the bug the PR's first check reported.
+                self.squash()
+                merged, reports = self.workflow_push(environment, "--merged-pr=7")
+                self.assertIn("| checked | WARNING |", self.summary_row(reports))
+                self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
 
     def test_merged_pr_option_needs_a_push_event(self) -> None:
         self.prepare_pr()

@@ -224,3 +224,27 @@ def test_time_limits_and_interrupts_keep_their_exit_code(
     with pytest.raises(SystemExit) as stopped:
         pipeline._run_update_workflow(tmp_path)
     assert stopped.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("print('null')", None),
+        (
+            'print(\'{"path": "/ci/runs/r/workflow", "revision": "abc"}\')',
+            {"path": "/ci/runs/r/workflow", "revision": "abc"},
+        ),
+        ("print('reusable')", CIError),
+        ("print('{\"path\": 1}')", CIError),
+        ("import sys; sys.exit('no history')", CIError),
+    ],
+)
+def test_last_complete_check_returns_the_printed_check_and_rejects_invalid_output(
+    workflow: Path, tmp_path: Path, script: str, expected: Any
+) -> None:
+    (workflow / "run.py").write_text(script + "\n")
+    if expected is CIError:
+        with pytest.raises(CIError, match="PR 7"):
+            update_workflow.last_complete_check(tmp_path, 7)
+    else:
+        assert update_workflow.last_complete_check(tmp_path, 7) == expected
