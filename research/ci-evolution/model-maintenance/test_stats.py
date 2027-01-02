@@ -44,7 +44,7 @@ class StatsTest(unittest.TestCase):
     def write(self, name, *usage, status="completed", **extra):
         turns = [f"{index:02}-model" for index in range(1, len(usage) + 1)]
         recorded = {name: entry for name, entry in zip(turns, usage, strict=True) if entry is not None}
-        state = {"status": status, "sessions": {}, "turns": turns, "usage": recorded, **extra}
+        state = {"status": status, "turns": turns, "usage": recorded, **extra}
         if "bugs" in extra:
             state.setdefault("ci", {"directory": "/ci/main"})
         (self.root / name).mkdir(parents=True)

@@ -174,7 +174,8 @@ class FeedbackTest(unittest.TestCase):
         for pr, match in enumerate((None, None, "easier", "uncertain"), start=1):
             with self.subTest(pr=pr, match=match):
                 self.ignore(self.check(pr=pr, target="a"))
-                evidence = bug("PRE_EXISTING", "both", name=f"handle({pr},0)")
+                origin = "UNKNOWN" if match == "uncertain" else "PRE_EXISTING"
+                evidence = bug(origin, "both", name=f"handle({pr},0)")
                 if match:
                     evidence["match"] = match
                 _, _, result = self.check(evidence, pr=pr, target="a")

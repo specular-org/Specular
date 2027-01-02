@@ -14,7 +14,7 @@ from specular import pr_comment
 from specular.ci_store import CIError
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA = ROOT / "research/ci-evolution/workflow/ci-bugs.schema.json"
+SCHEMA = ROOT / "research/ci-evolution/model-maintenance/ci-bugs.schema.json"
 USAGE = {"complete": True, "runtime_seconds": 125.0, "cost_usd": 1.5}
 
 

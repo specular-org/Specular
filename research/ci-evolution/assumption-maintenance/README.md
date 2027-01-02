@@ -13,7 +13,7 @@ Put the model and the source it describes in one workspace and give an agent thi
 
 > Read action-notes/SKILL.md and do its "First time" part for the TLA+ model in `<spec directory>`. The code is in `<source directory>`, at the revision the model describes. Parse the result with SANY.
 
-Include the modeling brief and the analysis report when you have them. The [two-round workflow](../workflow/) rechecks and refreshes the notes on each later update.
+Include the modeling brief and the analysis report when you have them.
 
 ### Trial on six past updates
 

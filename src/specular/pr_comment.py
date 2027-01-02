@@ -43,7 +43,7 @@ COST_LIMITS = {
     "per_week": "the checks reached the cost limit of the week",
     "per_month": "the checks reached the cost limit of the month",
     "per_year": "the checks reached the cost limit of the year",
-    "unknown_price": "the price of the model is unknown, so the cost limit does not work",
+    "unknown_price": "the price of the LLM is unknown, so the cost limit does not work",
 }
 
 

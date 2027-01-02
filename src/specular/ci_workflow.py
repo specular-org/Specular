@@ -27,6 +27,7 @@ from specular import (
 )
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC, TRANSIENT_FAILURE_RC
+from specular.agent_config import AgentSelection
 from specular.ci_identity import check_key
 from specular.ci_inheritance import register_candidate
 from specular.ci_store import CIError, CIStore, freeze_source, git, read_json, write_json
@@ -129,7 +130,7 @@ Options:
   --phase-time-limit=PHASE=MIN[,PHASE=MIN...]
                          Stop the check when a phase has run for MIN minutes (default: no limit).
                          Phases: incremental, confirm. On --run-id, a new value replaces all earlier limits
-  --workflow             Check the update with research/ci-evolution/workflow instead of the Agent conversation
+  --workflow             Check the update with research/ci-evolution/model-maintenance instead of the Agent conversation
   --ci-pr-number=N       With --workflow and --ci-candidate: the source checkout merges PR N into its target
   --ci-pr-base=REF       With --ci-pr-number: the target revision the PR is compared with
   --cost-limit=USD       Stop a --workflow check when it has cost this much; on --run-id, replace
@@ -632,6 +633,15 @@ class CIPipeline(Pipeline):
                 if not request_path.is_file() or read_json(request_path).get("status") != "pending":
                     raise CIError("incremental conversation yielded without a confirmation request") from exc
 
+    def _resolved_run_tuning(self, selection: AgentSelection | None = None) -> tuple[str | None, str | None]:
+        model, effort = super()._resolved_run_tuning(selection)
+        selected = selection or self._agent_selection()
+        omitted = selected.effort is None and not os.environ.get("SPECULAR_EFFORT")
+        # The phases run Claude Code with effort max unless told otherwise. A check does not need that.
+        if self.use_update_workflow and omitted and (effort is None or selected.agent == "claude-code"):
+            effort = update_workflow.DEFAULT_EFFORT
+        return model, effort
+
     def _run_update_workflow(self, work: Path) -> None:
         assert self.run_dir is not None and self.inputs is not None and self.store is not None
         case, output = self.run_dir / "case", self.run_dir / "workflow"
@@ -639,6 +649,7 @@ class CIPipeline(Pipeline):
         if self._attached_existing_run:
             arguments = ["resume", str(output)]
         else:
+            revisions = update_workflow.Revisions(**self.inputs["revisions"])
             update_workflow.build_case(
                 case,
                 self.store.path(self.inputs["source"]),
@@ -646,13 +657,14 @@ class CIPipeline(Pipeline):
                 self.inputs["snapshot_commit"],
                 work,
                 self.run_dir / "source.diff",
+                target=revisions.pr_base if revisions.pr_base != revisions.base else None,
             )
             selection = self._agent_selection()
             model, effort = self._resolved_run_tuning(selection)
             arguments = update_workflow.start_arguments(
                 case, output, agent=selection.agent, model=model, effort=effort, claude_alias=self.claude_alias
             )
-            arguments += update_workflow.Revisions(**self.inputs["revisions"]).arguments(self.store.root)
+            arguments += revisions.arguments(self.store.root)
         if self.cost_limit is not None:
             arguments.append(f"--cost-limit={self.cost_limit}")
         code = 0
@@ -672,11 +684,11 @@ class CIPipeline(Pipeline):
                 self._cost_limit_stop = update_workflow.limit_reason(update_workflow.load(output))
                 raise SystemExit(code)
         try:
-            state = update_workflow.result(output, code)
+            update_workflow.result(output, code)
         except CIError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             raise SystemExit(1) from None
-        update_workflow.hand_back(output, state, work)
+        update_workflow.hand_back(output, work)
 
     def _can_resume_update_workflow(self) -> bool:
         return self.use_update_workflow and self.run_dir is not None and can_resume_update_workflow(self.run_dir)

@@ -1,6 +1,6 @@
 # Invariant evolution
 
-Use [property-update](property-update/SKILL.md) to update the properties after a code change. It states what a finished update must account for and asks to follow every new, cleared, reordered or reused value into the code the change left alone. The [two-round workflow](../workflow/) loads it by default.
+Use [property-update](property-update/SKILL.md) to update the properties after a code change. It states what a finished update must account for and asks to follow every new, cleared, reordered or reused value into the code the change left alone.
 
 Run it on a model whose behavior already matches the new version and whose [action notes](../assumption-maintenance/action-notes/) are up to date. The notes name the conditions that unchanged code relies on.
 
@@ -28,7 +28,7 @@ The added sentence costs about 30 seconds per update. These are single runs on t
 
 ## Earlier skills
 
-[property-maintenance](property-maintenance/SKILL.md) gives step-by-step rules for deciding which obligations to keep, revise, add or remove. [review-property](review-property/SKILL.md) reviews one proposed clause by contrasting two continuations from the same state. Load them through a [workflow configuration](../workflow/README.md#swap-components) to compare.
+[property-maintenance](property-maintenance/SKILL.md) gives step-by-step rules for deciding which obligations to keep, revise, add or remove. [review-property](review-property/SKILL.md) reviews one proposed clause by contrasting two continuations from the same state.
 
 ### Compare first-pass decisions
 

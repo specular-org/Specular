@@ -29,34 +29,34 @@ class LimitReached(Exception):
 
 def begin(state, turn, session):
     """Note what is needed to find the cost of the turn, even if the runner is killed."""
-    saved = claude_totals(state, session) if state.get("agent") else None
+    saved = claude_totals(state, session) if state["agent"] == "claude-code" else None
     state.setdefault("usage", {})[turn] = {"started": time.time(), "saved": saved}
 
 
 @contextmanager
-def record(run, state, turn, session):
+def record(folder, state, turn, session):
     """Keep the time, tokens and cost of a turn in the state, also when the turn fails."""
     clock = time.monotonic()
     try:
         yield
     finally:
-        finish(run, state, turn, session, round(time.monotonic() - clock, 1))
+        finish(folder, state, turn, session, round(time.monotonic() - clock, 1))
 
 
-def recover(run, state, turn, session):
+def recover(folder, state, turn, session):
     """Find a cost that is still missing. The time stays unknown if the runner was killed."""
     if "saved" in (usage := state["usage"][turn]):
-        finish(run, state, turn, session, usage.get("seconds"))
+        finish(folder, state, turn, session, usage.get("seconds"))
 
 
-def finish(run, state, turn, session, seconds):
+def finish(folder, state, turn, session, seconds):
     begun = state["usage"][turn]
     entry = {"started": begun["started"], "seconds": seconds, "cost_usd": None, "complete": False}
     try:
-        if state.get("agent"):
-            entry.update(claude_usage(run, state, turn, session, begun["saved"]))
+        if state["agent"] == "claude-code":
+            entry.update(claude_usage(folder, state, turn, session, begun["saved"]))
         else:
-            entry.update(codex_usage(run / f"{turn}.jsonl", state["model"], session, begun["started"]))
+            entry.update(codex_usage(folder / f"{turn}.jsonl", state["model"], session, begun["started"]))
     except Exception as error:  # A missing cost must not lose the work of the turn.
         entry["unpriced"] = True
         print(f"{turn}: cost unknown ({error!r})", flush=True)
@@ -73,36 +73,26 @@ def left(state):
     return None if limit is None else limit - (total(state)["usd"] or 0)
 
 
-def enforce(state, running=None):
-    """Stop at the cost limit. The usage of a running turn counts too."""
+def enforce(state, running=()):
+    """Stop at the cost limit. The usage of the turns that are under way counts too."""
     if (rest := left(state)) is None:
         return
-    running = running or {}
-    if any(usage.get("unpriced") for usage in (running, *state.get("usage", {}).values())):
+    running = list(running)
+    if any(usage.get("unpriced") for usage in (*running, *state["usage"].values())):
         raise LimitReached(
             "The cost limit does not work, because the price of a turn is unknown. "
             "Remove it with --cost-limit none to continue",
             "none",
         )
-    if rest - (running.get("cost_usd") or 0) < 1e-6:
+    if rest - sum(usage.get("cost_usd") or 0 for usage in running) < 1e-6:
         raise LimitReached(
             f"The run reached its cost limit of ${state['cost_limit_usd']:.2f}. Raise it with --cost-limit to continue",
             "USD",
         )
 
 
-def watch(run, state, turn, session):
-    """Stop a running Codex turn at the cost limit."""
-    try:
-        usage = codex_usage(run / f"{turn}.jsonl", state["model"], session, state["usage"][turn]["started"])
-    except Exception:  # The turn goes on. Its cost is read again later.
-        return
-    enforce(state, usage)
-
-
 def turns(state):
-    """The usage of every turn, empty for a turn from before it was recorded."""
-    return [state.get("usage", {}).get(turn) or {} for turn in state["turns"]]
+    return [state["usage"].get(turn) or {} for turn in state["turns"]]
 
 
 def total(state):
@@ -196,15 +186,14 @@ def price(model, tokens):
     return cost
 
 
-def claude_usage(run, state, turn, session, saved):
+def claude_usage(folder, state, turn, session, saved):
     """Take the usage that the adapter wrote for this turn.
 
     A stopped turn has none. Claude Code still saves the totals of the session, unless it is killed.
     """
-    usage = load(run / f"{turn}.usage.json")
+    usage = load(folder / f"{turn}.usage.json")
     if "model_usage" not in usage:
-        role = turn.split("-", 1)[1]
-        resume = load(run / f"{turn}.resume.json") or load(run / f"{role}.resume.json")
+        resume = load(folder / f"{turn.split('-', 1)[1]}.resume.json")
         after = claude_totals(state, session or resume.get("session_id"))
         before = saved if session else {"total_cost_usd": 0, "model_usage": {}}
         if not after:
@@ -216,7 +205,7 @@ def claude_usage(run, state, turn, session, saved):
     models = usage["model_usage"].values()
     cached = sum(entry.get("cacheReadInputTokens", 0) for entry in models)
     fresh = sum(entry.get("inputTokens", 0) + entry.get("cacheCreationInputTokens", 0) for entry in models)
-    result = load(run / f"{turn}.raw.json")
+    result = load(folder / f"{turn}.raw.json")
     completed = result.get("subtype") == "success" and not result.get("is_error")
     # Claude Code guesses the price of a model that is newer than the CLI.
     guessed = any(entry.get("costBasis") == "unknown" for entry in models)
@@ -239,7 +228,7 @@ def session_saved(state, session):
 
     Codex compresses old session files to .jsonl.zst and still continues them.
     """
-    if state.get("agent"):
+    if state["agent"] == "claude-code":
         return claude_totals(state, session) is not None
     return any(codex_sessions().rglob(f"rollout-*{session}.jsonl*"))
 

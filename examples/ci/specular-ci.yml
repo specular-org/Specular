@@ -127,8 +127,8 @@ jobs:
       CI_DIR: ${{ vars.SPECULAR_CI_DIR }}
       SPECULAR_AGENT: ${{ vars.SPECULAR_AGENT || 'codex' }}
       SPECULAR_MODEL: ${{ vars.SPECULAR_MODEL }}
-      SPECULAR_EFFORT: ${{ vars.SPECULAR_EFFORT || 'high' }}
-      # Updates are checked with research/ci-evolution/workflow. Set to 0 to use the earlier pipeline.
+      SPECULAR_EFFORT: ${{ vars.SPECULAR_EFFORT || 'medium' }}
+      # Updates are checked with research/ci-evolution/model-maintenance. Set to 0 to use the earlier pipeline.
       SPECULAR_CI_WORKFLOW: ${{ vars.SPECULAR_CI_WORKFLOW }}
       # Change this when the runner toolchain/configuration changes.
       SPECULAR_CI_ENVIRONMENT: ${{ vars.SPECULAR_CI_ENVIRONMENT || '1' }}
