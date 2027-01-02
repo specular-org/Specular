@@ -1,4 +1,4 @@
-"""Check one CI update with the update workflow in research/ci-evolution/workflow."""
+"""Check one CI update with the workflow in research/ci-evolution/model-maintenance."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from specular import jars, layout, workflow_jdk
+from specular import jars, layout, runtime
 from specular.ci_store import CIError, git, read_json
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = ROOT / "research/ci-evolution/workflow"
+WORKFLOW = ROOT / "research/ci-evolution/model-maintenance"
 NEEDS_CHECKOUT = "the update workflow needs an editable install of a Specular checkout (uv tool install -e ./Specular)"
 # The agents that the workflow's run.py can start.
 AGENTS = ("codex", "claude-code")
@@ -28,6 +28,9 @@ COST_LIMIT_EXIT_CODE = 3
 # The workflow's bug history of the CI directory's branch and its PRs.
 BUG_HISTORY = "update-workflow/bug-history"
 VERDICTS = ("PASS", "WARNING", "FAIL", "INCOMPLETE")
+DEFAULT_EFFORT = "medium"
+# What a check hands to the next one.
+RESULTS = ("spec", "evidence")
 
 
 def script() -> Path:
@@ -38,29 +41,30 @@ def script() -> Path:
 
 
 def digest() -> str:
-    """Hash the workflow files and the skills of its default configuration, for result reuse."""
-    # Every file can change a result (the TLC watch is a script and Java
-    # sources); the workflow's own tests cannot.
-    paths = [path for path in WORKFLOW.rglob("*") if path.is_file() and not path.name.startswith("test_")]
-    config = WORKFLOW / "default.json"
-    if config.is_file():
-        for skills in json.loads(config.read_text()).values():
-            if isinstance(skills, list):
-                paths.extend(WORKFLOW / skill for skill in skills)
+    """Hash the workflow's scripts and prompts, for result reuse."""
+    paths = [path for path in WORKFLOW.glob("*.py") if not path.name.startswith("test_")]
+    paths += WORKFLOW.glob("prompts/*.md")
     if os.environ.get(RUN_ENV):
         paths.append(script())
     result = hashlib.sha256()
-    for path in sorted({path.resolve() for path in paths if "__pycache__" not in path.parts}):
+    for path in sorted(path.resolve() for path in paths):
         # A relative name, so moving the checkout keeps the reuse key.
         name = os.path.relpath(path, ROOT)
         result.update(name.encode() + b"\0" + path.read_bytes() + b"\0")
     return result.hexdigest()
 
 
-def build_case(case: Path, source: Path, old: str, new: str, work: Path, patch: Path) -> None:
-    """Lay out the workflow input: both source trees, the current model, its scope and the diff."""
+def build_case(
+    case: Path, source: Path, old: str, new: str, work: Path, patch: Path, *, target: str | None = None
+) -> None:
+    """Lay out the workflow input: the source trees, the current model with its evidence and scope, and the diff.
+
+    target is the target branch of a PR if it has changes that its model does not cover.
+    """
     case.mkdir()
-    for name, commit in (("old-source", old), ("new-source", new)):
+    for name, commit in (("old-source", old), ("new-source", new), ("main-source", target)):
+        if commit is None:
+            continue
         # Every tracked file as committed, through a separate index so the
         # source stays untouched; git archive would leave out export-ignore
         # files and rewrite export-subst ones.
@@ -68,7 +72,9 @@ def build_case(case: Path, source: Path, old: str, new: str, work: Path, patch: 
         git(source, "read-tree", commit, index=index)
         git(source, "checkout-index", "--all", f"--prefix={case / name}/", index=index)
         index.unlink()
-    shutil.copytree(work / "spec", case / "spec")
+    for name in RESULTS:
+        if (work / name).is_dir():
+            shutil.copytree(work / name, case / name)
     shutil.copyfile(work / "modeling-brief.md", case / "model-scope.md")
     shutil.copyfile(patch, case / "update.patch")
 
@@ -85,9 +91,6 @@ def check_agent(agent: str) -> None:
 def preflight() -> None:
     """Reject setup errors before GitHub CI records a new workflow attempt."""
     script()
-    if not os.environ.get(RUN_ENV) and not (WORKFLOW / "default.json").is_file():
-        raise CIError(f"{NEEDS_CHECKOUT}; {WORKFLOW / 'default.json'} is missing")
-
     # Runtime preflight already checks the installed JARs.
     for key, name in (("TLA2TOOLS", jars.TLC), ("TLC_COMMUNITY_MODULES", jars.COMMUNITY)):
         path = os.environ.get(key)
@@ -96,9 +99,9 @@ def preflight() -> None:
         if not os.path.isfile(path) or not jars.valid(Path(path), name=name):
             raise CIError(f"For --workflow, set {key} to a valid {name} file or unset it.")
     try:
-        workflow_jdk.require_jdk()
-    except ValueError as exc:
-        raise CIError(str(exc)) from exc
+        runtime.check_java("java")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise CIError("The update workflow runs TLC. Put Java 21 or later first on PATH.") from error
 
 
 @dataclass(frozen=True)
@@ -124,23 +127,18 @@ class Revisions:
 
 def prepare() -> None:
     script()
-    os.environ.setdefault("TLA2TOOLS", str(layout.runtime_root(ROOT) / "lib" / jars.TLC))
+    for key, name in (("TLA2TOOLS", jars.TLC), ("TLC_COMMUNITY_MODULES", jars.COMMUNITY)):
+        os.environ.setdefault(key, str(layout.runtime_root(ROOT) / "lib" / name))
 
 
 def start_arguments(
     case: Path, output: Path, *, agent: str, model: str | None, effort: str | None, claude_alias: str | None
 ) -> list[str]:
-    arguments = ["start", str(case), str(output)]
+    arguments = ["update", str(case), str(output), f"--agent={agent}"]
     if model:
         arguments.append(f"--model={model}")
-    # The workflow calls Codex directly; --agent selects a Specular adapter.
-    if agent != "codex":
-        arguments.append(f"--agent={agent}")
-    if effort:
-        arguments.append(f"--effort={effort}")
-    elif agent == "claude-code":
-        # Omitted Claude effort already resolved to max. Preserve a reset over the workflow's high default.
-        arguments.append("--effort=default")
+    # None resets the agent to its own setting.
+    arguments.append(f"--effort={effort or 'default'}")
     if agent == "claude-code" and claude_alias:
         arguments.append(f"--claude-alias={claude_alias}")
     return arguments
@@ -168,7 +166,7 @@ def can_resume(output: Path) -> bool:
     """True if the run can go on, or finished with a result that was not used yet."""
     try:
         state = load(output)
-        return verdict(output) != "INCOMPLETE" if finished(state) else "todo" in state
+        return verdict(output) != "INCOMPLETE" if finished(state) else bool(state)
     except (OSError, ValueError, CIError):
         return False
 
@@ -179,11 +177,7 @@ def limit_reason(state: dict[str, Any]) -> str:
 
 
 def result(output: Path, code: int) -> dict[str, Any]:
-    """Return the finished run.json, or fail when the workflow did not complete.
-
-    The verdict accounts for failed checks: a failed check of the project's configuration is a warning, any other
-    failed check, such as SANY on the model, makes the result INCOMPLETE.
-    """
+    """Return the finished run.json, or fail when the workflow did not complete."""
     state = load(output)
     if not finished(state):
         raise CIError(f"update workflow did not complete (exit {code}, status {state.get('status')}); see {output}")
@@ -216,19 +210,24 @@ def usage(output: Path) -> dict[str, Any] | None:
     }
 
 
-def hand_back(output: Path, state: dict[str, Any], work: Path) -> None:
+def hand_back(output: Path, work: Path) -> None:
     """Make the workflow's suite the new model and its bug list the CI report."""
-    shutil.rmtree(work / "spec", ignore_errors=True)  # It is missing if an earlier attempt stopped here.
-    shutil.copytree(output / "properties/spec", work / "spec")
-    write_report(output, state, work)
+    for name in RESULTS:
+        shutil.rmtree(work / name, ignore_errors=True)  # It is missing if an earlier attempt stopped here.
+        if (output / name).is_dir():
+            shutil.copytree(output / name, work / name)
+    write_report(output, work)
 
 
-def write_report(output: Path, state: dict[str, Any], work: Path) -> None:
+def write_report(output: Path, work: Path) -> None:
     """Refresh only the human-readable report, leaving the checked model alone."""
     report = ["# Update workflow result", "", (output / "bugs.md").read_text().strip(), ""]
-    reasons = state.get("round3", {}).get("review", [])
-    if reasons:
-        report += ["## Review notes from the workflow", "", *(f"- {reason}" for reason in reasons), ""]
+    if left := read_json(output / "open.json")["entries"]:
+        report += ["## Left open", "", "The check could not settle these questions about the change:", ""]
+        for entry in left:
+            needs = f" It needs: {entry['needs']}" if entry.get("needs") else ""
+            report.append(f"- {entry.get('what') or entry['id']}{needs}")
+        report.append("")
     temporary = work / "ci-report.md.tmp"
     temporary.write_text("\n".join(report))
     temporary.replace(work / "ci-report.md")
@@ -247,8 +246,7 @@ def ignore(output: Path, attempt: str, bug: str, actor: str, reason: str) -> str
         f"--attempt={attempt}",
     ]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    # A dismissal can expose an unfinished TLC check. Like other non-PASS
-    # results it exits with 2, so verify the receipt as well as the exit code.
+    # Other findings can remain, and then it exits with 2. Verify the receipt as well as the exit code.
     value = verdict(output)
     expected = f"{value} {output / 'ci-bugs.json'}"
     if result.returncode != (0 if value == "PASS" else 2) or result.stdout.strip() != expected:
@@ -275,7 +273,7 @@ def last_complete_check(ci_dir: Path, pr: int) -> dict[str, str] | None:
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if result.returncode:
         raise CIError(f"the update workflow did not find the checks of PR {pr}: {result.stderr.strip()}")
-    # The line that research/ci-evolution/workflow/run.py last-complete-check prints.
+    # The line that the workflow's run.py last-complete-check prints.
     try:
         check = json.loads(result.stdout)
     except ValueError:
@@ -308,5 +306,5 @@ def record_merge(ci_dir: Path, checked: Revisions, merged_tree: str, *, pr_revis
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if result.returncode:
         raise CIError(f"the update workflow did not record the merge of PR {checked.pr}: {result.stderr.strip()}")
-    # The line that research/ci-evolution/workflow/run.py record-merge prints.
+    # The line that the workflow's run.py record-merge prints.
     return result.stdout.strip() == "reusable"

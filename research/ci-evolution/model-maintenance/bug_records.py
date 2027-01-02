@@ -409,6 +409,7 @@ class _History:
     local: dict
     previous: dict
     known: set
+    fixed: set
     ignored: dict
     reviewed: dict
 
@@ -504,10 +505,9 @@ def _history(db, ci):
                     for row in _open(rows).values():
                         row["effect"] = "warning"
     # Branch fixes apply to the tip and skipped bases, not historical targets.
-    candidates = (local.keys() | reviewed.keys()) - known - ignored.keys()
-    if candidates and (baseline == tip or not _checked(db, baseline)):
+    if baseline == tip or not _checked(db, baseline):
         closed = _load(db, "branch-fixes")
-        fixed.update(key for key in candidates if "" in closed.get(key, {}))
+        fixed.update({key for key in closed if "" in closed[key]} - known - ignored.keys())
     # An exact-tree reproduction still proves recurrence on a silent return.
     # Carried evidence has no test on this tree and stays a warning.
     for key in fixed:
@@ -523,7 +523,7 @@ def _history(db, ci):
     known.intersection_update(_unresolved(active).keys() | dismissed.keys())
     # A review counts on this PR only. It is neither an open finding nor a fix.
     known.update((ignored.keys() | reviewed.keys()) - fixed)
-    return _History(source, target, base, active, local, previous, known, ignored, reviewed)
+    return _History(source, target, base, active, local, previous, known, fixed, ignored, reviewed)
 
 
 def prior(ci, *, include_reviewed=False):
@@ -562,7 +562,18 @@ def _fixes(report):
             yield key, test
 
 
-def _assess(report, history, finished, allow_fixes, warnings):
+def _blocks(bug, origin, history, pr):
+    """Whether a reproduced bug fails the check. A PR does not have to fix an older bug that its check finds."""
+    match = bug.get("match")
+    if bug["key"] in history.known and not match:
+        return False
+    if not pr or match == "easier" or bug["key"] in history.fixed:
+        return True
+    # A test that passes on the old code speaks against an older bug.
+    return origin != "PRE_EXISTING" or bug["test"]["old"] in ("pass", "absent")
+
+
+def _assess(report, history, finished, allow_fixes, warnings, pr):
     active = history.active
     inferred = {}
     # A failure belongs to the key. Neither a different input nor a warning
@@ -605,8 +616,6 @@ def _assess(report, history, finished, allow_fixes, warnings):
         if test := bug.get("test"):
             name = test["name"]
             prior = rows.get(name, {})
-            if key not in history.known or "match" in bug:
-                blocking.add(key)
             row = _finding(key, title, origin, bug["detail"])
             row["test"] = test
             if test["old"] == "reproduced" and origin in ("INTRODUCED", "NEWLY_EXPOSED"):
@@ -615,6 +624,8 @@ def _assess(report, history, finished, allow_fixes, warnings):
                 outcomes = {previous["old"], test["old"]}
                 if "reproduced" in outcomes and outcomes.intersection(("pass", "absent")):
                     row["origin"] = "UNKNOWN"
+            if _blocks(bug, row["origin"], history, pr):
+                blocking.add(key)
             rows.pop("", None)
             own.pop("", None)
             rows[name] = own[name] = row
@@ -831,7 +842,7 @@ def publish(run, ci, report, *, review, incomplete=False, tlc_incomplete=False, 
         if tlc_incomplete:
             warnings.append("TLC did not finish a valid candidate check.")
         elif review:
-            warnings.append("The model check needs review.")
+            warnings.append("Some questions about the change are still open.")
         # A timed-out model check cannot prove a fix, but it does not invalidate
         # a reproduced regression in the real code. Invalid models stay incomplete.
         finished = not incomplete
@@ -845,6 +856,7 @@ def publish(run, ci, report, *, review, incomplete=False, tlc_incomplete=False, 
             finished,
             finished and not tlc_incomplete,
             warnings,
+            bool(ci["pr"]),
         )
         complete = not (incomplete or tlc_incomplete)
         changed = {bug["key"] for bug in report["bugs"] if "match" in bug}

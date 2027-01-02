@@ -19,10 +19,10 @@ from specular.pipelinelib import PHASE_TIME_LIMIT_RC
 @pytest.fixture
 def workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "checkout"
-    directory = root / "research/ci-evolution/workflow"
-    (directory / "watch").mkdir(parents=True)
+    directory = root / "research/ci-evolution/model-maintenance"
+    (directory / "prompts").mkdir(parents=True)
     (directory / "run.py").write_text("print('run')\n")
-    (directory / "watch/tlc").write_text("#!/bin/sh\n")
+    (directory / "prompts/update.md").write_text("Update the model.\n")
     (directory / "test_run.py").write_text("def test(): pass\n")
     monkeypatch.setattr(update_workflow, "ROOT", root)
     monkeypatch.setattr(update_workflow, "WORKFLOW", directory)
@@ -33,34 +33,34 @@ def workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.mark.parametrize(
     ("agent", "requested", "expected"),
     [
-        ("codex", None, []),
-        ("codex", "default", []),
-        ("codex", "", []),
-        ("codex", "low", ["--effort=low"]),
-        ("claude-code", None, ["--agent=claude-code", "--effort=max"]),
-        ("claude-code", "default", ["--agent=claude-code", "--effort=default"]),
-        ("claude-code", "", ["--agent=claude-code", "--effort=default"]),
-        ("claude-code", "low", ["--agent=claude-code", "--effort=low"]),
-        ("claude-code", "max", ["--agent=claude-code", "--effort=max"]),
+        ("codex", None, "medium"),
+        ("codex", "default", "default"),
+        ("codex", "", "default"),
+        ("codex", "low", "low"),
+        ("claude-code", None, "medium"),
+        ("claude-code", "default", "default"),
+        ("claude-code", "", "default"),
+        ("claude-code", "max", "max"),
     ],
 )
 def test_pipeline_effort_reaches_the_workflow(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str, requested: str | None, expected: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: str, requested: str | None, expected: str
 ) -> None:
     monkeypatch.delenv("SPECULAR_EFFORT", raising=False)
     monkeypatch.delenv("CODEX_EFFORT", raising=False)
     pipeline = CIPipeline()
-    pipeline.agent, pipeline.effort = agent, requested
+    pipeline.agent, pipeline.effort, pipeline.use_update_workflow = agent, requested, True
     _, effort = pipeline._resolved_run_tuning()
     args = update_workflow.start_arguments(
         tmp_path / "case", tmp_path / "out", agent=agent, model=None, effort=effort, claude_alias=None
     )
-    assert args[3:] == expected
+    assert args[3:] == [f"--agent={agent}", f"--effort={expected}"]
 
 
-def test_any_workflow_file_changes_the_key(workflow: Path) -> None:
+@pytest.mark.parametrize("name", ["run.py", "prompts/update.md"])
+def test_scripts_and_prompts_change_the_key(workflow: Path, name: str) -> None:
     before = update_workflow.digest()
-    (workflow / "watch/tlc").write_text("#!/bin/sh\nexit 1\n")
+    (workflow / name).write_text("changed\n")
     assert update_workflow.digest() != before
 
 
@@ -75,7 +75,7 @@ def test_moving_the_checkout_keeps_the_key(workflow: Path, tmp_path: Path, monke
     moved = tmp_path / "moved"
     update_workflow.ROOT.rename(moved)
     monkeypatch.setattr(update_workflow, "ROOT", moved)
-    monkeypatch.setattr(update_workflow, "WORKFLOW", moved / "research/ci-evolution/workflow")
+    monkeypatch.setattr(update_workflow, "WORKFLOW", moved / "research/ci-evolution/model-maintenance")
     assert update_workflow.digest() == before
 
 
@@ -95,7 +95,9 @@ def test_the_case_holds_every_tracked_file_as_committed(tmp_path: Path) -> None:
     git("commit", "-q", "-m", "source")
     commit = git("rev-parse", "HEAD")
     work = tmp_path / "work"
-    (work / "spec").mkdir(parents=True)
+    for name in ("spec", "evidence"):
+        (work / name).mkdir(parents=True)
+        (work / name / "file").write_text(name)
     (work / "modeling-brief.md").write_text("scope\n")
     (tmp_path / "source.diff").write_text("")
     case = tmp_path / "case"
@@ -103,6 +105,12 @@ def test_the_case_holds_every_tracked_file_as_committed(tmp_path: Path) -> None:
     for name in ("old-source", "new-source"):
         assert (case / name / "tests/test_lock.py").read_text() == "def test(): pass\n"
         assert (case / name / "version.txt").read_text() == "$Format:%H$\n"
+    assert [(case / name / "file").read_text() for name in ("spec", "evidence")] == ["spec", "evidence"]
+    assert not (case / "main-source").exists()
+    update_workflow.build_case(
+        tmp_path / "ahead", source, commit, commit, work, tmp_path / "source.diff", target=git("write-tree")
+    )
+    assert (tmp_path / "ahead/main-source/version.txt").exists()
     assert git("status", "--porcelain") == ""
 
 
@@ -120,14 +128,13 @@ def test_other_cost_limits_are_refused(text: str) -> None:
 @pytest.mark.parametrize(
     ("state", "verdict", "resumable"),
     [
-        ({"status": "incomplete", "todo": ["bugs"]}, "INCOMPLETE", True),
-        ({"status": "running 02-bugs", "todo": ["bugs"]}, "INCOMPLETE", True),
-        ({"status": "failed", "todo": []}, "INCOMPLETE", True),
-        ({"status": "completed", "todo": []}, "PASS", True),
-        ({"status": "needs_review", "todo": []}, "WARNING", True),
-        ({"status": "needs_review", "todo": []}, "INCOMPLETE", False),
-        ({"status": "needs_review", "todo": []}, None, False),
-        ({"status": "running"}, None, False),
+        ({"status": "incomplete"}, "INCOMPLETE", True),
+        ({"status": "running"}, "INCOMPLETE", True),
+        ({"status": "failed"}, None, True),
+        ({"status": "completed"}, "PASS", True),
+        ({"status": "needs_review"}, "WARNING", True),
+        ({"status": "needs_review"}, "INCOMPLETE", False),
+        ({"status": "needs_review"}, None, False),
         (None, None, False),
         ("broken", None, False),
     ],
@@ -156,7 +163,6 @@ def test_a_check_is_recorded_under_its_revisions(tmp_path: Path) -> None:
     [
         ("needs_review", "FAIL", None),
         ("completed", "PASS", None),
-        # A failed check of the project is a warning in the verdict, not an error.
         ("needs_review", "WARNING", None),
         ("needs_review", "INCOMPLETE", "update workflow result is INCOMPLETE"),
         ("needs_review", "UNKNOWN", "no valid verdict"),
@@ -166,7 +172,7 @@ def test_a_check_is_recorded_under_its_revisions(tmp_path: Path) -> None:
 def test_the_result_is_the_verdict_of_the_bug_history(
     tmp_path: Path, status: str, verdict: str, error: str | None
 ) -> None:
-    (tmp_path / "run.json").write_text(json.dumps({"status": status, "checks": {"lint": "failed"}}))
+    (tmp_path / "run.json").write_text(json.dumps({"status": status}))
     (tmp_path / "ci-bugs.json").write_text(json.dumps({"verdict": verdict}))
     if error is None:
         update_workflow.result(tmp_path, 0)
@@ -180,10 +186,10 @@ def test_usage_adds_up_all_turns(tmp_path: Path) -> None:
     assert update_workflow.usage(tmp_path) is None
     turn = {"seconds": 60.5, "cost_usd": 0.5, "complete": True}
     tokens = {"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 10}
-    state: dict[str, Any] = {"turns": ["01-model", "02-bugs"], "usage": {"01-model": {**turn, **tokens}}}
+    state: dict[str, Any] = {"turns": ["01-screen", "02-update"], "usage": {"01-screen": {**turn, **tokens}}}
 
     def usage(second: dict[str, Any]) -> dict[str, Any] | None:
-        state["usage"]["02-bugs"] = second
+        state["usage"]["02-update"] = second
         (tmp_path / "run.json").write_text(json.dumps(state))
         return update_workflow.usage(tmp_path)
 
@@ -216,7 +222,7 @@ def test_time_limits_and_interrupts_keep_their_exit_code(
     monkeypatch.setenv(update_workflow.RUN_ENV, str(script))
     monkeypatch.setenv("TLA2TOOLS", "unused")
     (tmp_path / "workflow").mkdir()
-    (tmp_path / "workflow/run.json").write_text('{"status": "running 01-model", "todo": ["model"]}')
+    (tmp_path / "workflow/run.json").write_text('{"status": "running"}')
     pipeline = CIPipeline()
     pipeline.run_dir, pipeline.ci_dir, pipeline.run_id = tmp_path, tmp_path, "my-run"
     pipeline.inputs, pipeline.store, pipeline._attached_existing_run = {}, Mock(root=tmp_path), True
@@ -248,3 +254,23 @@ def test_last_complete_check_returns_the_printed_check_and_rejects_invalid_outpu
             update_workflow.last_complete_check(tmp_path, 7)
     else:
         assert update_workflow.last_complete_check(tmp_path, 7) == expected
+
+
+def test_the_report_lists_what_the_check_could_not_settle(tmp_path: Path) -> None:
+    output, work = tmp_path / "workflow", tmp_path / "work"
+    for folder in (output / "spec", output / "evidence", work / "spec"):
+        folder.mkdir(parents=True)
+    (work / "spec/Old.cfg").write_text("removed by the update")
+    (output / "spec/base.tla").write_text("new")
+    (output / "evidence/index.json").write_text("{}")
+    (output / "bugs.md").write_text("NO BUGS\n")
+    entries = [{"id": "R1", "what": "Does a retry count twice?", "needs": "a real broker"}, {"id": "R2"}]
+    (output / "open.json").write_text(json.dumps({"entries": entries}))
+    update_workflow.hand_back(output, work)
+    assert sorted(path.name for path in (work / "spec").iterdir()) == ["base.tla"]
+    assert (work / "evidence/index.json").exists()
+    report = (work / "ci-report.md").read_text()
+    assert "- Does a retry count twice? It needs: a real broker\n- R2\n" in report
+    (output / "open.json").write_text('{"entries": []}')
+    update_workflow.write_report(output, work)
+    assert "Left open" not in (work / "ci-report.md").read_text()

@@ -2,7 +2,7 @@
 
 A model is an abstraction. Every action leaves something out and takes something for granted: that a step happens at once, that no old message arrives late, that only one task is under way. A code change can break one of these facts without touching a line that the model describes. This flow asks for each affected action what it takes for granted, and for the users of the changed code what they rely on. It then tests the answers on the real code and with TLC, updates the model and its properties, and reports the bugs that turn up on the way.
 
-It has two commands. `audit` checks a model against its code once, before the first change. `update` handles one commit or pull request.
+`audit` checks a model against its code once, before the first change. `update` handles one commit or pull request. `specular ci --workflow` runs `update` for every change of a repository.
 
 ```text
 audit    read what each action claims about the code  ->  settle the claims by running the code
@@ -41,7 +41,9 @@ python3 run.py update case-1 runs/1
 
 To see one update first, run `python3 run.py update example runs/example`. It is a lease of 30 lines whose new function has a bug.
 
-`--agent codex` uses Codex instead of Claude Code. `--model` and `--effort` apply to all sessions; our trials used Claude Opus 5.6 with effort `medium`. If a run is interrupted, run the same command again: finished sessions are kept, and a broken one goes on where it stopped.
+`--agent codex` uses Codex instead of Claude Code. `--model` and `--effort` apply to all sessions. The default effort is `medium`, which our trials used with Claude Opus 5.6; `default` leaves it to the agent. `--claude-alias NAME` uses the Claude Code configuration in `~/.NAME`.
+
+Claude Code runs through Specular's adapter with a shell and the file tools only, so without subagents and your MCP servers. It may write outside its workspace. Codex runs in its own sandbox: the readers cannot write, and the other sessions write only to their workspace.
 
 For the next change, copy `spec/` and `evidence/` of the finished run into the next case. An update also works without an audit before it, but then errors that are already in the model mostly stay there.
 
@@ -55,7 +57,27 @@ For the next change, copy `spec/` and `evidence/` of the finished run into the n
 | `open.json` | What could not be settled. |
 | `list.json`, `verdicts.json` | What the readers pointed at, and what an audit decided about it. |
 
-Each session has a directory with its prompt, workspace, events and report.
+Each session has a directory with its workspace in `work/` and its `report.md`. Each of its turns leaves its prompt, events and answer there, for example `update/05-update.prompt.md`. `run.json` has the settings, the status and the cost. Keep the run directory private.
+
+The exit code is 0 if the run is complete, 2 if it has a [bug record](#keep-a-record-of-the-bugs) whose verdict is not `PASS`, 3 if it stopped at its cost limit, and 130 if it was interrupted.
+
+## Go on with a run that stopped
+
+After a crash, Ctrl-C, a usage limit or a failed session, run the same command again or use:
+
+```sh
+python3 run.py resume runs/1
+```
+
+Finished sessions are kept. An interrupted one goes on where it stopped, and starts over only if the agent did not save it. The settings stay those of the start. If an agent outlived its runner, wait until it ends.
+
+## Cost
+
+The runner prints the estimated cost of the run at the end. `run.json` has the time, tokens and cost of every turn, also of failed ones. The cost is marked `incomplete` if something is missing, for example because a turn was killed or the LLM has no known price. Codex reports no cost, so the runner prices the requests in its session files at [list prices](../../../docs/agents/codex.md#pricing-updates).
+
+`--cost-limit USD` stops the run when it has cost that much. It then keeps its work, and `resume` with a higher limit, or with `--cost-limit none`, goes on with it. Codex is stopped while it works. Claude Code finishes the turns that are under way, up to three of them while the readers work, so the cost can be higher by what they cost. With a limit, a run also stops if the price of its LLM is unknown.
+
+`python3 stats.py runs --since 2026-12-01 --until 2026-12-31` adds up the runs, time, cost and bugs of a period, for all runs in the folders that it gets. The bugs come from runs with a bug record. Each counts once, on the day a test first reproduced it.
 
 ## What happens in an update
 
@@ -104,14 +126,35 @@ python3 run.py audit  case-0 runs/audit --ci-dir record --revision "$OLD"
 python3 run.py update case-1 runs/1 --ci-dir record --base "$OLD" --revision "$NEW"
 ```
 
-Add `--pr NUMBER --pr-base REVISION` for a pull request. If `REVISION` is not the version that was checked last, put its source into `case/main-source/`. The bugs of the changes in between are then not blamed on the pull request. The first run also records the findings of the starting model if `spec/` has the `findings.json` or `bug-report.md` of the Specular run.
+Add `--pr NUMBER --pr-base REVISION` for a pull request. If `REVISION` is not the version that was checked last, put its source into `case/main-source/`. The bugs of the changes in between are then not blamed on the pull request. Use fixed IDs for the revisions, such as Git tree IDs. The first run also records the findings of the starting model if `spec/` has the `findings.json` or `bug-report.md` of the Specular run.
 
-The run then writes `bugs.md` instead of `report.md`, and `ci-bugs.json` with the verdict. `bugs.md` lists the bugs that are new or that the run has something new about, and counts the others. The session gets the bugs on record as a short list and leaves them alone unless the change touches them.
+The run then writes `bugs.md` instead of `report.md`, and [`ci-bugs.json`](ci-bugs.schema.json) with the verdict. `bugs.md` lists the bugs that are new or that the run has something new about, and counts the others. The session gets the bugs on record as a short list and leaves them alone unless the change touches them.
 
-This is the record of the [PR workflow](../workflow/README.md#save-findings-for-ci). Its guide explains the verdicts. Use its `ignore` and `record-merge` commands for the runs of this flow too.
+| Verdict | Meaning |
+|---|---|
+| `FAIL` | A test reproduced a bug that was not reported before. For a pull request, only if the change introduced the bug or made it reachable, or if this is unclear. |
+| `WARNING` | Only older bugs, bugs that were reported before, bugs without a test, or open entries are left. |
+| `PASS` | Nothing is left. |
+| `INCOMPLETE` | The run did not finish. |
+
+A bug counts as reported before if it was reported on the target branch or in a merged pull request, or ignored on this pull request. It counts as new again if it comes back after a verified fix or is now much easier to trigger. A failed pull request stays failed until a later run verifies the fix with the recorded inputs: silence is no fix. [Incremental CI behavior](../../../docs/CI-behavior.md) lists the cases with their tests.
+
+Run one check at a time for each target branch. If you call the flow yourself instead of through `specular ci`, you also have to check who asks and what was merged:
+
+```sh
+# Dismiss a finding of the latest run. ATTEMPT is `ci.attempt` in run.json when the developer read the report.
+python3 run.py ignore runs/17 BUG-7ce9ea1112f604ac --actor alice --reason "The server drops duplicates." --attempt "$ATTEMPT"
+# Take the result of pull request 17 over to the target branch.
+python3 run.py last-complete-check --ci-dir record --pr 17
+python3 run.py record-merge --ci-dir record --pr 17 --base "$TARGET" --revision "$MERGED"
+```
+
+An ignored bug is not fixed. The decision holds for later versions of the same pull request and, if exactly the checked code is merged, for the target branch. The record keeps who decided it, when and why.
+
+`last-complete-check` prints the run whose result `record-merge` takes, or `null`. `record-merge` prints `reusable` if the target branch needs no check of its own. Otherwise it prints `check the merged code`, and the bugs of the pull request count as reported before in that check. If the merged code is not the checked one, add `--pr-revision` with the checked revision.
 
 ## Change it
 
 The prompts are in `prompts/`. Before you add a question to a reader, look at what it costs: in our trials every added question lost other entries, while sharing the same questions between readers found more.
 
-`python3 -m unittest` runs the offline tests. Set `REAL_TLA2TOOLS` to include the checks with the real parser and TLC.
+`uv run pytest research/ci-evolution/model-maintenance -n 4` runs the offline tests from the root of the repository. Set `REAL_TLA2TOOLS` to include the checks with the real parser and TLC.

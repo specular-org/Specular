@@ -76,11 +76,11 @@ def _compress(path: Path) -> int:
 
 
 def clean_step(folder: Path, source: Path, keep_copies: bool = False) -> int:
-    """Shrink the folder in which the update workflow ran a finished step; return the freed bytes.
+    """Shrink the workspace of a finished session of the update workflow; return the freed bytes.
 
     Large binary files, such as TLC states and build output, are removed, and copies of files in source too unless
-    keep_copies is set. Large logs and traces are compressed. The model in spec/, reports, bug tests and other small
-    files stay as they are.
+    keep_copies is set. Large logs and traces are compressed. The model in spec/, its evidence/, reports, bug tests and
+    other small files stay as they are.
     """
     copied: dict[int, set[bytes]] = {}
     for directory, paths in _folders(source):
@@ -112,20 +112,18 @@ def clean_step(folder: Path, source: Path, keep_copies: bool = False) -> int:
     freed = sum(
         _remove(part, unwanted)
         for part in folder.iterdir()
-        if part.name != "spec" and part.is_dir() and not part.is_symlink()
+        if part.name not in ("spec", "evidence") and part.is_dir() and not part.is_symlink()
     )
     return freed + sum(map(_compress, long_texts))
 
 
 def clean_stopped_step(workflow: Path) -> None:
-    """Remove TLC states and the large files in work/ of the step that a full disk stopped. It can still be resumed."""
-    workspace = read_json(workflow / "run.json").get("step", {}).get("workspace")
-    if not workspace:
-        return
-    for states in (workflow / workspace).glob(".runs/*/states"):  # Left if the TLC launcher was killed.
-        _remove(states)
-    if (work := workflow / workspace / "work").is_dir():
-        clean_step(work, workflow / "inputs", keep_copies=True)
+    """Remove the large files in work/ of the sessions that a full disk stopped. They can still be resumed."""
+    source = Path(read_json(workflow / "run.json")["case"])
+    for session in workflow.glob("*/session.json"):
+        scratch = session.parent / "work/work"
+        if not (session.parent / "result.json").exists() and scratch.is_dir():
+            clean_step(scratch, source, keep_copies=True)
 
 
 def _clean_run(store: CIStore, name: str, current: str, sources_in_use: set[str]) -> int:
@@ -139,8 +137,8 @@ def _clean_run(store: CIStore, name: str, current: str, sources_in_use: set[str]
     freed = 0
     case, source = store.path(f"runs/{name}/case"), store.path(f"runs/{name}/ci-source")
     if case.is_dir():
-        steps = store.path(f"runs/{name}/workflow")
-        freed += sum(clean_step(step, source) for step in steps.glob("*") if step.is_dir() and not step.is_symlink())
+        sessions = store.path(f"runs/{name}/workflow").glob("*/work")
+        freed += sum(clean_step(work, source) for work in sessions if work.is_dir() and not work.parent.is_symlink())
         freed += _remove(case)  # Last, since without it the run counts as cleaned.
     if not started_from_current and inputs["source"] not in sources_in_use:
         target = inputs["target"].split("|", 1)[0].strip()

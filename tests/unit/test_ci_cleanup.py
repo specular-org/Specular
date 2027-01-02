@@ -15,7 +15,7 @@ from specular.ci_store import CIStore
 LARGE = "x" * (ci_cleanup.LARGEST_KEPT + 1)
 BINARY = "\0" * 1_000_000
 MODEL = "runs/first/ci-published/1"
-LEFTOVERS = "workflow/bugs-05/work/states/1.st"
+LEFTOVERS = "workflow/update/work/work/states/1.st"
 
 
 def write(root: Path, **files: str) -> None:
@@ -36,13 +36,13 @@ def add_run(store: CIStore, name: str, previous: str | None, complete: bool) -> 
         "demo/.specular-output/ci-report.md": "report",
         "case/old-source/lease.go": "package lease",
         "workflow/run.json": "{}",
-        "workflow/05-bugs.log": LARGE,
-        "workflow/bugs-05/report.md": "BUGS",
-        "workflow/bugs-05/new-source/lease.go": "package lease",
-        "workflow/bugs-05/spec/base.tla": LARGE,
-        "workflow/bugs-05/work/lease_test.go": "package lease // finds the bug",
+        "workflow/update/05-update.log": LARGE,
+        "workflow/update/report.md": "BUGS",
+        "workflow/update/work/new-source/lease.go": "package lease",
+        "workflow/update/work/spec/base.tla": LARGE,
+        "workflow/update/work/work/lease_test.go": "package lease // finds the bug",
         LEFTOVERS: BINARY,
-        "workflow/bugs-05/work/tlc.log": LARGE,
+        "workflow/update/work/work/tlc.log": LARGE,
     }
     write(run, **files)
     return run
@@ -68,11 +68,11 @@ KEPT = {
     "ci-result.json",
     "demo/.specular-output/ci-report.md",
     "workflow/run.json",
-    "workflow/05-bugs.log",
-    "workflow/bugs-05/report.md",
-    "workflow/bugs-05/spec/base.tla",
-    "workflow/bugs-05/work/lease_test.go",
-    "workflow/bugs-05/work/tlc.log.gz",
+    "workflow/update/05-update.log",
+    "workflow/update/report.md",
+    "workflow/update/work/spec/base.tla",
+    "workflow/update/work/work/lease_test.go",
+    "workflow/update/work/work/tlc.log.gz",
 }
 SOURCES = {"ci-source/lease.go", "demo/source/lease.go", "demo/baseline.git/HEAD"}
 
@@ -81,7 +81,7 @@ def test_a_finished_check_keeps_its_results_and_source(store: CIStore) -> None:
     run = add_run(store, "pr", MODEL, True)
     assert ci_cleanup.clean(store)[0].startswith("Removed ")
     assert files(run) == KEPT | SOURCES
-    assert not (run / "workflow/bugs-05/new-source").exists()
+    assert not (run / "workflow/update/work/new-source").exists()
     assert ci_cleanup.clean(store) == []
 
 
@@ -153,7 +153,13 @@ def test_the_sources_of_the_current_model_and_the_one_before_stay(store: CIStore
 def test_links_are_not_followed(store: CIStore, tmp_path: Path) -> None:
     write(tmp_path / "outside", **{"large": LARGE, "lease.go": "package lease"})
     run = add_run(store, "old", "runs/earlier/ci-published/0", True)
-    for link in ("case/link", "workflow/link", "workflow/bugs-05/link", "workflow/bugs-05/work/link", "ci-source/link"):
+    for link in (
+        "case/link",
+        "workflow/link",
+        "workflow/update/work/link",
+        "workflow/update/work/work/link",
+        "ci-source/link",
+    ):
         (run / link).symlink_to(tmp_path / "outside", target_is_directory=True)
     ci_cleanup.clean(store)
     assert files(tmp_path / "outside") == {"large", "lease.go"}
@@ -162,11 +168,11 @@ def test_links_are_not_followed(store: CIStore, tmp_path: Path) -> None:
 
 def test_read_only_directories_are_removed(store: CIStore) -> None:
     run = add_run(store, "pr", MODEL, True)
-    write(run, **{"workflow/bugs-05/work/mod/cache/lib.a": BINARY})
+    write(run, **{"workflow/update/work/work/mod/cache/lib.a": BINARY})
     for folder in ("work/mod/cache", "work/mod"):
-        (run / "workflow/bugs-05" / folder).chmod(0o500)
+        (run / "workflow/update/work" / folder).chmod(0o500)
     ci_cleanup.clean(store)
-    assert not (run / "workflow/bugs-05/work/mod").exists()
+    assert not (run / "workflow/update/work/work/mod").exists()
 
 
 def test_a_run_that_cannot_be_cleaned_does_not_stop_the_others(store: CIStore) -> None:
@@ -186,17 +192,15 @@ def test_nothing_is_removed_before_there_is_a_model(tmp_path: Path) -> None:
     store.close()
 
 
-def test_only_states_and_large_files_in_work_go_when_a_full_disk_stops_a_step(tmp_path: Path) -> None:
+def test_only_large_scratch_files_go_when_a_full_disk_stops_a_session(tmp_path: Path) -> None:
     binary = b"\0" * (ci_cleanup.LARGEST_KEPT + 1)
-    step = tmp_path / "checking-03"
-    kept = ("tools/tla2tools.jar", ".runs/001/events", "work/tests/lease_test.go")
-    names = (*kept, "work/states/1.st", ".runs/001/states/1.st")
+    output = tmp_path / "workflow"
+    kept = ("update/work/spec/model.bin", "update/work/work/tests/lease_test.go", "screen/work/work/states/1.st")
+    names = (*kept, "update/work/work/states/1.st")
     for name in names:
-        (step / name).parent.mkdir(parents=True, exist_ok=True)
-        (step / name).write_bytes(b"package lease" if name.endswith(".go") else binary)
-    (tmp_path / "inputs").mkdir()
-    (tmp_path / "run.json").write_text(json.dumps({"step": {"workspace": step.name}}))
-    ci_cleanup.clean_stopped_step(tmp_path)
-    assert [name for name in names if (step / name).exists()] == list(kept)
-    (tmp_path / "run.json").write_text("{}")
-    ci_cleanup.clean_stopped_step(tmp_path)
+        (output / name).parent.mkdir(parents=True, exist_ok=True)
+        (output / name).write_bytes(b"package lease" if name.endswith(".go") else binary)
+    write(output, **{"run.json": json.dumps({"case": str(tmp_path / "case")}), "screen/result.json": "{}"})
+    write(output, **{"screen/session.json": "{}", "update/session.json": "{}"})
+    ci_cleanup.clean_stopped_step(output)
+    assert [name for name in names if (output / name).exists()] == list(kept)

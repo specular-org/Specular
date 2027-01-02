@@ -1111,7 +1111,7 @@ class GitHubEvents(unittest.TestCase):
         checked, _, status = self.comment("--workflow", extra_env=environment)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         self.assertTrue(status["status_description"].startswith("PASS: candidate checked (requested by @dev"), status)
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "start"])
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update", "update"])
 
     def merge_queue(
         self, *options: str, extra_env: dict[str, str] | None = None, returncode: int = 0
@@ -1487,13 +1487,9 @@ class GitHubEvents(unittest.TestCase):
         """
         control = self.fixture.work / "workflow"
         control.mkdir(exist_ok=True)
-        for name in ("java", "javac", "jar"):
-            tool = control / name
-            tool.write_text(
-                f'#!/bin/sh\n[ "$1" = --version ] && [ "$BROKEN_TOOL" != {name} ] || exit 1\n'
-                f'echo "{name} ${{FAKE_{name.upper()}_VERSION:-21.0.13.1}}"\n'
-            )
-            tool.chmod(0o755)
+        java = control / "java"
+        java.write_text('#!/bin/sh\necho "openjdk version \\"${FAKE_JAVA_VERSION-21.0.13}\\""\n')
+        java.chmod(0o755)
         script = control / "run.py"
         script.write_text(
             "import json, os, runpy, shutil, sys, time\nfrom pathlib import Path\n"
@@ -1522,16 +1518,22 @@ class GitHubEvents(unittest.TestCase):
             "    stream.write(' '.join(shown) + '\\n')\n"
             "command, *paths = [arg for arg in sys.argv[1:] if not arg.startswith('--')]\n"
             "run = Path(paths[-1])\n"
-            "spec = run / 'properties/spec'\n"
-            "if command == 'start':\n"
+            "spec = run / 'spec'\n"
+            "if command == 'update':\n"
             "    case = Path(paths[0])\n"
             "    for name in ('old-source', 'new-source', 'spec/base.tla', 'model-scope.md', 'update.patch'):\n"
             "        assert (case / name).exists(), name\n"
+            "    ahead = history.get('pr-base', history['base']) != history['base']\n"
+            "    assert (case / 'main-source').exists() == ahead\n"
             "    (control / 'last-spec.tla').write_text((case / 'spec/base.tla').read_text())\n"
             "    (control / 'last-source.txt').write_text((case / 'new-source/logic.txt').read_text())\n"
             "    shutil.copytree(case / 'spec', spec)\n"
+            "    (run / 'evidence').mkdir()\n"
+            "    seen = case / 'evidence/checks'\n"
+            "    checks = int(seen.read_text()) if seen.exists() else 0\n"
+            "    (run / 'evidence/checks').write_text(str(checks + 1))\n"
             "    steps = int((control / 'steps').read_text()) if (control / 'steps').exists() else 1\n"
-            "    state = {'todo': [f'step-{number}' for number in range(steps)], 'turns': [], 'usage': {}, 'checks': {}}\n"
+            "    state = {'case': str(case), 'turns': [], 'usage': {}, 'todo': [f'step-{number}' for number in range(steps)]}\n"
             "    pr = int(history['pr']) if 'pr' in history else None\n"
             "    ci = bug_records.context(Path(history['ci-dir']), history['base'], history['revision'], pr, history.get('pr-base'))\n"
             "    bug_records.begin(run, ci)\n"
@@ -1568,28 +1570,32 @@ class GitHubEvents(unittest.TestCase):
             "with (spec / 'base.tla').open('a') as stream:\n"
             "    stream.write('\\\\* updated\\n')\n"
             "review = ['Fixture review note'] if (control / 'review').exists() else []\n"
-            "state['round3'] = {'review': review}\n"
-            "# The agent's report on this revision, and whether a required check, such as SANY, failed.\n"
+            "left = [{'id': 'R1', 'what': note} for note in review]\n"
+            "(run / 'open.json').write_text(json.dumps({'entries': left}))\n"
+            "# The agent's report on this revision, and whether the check is incomplete.\n"
             "report = (control / 'report').read_text() if (control / 'report').exists() else '{\"bugs\": []}'\n"
             "incomplete = (control / 'incomplete').exists()\n"
-            "state['checks'] = {'sany-Update': 'failed' if incomplete else 'completed'}\n"
             "result = bug_records.publish(run, state['ci'], bug_records.parse(report), review=bool(review),\n"
             "                             incomplete=incomplete, tlc_incomplete=(control / 'tlc-timeout').exists())\n"
             "finish('completed', 0) if result['verdict'] == 'PASS' else finish('needs_review', 2)\n"
         )
         return {"SPECULAR_WORKFLOW_RUN": str(script), "PATH": f"{control}{os.pathsep}{os.environ['PATH']}"}
 
-    def workflow_calls(self) -> list[str]:
-        calls = self.fixture.work / "workflow/calls"
-        return calls.read_text().splitlines() if calls.exists() else []
-
-    def test_workflow_preflight_does_not_consume_a_push_attempt(self) -> None:
-        environment = self.workflow()
+    def fixture_jars(self) -> dict[str, str]:
+        environment = {}
         for key, name in (("TLA2TOOLS", jars.TLC), ("TLC_COMMUNITY_MODULES", jars.COMMUNITY)):
             environment[key] = str(self.fixture.work / f"local-{name}")
             with zipfile.ZipFile(environment[key], "w") as jar:
                 for entry in jars.CONTENTS[name]:
                     jar.writestr(entry, b"fixture")
+        return environment
+
+    def workflow_calls(self) -> list[str]:
+        calls = self.fixture.work / "workflow/calls"
+        return calls.read_text().splitlines() if calls.exists() else []
+
+    def test_workflow_preflight_does_not_consume_a_push_attempt(self) -> None:
+        environment = {**self.workflow(), **self.fixture_jars()}
         self.fixture.change_source("one\n")
         missing = str(self.fixture.work / "missing.jar")
         damaged = self.fixture.work / "damaged.jar"
@@ -1601,8 +1607,8 @@ class GitHubEvents(unittest.TestCase):
             ("TLA2TOOLS", str(damaged), "TLA2TOOLS"),
             ("TLC_COMMUNITY_MODULES", missing, "TLC_COMMUNITY_MODULES"),
             ("TLC_COMMUNITY_MODULES", environment["TLA2TOOLS"], "TLC_COMMUNITY_MODULES"),
-            ("BROKEN_TOOL", "jar", "JDK"),
-            ("FAKE_JAVAC_VERSION", "22", "JDK"),
+            ("FAKE_JAVA_VERSION", "", "Java 21"),
+            ("FAKE_JAVA_VERSION", "17.0.1", "Java 21"),
         ):
             with self.subTest(key=key, value=value):
                 failed, reports = self.push_workflow({**environment, key: value})
@@ -1617,7 +1623,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(len(self.workflow_calls()), 1)
         self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
 
-        reused, reports = self.push_workflow({**environment, "BROKEN_TOOL": "javac"})
+        reused, reports = self.push_workflow({**environment, "FAKE_JAVA_VERSION": ""})
         self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
         self.assertIn("reused current result", self.summary_row(reports))
         self.assertEqual(len(self.workflow_calls()), 1)
@@ -1630,20 +1636,55 @@ class GitHubEvents(unittest.TestCase):
         claude.chmod(0o755)
         options = ("--workflow", "--agent=claude-code")
         self.prepare_pr()
-        workflow = self.root / "research/ci-evolution/workflow"
-        workflow.mkdir(parents=True)
-        # Keep the fixture's call log outside the directory hashed for result reuse.
-        for name, contents in (("run.py", f"import runpy\nrunpy.run_path({script!r})\n"), ("default.json", "{}")):
-            failed, reports = self.open_pr(*options, extra_env=environment)
-            self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
-            self.assertIn(name, self.summary(reports))
-            self.assertEqual(list((self.ci / ".github-ci/attempts").glob("*.json")), [])
-            (workflow / name).write_text(contents)
+        failed, reports = self.open_pr(*options, extra_env=environment)
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn("run.py", self.summary(reports))
+        self.assertEqual(list((self.ci / ".github-ci/attempts").glob("*.json")), [])
 
+        # Keep the fixture's call log outside the directory hashed for result reuse.
+        workflow = self.root / "research/ci-evolution/model-maintenance"
+        workflow.mkdir(parents=True)
+        (workflow / "run.py").write_text(f"import runpy\nrunpy.run_path({script!r})\n")
         retried, reports = self.open_pr(*options, extra_env=environment)
         self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
         self.assertEqual(len(self.workflow_calls()), 1)
         self.assertIn("| candidate checked | PASS |", self.summary(reports))
+
+    def test_pr_check_with_the_workflow_itself(self) -> None:
+        """All parts but the LLM: the workflow's own run.py, Specular's adapter and a stand-in for the Claude CLI."""
+        environment = {**self.workflow(), **self.fixture_jars()}
+        environment["SPECULAR_WORKFLOW_RUN"] = str(update_workflow.WORKFLOW / "run.py")
+        claude = self.fixture.work / "workflow/claude"
+        claude.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\nfrom pathlib import Path\n"
+            "work, text = Path.cwd(), sys.stdin.read()\n"
+            "name = work.parent.name\n"
+            "saved = Path(os.environ['CLAUDE_CONFIG_DIR'], f'projects/p/s-{name}.jsonl')\n"
+            "saved.parent.mkdir(parents=True, exist_ok=True)\n"
+            "saved.touch()\n"
+            "print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 's-' + name}), flush=True)\n"
+            "answer = json.dumps(dict.fromkeys(('behavior', 'promise', 'risk', 'component'), 'no'))\n"
+            "if name == 'update':\n"
+            "    with (work / 'spec/base.tla').open('a') as stream:\n"
+            "        stream.write('\\\\* ' + (work / 'new-source/logic.txt').read_text())\n"
+            f"    answer = {REPRODUCED!r}\n"
+            "done = {'type': 'result', 'subtype': 'success', 'is_error': False, 'num_turns': 1, 'result': answer}\n"
+            "print(json.dumps({**done, 'session_id': 's-' + name, 'total_cost_usd': 0.25}))\n"
+        )
+        claude.chmod(0o755)
+        self.prepare_pr()
+        failed, reports = self.open_pr(
+            "--workflow", "--agent=claude-code", "--model=fixture-model", model=None, extra_env=environment
+        )
+        self.assertEqual(failed.returncode, 2, failed.stdout + failed.stderr)
+        self.assertRegex(self.summary_row(reports), r"\| FAIL \|.*\$0\.50")
+        self.assertIn("A retry gets a stale lease", next(reports.glob("*/ci-report.md")).read_text())
+        run = self.fixture.latest()
+        state = json.loads((run / "workflow/run.json").read_text())
+        self.assertEqual((state["model"], state["effort"], len(state["turns"])), ("fixture-model", "medium", 2))
+        model = CIStore(self.ci).snapshot(json.loads((run / "ci-result.json").read_text())["snapshot"])["model_path"]
+        self.assertTrue((Path(model) / "spec/base.tla").read_text().endswith("\\* PR change\n"))
 
     def workflow_history(self) -> list[dict[str, str]]:
         """The bug history options of each start and record-merge, without --ci-dir."""
@@ -1677,8 +1718,8 @@ class GitHubEvents(unittest.TestCase):
             extra_env=environment,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.workflow_calls(), ["start --model=fixture-model --agent=fake --effort=high"])
-        self.assertEqual(self.workflow_history(), [{"command": "start", "base": base, "revision": self.tree("HEAD")}])
+        self.assertEqual(self.workflow_calls(), ["update --agent=fake --model=fixture-model --effort=high"])
+        self.assertEqual(self.workflow_history(), [{"command": "update", "base": base, "revision": self.tree("HEAD")}])
         self.assertEqual(self.calls(), 0)
         self.assertRegex((reports / "summary.md").read_text(), r"\| checked \| PASS \|")
         current = CIStore(self.ci).current()
@@ -1775,7 +1816,7 @@ class GitHubEvents(unittest.TestCase):
         checked = self.workflow_history()[-1]
         self.assertEqual(
             {key: checked[key] for key in ("command", "base", "pr", "pr-base")},
-            {"command": "start", "base": self.tree("trunk"), "pr": "7", "pr-base": self.tree("trunk")},
+            {"command": "update", "base": self.tree("trunk"), "pr": "7", "pr-base": self.tree("trunk")},
         )
         # A push that does not mention the bug does not clear the failure.
         self.control("report", '{"bugs": []}')
@@ -2212,7 +2253,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(
             (merge["pr"], merge["base"], merge["pr-revision"]), ("7", pr_check["base"], pr_check["revision"])
         )
-        self.assertEqual(branch_check["command"], "start")
+        self.assertEqual(branch_check["command"], "update")
         # The PR reported the bug before the merge, so the branch shows it as a known bug, not a new failure.
         self.assertIn("| checked | WARNING |", self.summary_row(reports))
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
@@ -2270,7 +2311,7 @@ class GitHubEvents(unittest.TestCase):
         pr_check, merge, branch_check = self.workflow_history()
         self.assertEqual(merge["command"], "record-merge")
         self.assertEqual((merge["pr"], merge["pr-revision"]), ("7", pr_check["revision"]))
-        self.assertEqual(branch_check["command"], "start")
+        self.assertEqual(branch_check["command"], "update")
         self.assertIn("| checked | WARNING |", self.summary_row(reports))
         self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
 
@@ -2365,7 +2406,7 @@ class GitHubEvents(unittest.TestCase):
         started = self.workflow_history()[0]
         self.assertEqual(
             {key: started[key] for key in ("command", "base", "pr", "pr-base")},
-            {"command": "start", "base": model_source, "pr": "7", "pr-base": self.tree("trunk")},
+            {"command": "update", "base": model_source, "pr": "7", "pr-base": self.tree("trunk")},
         )
         self.squash()
         pushed, reports = self.workflow_push(environment, "--merged-pr=7")
@@ -2478,7 +2519,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(
             status["status_description"], "PASS: resumed (requested by @dev; also covers 1 unchecked commit on trunk)"
         )
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "resume", "resume"])
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update", "resume", "resume"])
         self.assertEqual(self.fixture.latest(), run)
 
     def test_asking_again_continues_a_canceled_or_killed_check_of_the_workflow(self) -> None:
@@ -2498,7 +2539,7 @@ class GitHubEvents(unittest.TestCase):
         finished, _, status = self.comment("--workflow", extra_env=environment)
         self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
         self.assertTrue(status["status_description"].startswith("PASS: resumed (requested by @dev"), status)
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "resume", "resume"])
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update", "resume", "resume"])
         self.assertEqual(self.fixture.latest(), run)
 
     def test_asking_again_starts_over_if_a_killed_check_saved_nothing(self) -> None:
@@ -2512,7 +2553,7 @@ class GitHubEvents(unittest.TestCase):
         checked, _, status = self.comment("--workflow", extra_env=environment)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         self.assertTrue(status["status_description"].startswith("PASS: candidate checked"), status)
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "start"])
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update", "update"])
 
     def test_asking_again_starts_over_if_the_stopped_run_was_deleted(self) -> None:
         environment = self.workflow()
@@ -2531,7 +2572,7 @@ class GitHubEvents(unittest.TestCase):
         checked, _, status = self.comment("--workflow", extra_env=environment)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         self.assertTrue(status["status_description"].startswith("PASS: candidate checked"), status)
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start"] * 3)
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update"] * 3)
 
     def rerun_job(self, environment: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], Path]:
         """Re-run the job of a PR event in Actions; the summary is in `shown("comment")`."""
@@ -2560,7 +2601,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
         self.assertIn("| resumed | PASS |", self.summary_row(reports))
         self.assertEqual(self.outputs(self.last_outputs)["status_state"], "success")
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "resume"])
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update", "resume"])
         self.assertEqual(self.fixture.latest(), run)
         # A finished check is reused.
         reused, reports = self.rerun_job(environment)
@@ -2577,7 +2618,7 @@ class GitHubEvents(unittest.TestCase):
         checked, reports = self.rerun_job(environment)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         self.assertIn("| candidate checked | PASS |", self.summary_row(reports))
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "start"])
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update", "update"])
 
     def test_rerunning_the_job_keeps_a_failure(self) -> None:
         environment = self.workflow()
@@ -2611,7 +2652,7 @@ class GitHubEvents(unittest.TestCase):
         self.fixture.commit("target moved")
         checked, _ = self.rerun_job(environment)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "start"])
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update", "update"])
 
     def test_rerunning_the_job_after_a_cost_limit_points_to_the_resume(self) -> None:
         environment, _ = self.stop_at_limit()
@@ -2667,7 +2708,7 @@ class GitHubEvents(unittest.TestCase):
         checked, _, status = self.comment("--workflow", extra_env=environment)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         self.assertTrue(status["status_description"].startswith("PASS: candidate checked"), status)
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start"] * 3)
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update"] * 3)
 
     def check_continued_feedback(self, environment: dict[str, str]) -> None:
         """Continue a stopped check for a new head with the same files, and ignore the bug that it finds."""
@@ -2682,7 +2723,7 @@ class GitHubEvents(unittest.TestCase):
         ignored, _, output = self.ignore_comment(environment, bug)
         self.assertEqual(ignored.returncode, 0, ignored.stdout + ignored.stderr)
         self.assertIn("status_description=PASS: ignored", output)
-        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["start", "resume"])
+        self.assertEqual([call.split()[0] for call in self.workflow_calls()], ["update", "resume"])
 
     def test_findings_of_a_continued_check_can_be_ignored(self) -> None:
         environment = self.workflow()
@@ -2788,7 +2829,7 @@ class GitHubEvents(unittest.TestCase):
 
     def test_check_stops_at_the_cost_limit_of_the_target_branch_and_resumes(self) -> None:
         environment, reports = self.stop_at_limit()
-        started = "start --model=fixture-model --agent=fake --effort=high --cost-limit=1.5"
+        started = "update --agent=fake --model=fixture-model --effort=high --cost-limit=1.5"
         self.assertEqual(self.workflow_calls(), [started])
         run = self.fixture.latest()
         self.assertRegex(
@@ -2824,7 +2865,7 @@ class GitHubEvents(unittest.TestCase):
         self.assertRegex(self.summary_row(reports), r"\| resumed \| PASS \| [^|]+ \| 3m 0s, \$3\.00 \|$")
         self.assertEqual(self.workflow_calls(), [started, "resume --cost-limit=1.5", "resume --cost-limit=10.0"])
         # The workflow keeps the check's place in the bug history; a resume does not pass it again.
-        self.assertEqual([entry["command"] for entry in self.workflow_history()], ["start"])
+        self.assertEqual([entry["command"] for entry in self.workflow_history()], ["update"])
         reused, reports = self.open_pr("--workflow", extra_env=environment)
         self.assertEqual(reused.returncode, 0, reused.stdout + reused.stderr)
         self.assertIn("reused candidate result", self.summary_row(reports))
@@ -2909,7 +2950,7 @@ class GitHubEvents(unittest.TestCase):
         resumed, reports = self.resume_workflow(run)
         self.assertEqual(resumed.returncode, 0, resumed.stdout + resumed.stderr)
         self.assertIn("| resumed | PASS |", self.summary_row(reports))
-        start = "start --model=fixture-model --agent=fake --effort=high --cost-limit="
+        start = "update --agent=fake --model=fixture-model --effort=high --cost-limit="
         self.assertEqual(
             self.workflow_calls(), [start + "3.0", start + "2.0", "resume --cost-limit=2.0", "resume --cost-limit=3.0"]
         )

@@ -1,21 +1,15 @@
 """Offline checks for the time, tokens and cost of a run."""
 
-import io
 import json
 import os
-import shutil
-import subprocess
 import time
 import unittest
-from contextlib import redirect_stdout, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import cost
-import run
-import stats
 
 # Two requests of 200,000 tokens. Together they pass the size at which one request costs more.
 LARGE = {"input_tokens": 200_000, "cached_input_tokens": 100_000, "output_tokens": 1000}
@@ -184,8 +178,8 @@ class CostTest(Fixture):
         self.rollout("main", [codex_tokens(1, LARGE)])
         path = self.root / "codex/sessions/2026/12/26/rollout-main.jsonl"
         path.rename(f"{path}.zst")
-        self.assertTrue(cost.session_saved({}, "main"))
-        self.assertFalse(cost.session_saved({}, "other"))
+        self.assertTrue(cost.session_saved({"agent": "codex"}, "main"))
+        self.assertFalse(cost.session_saved({"agent": "codex"}, "other"))
 
     def test_claude_takes_the_usage_of_the_adapter(self):
         usage = self.claude(SUCCESS, total_cost_usd=0.5, model_usage={"m": claude_model(0.5, costBasis="list")})
@@ -216,9 +210,8 @@ class CostTest(Fixture):
     def test_claude_recovers_the_cost_of_a_stopped_turn(self):
         self.assertEqual(self.claude(), {})
         self.saved(0.5)
-        for resume in ("model", "01-model"):
-            usage = self.claude(resume=resume)
-            self.assertEqual((usage["cost_usd"], usage["input_tokens"], usage["complete"]), (0.5, 130, False))
+        usage = self.claude()
+        self.assertEqual((usage["cost_usd"], usage["input_tokens"], usage["complete"]), (0.5, 130, False))
 
     def test_claude_recovers_only_the_new_part_of_a_resumed_session(self):
         self.saved(0.5)
@@ -252,161 +245,6 @@ class CostTest(Fixture):
             state["usage"] = {str(i): entry for i, entry in enumerate(usage) if entry}
             self.assertEqual(cost.total(state), expected)
             self.assertEqual(cost.describe(expected), text)
-
-
-class RunnerTest(Fixture):
-    def setUp(self):
-        super().setUp()
-        case = self.root / "case"
-        for name in ("old-source", "new-source", "spec"):
-            (case / name).mkdir(parents=True)
-        (case / "spec/base.tla").write_text("old")
-        (case / "model-scope.md").write_text("scope")
-        config = self.root / "config"
-        config.write_text(json.dumps({"model": [], "checks": {}}))
-        self.out = self.root / "run"
-        self.start = ["start", str(case), str(self.out), "--config", str(config), "--agent", "claude-code"]
-        self.usd = 0.5
-        self.failure = None
-        for patcher in (
-            patch.object(run.subprocess, "run", side_effect=self.fake),
-            patch.dict(os.environ, TLA2TOOLS="", CLAUDE_MODEL="", CLAUDE_ALIAS=""),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def fake(self, command, **kwargs):
-        self.assertTrue(command[0].endswith("/claude-code.sh"), f"Unexpected command: {command}")
-        state = json.loads((self.out / "run.json").read_text())
-        self.assertFalse(state["cost"]["complete"])
-        self.assertAlmostEqual(state["usage"][state["turns"][-1]]["started"], time.time(), delta=60)
-        turn = state["turns"][-1]
-        self.saved(self.usd)
-        if self.failure:
-            self.adapter(self.out, turn=turn)
-            raise self.failure
-        self.adapter(self.out, SUCCESS, turn=turn, total_cost_usd=0.5, model_usage={"m": claude_model(0.5)})
-        (self.out / f"{turn}.last-message.txt").write_text("ok")
-
-    def main(self, *argv):
-        with redirect_stdout(io.StringIO()) as output:
-            code = run.main(list(argv))
-        return code, output.getvalue(), json.loads((self.out / "run.json").read_text())
-
-    def test_run_and_repair(self):
-        code, output, state = self.main(*self.start)
-        self.assertEqual((code, state["cost"]), (0, {"usd": 0.5, "complete": True}))
-        self.assertIn("Cost: $0.50\n", output)
-        _, output, state = self.main("repair", str(self.out), "model", "again")
-        self.assertEqual([entry["cost_usd"] for entry in state["usage"].values()], [0.5, 0.5])
-        self.assertEqual((state["turns"], list(state["usage"])), (["01-model", "02-model"],) * 2)
-        self.assertIn("Cost: $1.00\n", output)
-
-    def test_run_with_codex(self):
-        def codex(command, stdout, **kwargs):
-            self.rollout("main", [codex_tokens(1, LARGE)])
-            for event in (
-                {"type": "thread.started", "thread_id": "main"},
-                {"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}},
-                {"type": "turn.completed", "usage": {"reasoning_output_tokens": 0, **codex_tokens(1, LARGE)}},
-            ):
-                print(json.dumps(event), file=stdout)
-
-        with patch.object(run.subprocess, "run", side_effect=codex):
-            code, output, state = self.main(*self.start[:-2])
-        self.assertEqual((code, state["usage"]["01-model"]["input_tokens"]), (0, 200_000))
-        self.assertEqual((round(state["cost"]["usd"], 6), state["cost"]["complete"]), (0.23, True))
-        self.assertIn("Cost: $0.23\n", output)
-
-    def test_a_failed_codex_turn_gives_the_reason(self):
-        blocked = {"type": "turn.failed", "error": {"message": "Blocked by the safety filter."}}
-        for event, expected in (
-            (blocked, "^01-model failed: Blocked by the safety filter. "),
-            ({"type": "turn.failed"}, "exit status 1"),
-            ({"type": "turn.started"}, "exit status 1"),
-        ):
-
-            def codex(command, stdout, event=event, **kwargs):
-                print(json.dumps(event), file=stdout, flush=True)
-                raise subprocess.CalledProcessError(1, command)
-
-            with self.subTest(event=event), patch.object(run.subprocess, "run", side_effect=codex):
-                with self.assertRaisesRegex(SystemExit, expected):
-                    self.main(*self.start[:-2])
-                state = json.loads((self.out / "run.json").read_text())
-                self.assertEqual((state["status"], state["cost"]["complete"]), ("failed", False))
-            shutil.rmtree(self.out)
-
-    def test_a_stopped_repair_adds_only_its_own_cost(self):
-        self.main(*self.start)
-        self.usd, self.failure = 0.75, subprocess.CalledProcessError(143, "claude-code.sh")
-        with self.assertRaises(SystemExit):
-            self.main("repair", str(self.out), "model", "again")
-        state = json.loads((self.out / "run.json").read_text())
-        self.assertEqual((state["status"], state["cost"]), ("failed", {"usd": 0.75, "complete": False}))
-
-    def test_failed_turns_keep_their_cost(self):
-        for failure, status in (
-            (subprocess.CalledProcessError(1, "claude-code.sh"), "failed"),
-            (KeyboardInterrupt(), "interrupted"),
-        ):
-            with self.subTest(status=status), redirect_stdout(io.StringIO()) as output:
-                self.failure, self.out = failure, self.root / f"run-{status}"
-                self.start[2] = str(self.out)
-                with suppress(SystemExit):
-                    run.main(self.start)
-                state = json.loads((self.out / "run.json").read_text())
-                self.assertEqual((state["status"], state["cost"]), (status, {"usd": 0.5, "complete": False}))
-                self.assertIn("Cost: $0.50 (incomplete)", output.getvalue())
-
-    def test_resume_keeps_the_cost_of_the_interrupted_turn(self):
-        with patch.object(cost, "finish", side_effect=KeyboardInterrupt):
-            self.main(*self.start)
-        _, output, state = self.main("resume", str(self.out))
-        self.assertEqual([entry["cost_usd"] for entry in state["usage"].values()], [0.5, 0.5])
-        self.assertIsNone(state["usage"]["01-model"]["seconds"])
-        self.assertIn("Cost: $1.00\n", output)
-        self.usd, self.failure = 0.75, KeyboardInterrupt()
-        self.main("repair", str(self.out), "model", "again")
-        self.failure = None
-        _, _, state = self.main("resume", str(self.out))
-        self.assertIsNotNone(state["usage"]["03-model"]["seconds"])
-        self.assertEqual(state["usage"]["03-model"]["cost_usd"], 0.25)
-
-    def test_resume_finds_a_cost_that_was_saved_late(self):
-        self.failure = KeyboardInterrupt()
-        with patch.object(cost, "claude_usage", return_value={}):
-            self.assertEqual(self.main(*self.start)[0], 130)
-        self.failure = None
-        _, _, state = self.main("resume", str(self.out))
-        self.assertEqual([entry["cost_usd"] for entry in state["usage"].values()], [0.5, 0.5])
-        self.assertIsNotNone(state["usage"]["01-model"]["seconds"])
-        self.assertNotIn("saved", state["usage"]["01-model"])
-
-    def test_turns_keep_their_start(self):
-        with patch.object(cost, "finish", side_effect=KeyboardInterrupt):
-            _, _, state = self.main(*self.start)
-        first = state["usage"]["01-model"]["started"]
-        self.main("resume", str(self.out))
-        _, _, state = self.main("repair", str(self.out), "model", "again")
-        starts = [entry["started"] for entry in state["usage"].values()]
-        self.assertEqual((starts[0], len(starts)), (first, 3))
-        self.assertEqual(starts, sorted(starts))
-        self.assertEqual(stats.summarize([state], datetime.fromtimestamp(first).date())["cost"], state["cost"])
-
-    def test_an_accounting_error_does_not_lose_the_turn(self):
-        with patch.object(cost, "claude_usage", side_effect=KeyError("tokens")):
-            code, output, state = self.main(*self.start)
-        self.assertEqual((code, state["status"], state["cost"]), (0, "completed", {"usd": None, "complete": False}))
-        self.assertIn("cost unknown", output)
-
-    def test_runs_from_before_the_cost_was_recorded(self):
-        self.main(*self.start)
-        state = json.loads((self.out / "run.json").read_text())
-        del state["usage"], state["cost"]
-        (self.out / "run.json").write_text(json.dumps(state))
-        _, _, state = self.main("repair", str(self.out), "model", "again")
-        self.assertEqual(state["cost"], {"usd": 0.5, "complete": False})
 
 
 if __name__ == "__main__":

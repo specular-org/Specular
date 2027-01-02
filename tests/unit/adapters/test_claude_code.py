@@ -391,6 +391,12 @@ class ClaudeCodeAdapter(AdapterCase):
         r = self.invoke(self.base_flags(base) + ["--effort=default"])
         self.assertNotIn("--effort", r["argv"])
 
+    def test_tools_limit_what_the_session_gets(self) -> None:
+        self.assertNotIn("--tools", self.invoke(self.base_flags(self.sandbox()))["argv"])
+        argv = self.invoke(self.base_flags(self.sandbox()) + ["--tools=Read,Bash"])["argv"]
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Bash")
+        self.assertIn("--strict-mcp-config", argv)
+
     def test_budget_zero_skips_flag(self) -> None:
         base = self.sandbox()
         r = self.invoke(self.base_flags(base) + ["--max-budget=0"])

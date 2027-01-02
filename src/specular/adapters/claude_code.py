@@ -17,6 +17,7 @@ Options:
   --resume-state=FILE   Persist or resume the exact Claude session for this logical turn
   --system-prompt-file=FILE
                         Append FILE to Claude's system prompt (--append-system-prompt-file)
+  --tools=LIST          Offer only these built-in tools, comma-separated, and no MCP servers of the user
   --log=FILE            Log file path (required)
   --background          Run in background (accepted; caller handles backgrounding)
   --help                Show this help
@@ -471,6 +472,7 @@ def main(argv: list[str]) -> int:
     system_prompt_file = ""
     system_prompt_file_set = False
     log_file = ""
+    tools = ""
     _background = False  # accepted; caller does the backgrounding, as in bash
     # `or`: bash ${VAR:-default} treats an exported-but-empty var as unset — an
     # empty CLAUDE_EFFORT must still mean "max", not "skip the --effort flag".
@@ -499,6 +501,8 @@ def main(argv: list[str]) -> int:
         elif arg.startswith("--system-prompt-file="):
             system_prompt_file = arg[len("--system-prompt-file=") :]
             system_prompt_file_set = True
+        elif arg.startswith("--tools="):
+            tools = arg.split("=", 1)[1]
         elif arg.startswith("--log="):
             log_file = arg[len("--log=") :]
         elif arg == "--background":
@@ -658,6 +662,8 @@ def main(argv: list[str]) -> int:
             cmd += ["--mcp-config", os.environ["SPECULAR_CONTEXT_MCP_CONFIG"]]
         elif os.environ.get("SPECULAR_TLC_TOOL_CONFIG"):
             cmd += ["--mcp-config", os.environ["SPECULAR_TLC_TOOL_CONFIG"]]
+        if tools:
+            cmd += ["--tools", tools, "--strict-mcp-config"]
         if resume_session_id:
             cmd += ["--resume", resume_session_id]
         if streaming:

@@ -17,7 +17,8 @@ from specular.prompts import render
 BASELINE_FILENAME = "ci-baseline.json"
 INPUTS_DIR = "ci-init/inputs"
 SNAPSHOTS_DIR = "ci-init/baselines"
-ASSET_DIRS = ("spec", "harness", "traces")
+# evidence: what the properties of a CI model promise, written by the update workflow.
+ASSET_DIRS = ("spec", "harness", "traces", "evidence")
 # Generated execution state and source/build trees are not baseline inputs.
 _SCRATCH_DIRS = frozenset({".git", ".cache", "__pycache__", "states", "target", "node_modules"})
 

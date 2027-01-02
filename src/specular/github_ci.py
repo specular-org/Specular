@@ -412,7 +412,7 @@ class GitHubCI:
             target = inputs["target"].split("|", 1)[0].strip()
             work = self.store.path(f"runs/{run_id}/{target}/.specular-output")
             verdict = update_workflow.ignore(output, review["attempt"], bug, event.requested_by, reason)
-            update_workflow.write_report(output, update_workflow.load(output), work)
+            update_workflow.write_report(output, work)
             complete = verdict != "INCOMPLETE"
             receipt.update(complete=complete, verdict=verdict, feedback=review["attempt"])
             if not complete:

@@ -30,7 +30,7 @@ def find(folders):
                 warn(f"{file}: {error}")
                 continue
             # Other tools write a run.json too.
-            if isinstance(state, dict) and "sessions" in state:
+            if isinstance(state, dict) and {"turns", "usage", "status"} <= state.keys():
                 runs[path] = state
                 names.clear()
     return list(runs.values())

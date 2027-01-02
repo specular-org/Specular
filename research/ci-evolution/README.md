@@ -2,9 +2,7 @@
 
 Use the `ci-development` branch for these research prototypes. Start with the question you need to answer. Each entry links to the implementation, an evaluation procedure and the available results.
 
-Start with the [PR workflow](workflow/). It updates the model, tests its actions against the real code, updates and checks the properties, and then looks for bugs. Each step is a separate session, and the run ends with one list of bugs.
-
-[Model maintenance](model-maintenance/) is the flow that we are evaluating next. It checks a model against its code once, and then asks for every change what the affected actions take for granted and what users rely on. `specular ci --workflow` does not use it yet; it runs the PR workflow.
+Start with [model maintenance](model-maintenance/), the flow behind `specular ci --workflow`. It checks a model against its code once. For every change, it then asks what the affected actions take for granted and what users rely on, settles the answers on the real code and with TLC, and reports the bugs.
 
 | Question | Entry point | What to inspect |
 |---|---|---|
@@ -13,7 +11,6 @@ Start with the [PR workflow](workflow/). It updates the model, tests its actions
 | Which facts about the code does the model depend on, and do they still hold? | [Assumption maintenance](assumption-maintenance/) | Notes kept above each action, and a worked OpenRaft example |
 | Which guarantees should change? | [Invariant evolution](invariant-evolution/) | Acceptance criteria for the property update, plus earlier first-pass and clause-review skills |
 | Does one model step match the code? | [Action testing](action-testing/) | Go and TLC adapters, paired observations and 13 model mutations |
-| Did all relevant invariants return in the same visit to a target state? | [TLC Watch](workflow/watch/) | Per-run evidence, violations and missing checks |
 | Do the checking configurations exercise changed actions with related properties enabled? | [Update coverage](update-coverage/) | Coverage matrix and configuration gaps |
 | Can a recorded execution reach a useful starting state? | [Prefix branching](prefix-branch/) | Replay a prefix and explore alternative continuations |
 | Can omitted actions affect an update property? | [Environment summary](env-update/) | Generate and check an `EnvUpdate` relation |

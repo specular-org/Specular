@@ -47,7 +47,7 @@ class BugRecordsTest(unittest.TestCase):
         records.publish(run, context, report, review=review, incomplete=incomplete)
         return json.loads((run / "ci-bugs.json").read_text())
 
-    def test_first_reproduction_blocks_regardless_of_origin(self):
+    def test_first_reproduction_blocks_a_pr_unless_the_bug_is_older(self):
         for pr, (origin, proof, expected) in enumerate(
             [
                 ("INTRODUCED", "new_only", "FAIL"),
@@ -55,8 +55,12 @@ class BugRecordsTest(unittest.TestCase):
                 ("INTRODUCED", "new_feature", "FAIL"),
                 ("INTRODUCED", "unverified", "WARNING"),
                 ("UNKNOWN", "unverified", "WARNING"),
-                ("PRE_EXISTING", "both", "FAIL"),
+                ("UNKNOWN", "both", "FAIL"),
                 ("NEWLY_EXPOSED", "new_feature", "FAIL"),
+                # The bug is in the target branch too.
+                ("PRE_EXISTING", "both", "WARNING"),
+                # The claim does not agree with the test.
+                ("PRE_EXISTING", "new_only", "FAIL"),
             ],
             1,
         ):
@@ -65,13 +69,26 @@ class BugRecordsTest(unittest.TestCase):
                 result = self.publish([bug(origin, proof)], pr=pr, revision=f"head-{pr}", base=base, target=base)
                 self.assertEqual(result["verdict"], expected)
 
-    def test_pr_failures_stay_private_even_for_identical_revisions(self):
+    def test_older_bug_of_a_pr_still_has_to_be_seen_on_the_branch(self):
         old = bug("PRE_EXISTING", "both")
+        for revision in ("b", "push"):
+            result = self.publish([old], pr=1, target="a", revision=revision)
+            self.assertEqual((result["verdict"], result["bugs"][0]["reported_before"]), ("WARNING", False))
+        self.assertEqual(self.publish([old], revision="branch")["verdict"], "FAIL")
+
+    def test_bug_that_was_fixed_on_the_branch_blocks_a_pr_that_has_it_again(self):
+        self.publish([bug()], base="z", revision="a")
+        self.publish([], fixed=FIXED)
+        # The report calls it older, but the last check of the target branch found it fixed.
+        again = self.publish([bug("PRE_EXISTING", "both")], base="b", pr=1, target="b", revision="head")
+        self.assertEqual(again["verdict"], "FAIL")
+
+    def test_pr_failures_stay_private_even_for_identical_revisions(self):
+        old = bug("UNKNOWN", "both")
         for pr in (1, 2):
             self.assertEqual(self.publish([], pr=pr, target="a")["verdict"], "PASS")
             first = self.publish([old], pr=pr, target="a")
             self.assertEqual(first["verdict"], "FAIL")
-            self.assertEqual(first["bugs"][0]["origin"], "PRE_EXISTING")
             self.assertEqual(self.publish([], pr=pr, target="a", revision="push")["verdict"], "FAIL")
         self.assertEqual(self.publish([], pr=1, target="a", revision="fix", fixed=FIXED)["verdict"], "PASS")
         self.assertEqual(self.publish([], pr=2, target="a", revision="fix")["verdict"], "FAIL")
@@ -108,9 +125,9 @@ class BugRecordsTest(unittest.TestCase):
     def test_changed_risk_and_uncertain_matches_count_as_new(self):
         old = bug("PRE_EXISTING", "both")
         self.publish([old])
-        for pr, match in enumerate(("easier", "uncertain"), 1):
+        for pr, (match, origin) in enumerate((("easier", "PRE_EXISTING"), ("uncertain", "UNKNOWN")), 1):
             opts = dict(pr=pr, base="b", target="b")
-            result = self.publish([dict(old, match=match)], revision="c", **opts)
+            result = self.publish([dict(old, match=match, origin=origin)], revision="c", **opts)
             self.assertEqual(result["verdict"], "FAIL")
             self.assertFalse(result["bugs"][0]["reported_before"])
             self.assertEqual(self.publish([old], revision="d", **opts)["verdict"], "FAIL")
