@@ -69,7 +69,7 @@ def copy_input(src, dst):
         shutil.copyfile(src, dst)
 
 
-def prepare(case, run, config, model, review=False, ci=None):
+def prepare(case, run, config, model, review=False, ci=None, *, attribution=False):
     for path in ("old-source", "new-source", "spec/base.tla", "model-scope.md"):
         if not (case / path).exists():
             raise ValueError(f"Missing input: {case / path}")
@@ -86,6 +86,10 @@ def prepare(case, run, config, model, review=False, ci=None):
             "Expected model and checks in the config, optionally actions, properties, checking, bugs and prompts"
         )
     state = {"model": model, "config": cfg, "sessions": {}, "turns": [], "reports": {}, "checks": {}}
+    if attribution:
+        if not ci:
+            raise ValueError("--attribution needs CI history")
+        state["attribution"] = True
     if ci:
         if "bugs" not in cfg or "bugs" in cfg["prompts"]:
             raise ValueError("CI needs the standard final bugs step")
@@ -124,6 +128,8 @@ def prepare(case, run, config, model, review=False, ci=None):
             skills = [s for s in skills if s != origin]
             text = text.partition(marker)[0].rstrip()
             skills.extend([origin.partition(marker)[0].rstrip(), (HERE / "ci-bugs.md").read_text()])
+            if attribution:
+                skills.append((HERE / "attribution.md").read_text())
         (run / f"{role}.prompt.md").write_text("\n\n".join([text, *skills]).replace(marker, ""))
     inputs = run / "inputs"
     inputs.mkdir()
@@ -532,9 +538,11 @@ def find_bugs(run, state):
     if state.get("ci"):
         report = (work / "report.md").read_text()
         try:
-            state["ci_report"] = bug_records.parse(report)
+            state["ci_report"] = bug_records.parse(report, attribution=state.get("attribution", False))
         except ValueError as error:
-            raise RejectedResult(bug_records.explain(report, error)) from error
+            raise RejectedResult(
+                bug_records.explain(report, error, attribution=state.get("attribution", False))
+            ) from error
     hand_back(run, work)
     if not state.get("ci"):
         shutil.copyfile(work / "report.md", run / "bugs.md")
@@ -651,6 +659,9 @@ def main(argv=None):
     start.add_argument("--revision", help="Revision in new-source/")
     start.add_argument("--pr", type=int, help="PR number (omit for a target branch update)")
     start.add_argument("--pr-base", help="Actual target branch revision of the PR")
+    start.add_argument(
+        "--attribution", action="store_true", help="Record reproduction evidence in the existing CI bug step"
+    )
     start.add_argument("--round3", action="store_true", help="Add the TLC review if the config does not list it")
     start.add_argument("--agent", choices=["claude-code"], help="Run every step through this Specular adapter")
     start.add_argument("--effort", help="Reasoning effort (default: Codex chooses, high for Claude Code)")
@@ -678,6 +689,12 @@ def main(argv=None):
             metavar="USD",
             help="Stop when the whole run has cost this much, at least 0.01, or none for no limit",
         )
+    attribute = commands.add_parser("attribute", help="Compare current reproductions without changing the CI result")
+    attribute.add_argument("run", type=Path)
+    attribute.add_argument("--repo", type=Path, help="Trusted local Git repository for candidate commits")
+    attribute.add_argument("--replay", type=Path, help="Absolute path of a trusted test driver")
+    attribute.add_argument("--investigate", type=Path, help="Absolute path of a trusted reviewer for unresolved inputs")
+    attribute.add_argument("--budget-seconds", type=int, default=30, help="Total time budget for optional helpers")
     merge = commands.add_parser("record-merge", help="Record a verified PR merge without running the workflow")
     merge.add_argument("--ci-dir", type=Path, required=True)
     merge.add_argument("--pr", type=int, required=True)
@@ -705,7 +722,15 @@ def main(argv=None):
             parser.error("--claude-alias requires --agent claude-code")
         try:
             ci = bug_records.context(args.ci_dir, args.base, args.revision, args.pr, args.pr_base)
-            state = prepare(args.case.resolve(), run, args.config.resolve(), args.model, args.round3, ci)
+            state = prepare(
+                args.case.resolve(),
+                run,
+                args.config.resolve(),
+                args.model,
+                args.round3,
+                ci,
+                attribution=args.attribution,
+            )
         except (OSError, ValueError, sqlite3.Error) as error:
             parser.error(str(error))
         if args.agent:
@@ -721,6 +746,15 @@ def main(argv=None):
                 state = json.loads((run / "run.json").read_text())
             except (OSError, ValueError) as error:
                 parser.error(str(error))
+            if args.action == "attribute":
+                import attribution
+
+                try:
+                    result = attribution.compare(run, state, args)
+                except (OSError, ValueError, sqlite3.Error) as error:
+                    parser.error(str(error))
+                print(json.dumps(result, indent=2))
+                return 0
             if args.action == "ignore":
                 retry = bool(args.attempt)
                 if not state.get("ci") or not (

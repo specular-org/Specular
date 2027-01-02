@@ -106,6 +106,28 @@ If the branch advanced, its latest check was incomplete, or the merged tree diff
 
 Keep pre-change prototype journals for reference and start a fresh history: those journals mixed unmerged findings with branch reports.
 
+### Compare a failure with the PR target (experimental)
+
+Add `--attribution` to the CI `start` command above. It asks the existing bug step for [short observations](attribution.md) per reproduced input. It uses extra tokens, not another agent turn. After the check, run:
+
+```sh
+python3 run.py attribute run-17
+python3 run.py attribute run-17 --repo /data/project --replay /opt/ci/probe --budget-seconds 30
+```
+
+The command prints private JSON. It reads only current, visible reproductions from the latest finished check. It does not change the verdict, origin, reports or history. Without options it only compares observations. The model's old source can be older than the actual PR target. In that case the old test is not evidence about the target. Branch checks use the old source as the target.
+
+- `same` means the same symptom occurred, not necessarily for the same reason. `passed` means the target reached the trigger and met the expectation for this input.
+- `missed` means the trigger did not happen. `nearby` means a different input on the same build showed the symptom. Neither rules out a new problem in the PR.
+- `different`, `absent`, `unavailable` and `unknown` distinguish another failure, a missing feature, a test that could not run, and insufficient evidence.
+
+With `--repo`, use full commit IDs from a trusted local Git repository. Specular looks at the reported file in up to 50 first-parent changes and suggests at most three commits. These are leads, not proof. An empty list can also mean missing history or an exceeded limit.
+
+The optional helpers are trusted executables, not commands from the report. Use absolute paths outside the run and repository. Helpers inherit your environment and are **not sandboxed**. Treat their input as untrusted data. Map known test names to safe, isolated tests; never execute a supplied string. Git and helpers share a time budget (default 30 seconds). Set any spending limit in the helper itself.
+
+- `--replay` runs only for inconclusive comparisons (`unknown`, `missed`, `unavailable`) with a witness. The helper reads one JSON object on stdin with `kind: "replay"`, run and check IDs, `base`, `target`, `revision`, `key`, `input`, `witness` and `nearby`. It writes one JSON object (at most 64 KiB) to stdout. Echo `target`, `key`, `input` and the witness's `context`, `trigger`, `expected`. Report `build`, `actual`, `reached` and `outcome`. Use `true` for same, passed or different; `false` for missed; `null` for unknown. For absent or unavailable omit the observation and build. After a miss, one more request sets `nearby: true` and includes the build. Return a different input on that build. Only Specular can assign `nearby`.
+- `--investigate /opt/ci/reviewer` optionally requests advice for at most one unresolved input after replay and Git. It receives `kind: "investigate"`, the comparison, title and detail. Return `{"note":"..."}`. The note cannot change the comparison. Keep text fields to 1,024 characters each. Do not include secrets.
+
 ### Ignore a finding
 
 Use the bug ID in `bugs.md` or `ci-bugs.json` from the latest finished check. For example:

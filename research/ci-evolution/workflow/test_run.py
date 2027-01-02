@@ -311,6 +311,34 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(json.loads((self.out / "ci-bugs.json").read_text())["verdict"], "WARNING")
         self.assertEqual([role for role, _ in self.calls[6:]], ["bugs-07"])
 
+    def test_optional_attribution_uses_the_existing_bug_turn(self):
+        self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
+        self.report = json.dumps(
+            {
+                "bugs": [
+                    bug()
+                    | {
+                        "witness": {
+                            "context": "cold start",
+                            "trigger": "empty input",
+                            "expected": "reject",
+                            "actual": "crash",
+                            "before": {"reached": True, "actual": "reject"},
+                        }
+                    }
+                ]
+            }
+        )
+        args = [*self.start, "--ci-dir", str(self.root / "ci"), "--base", "a", "--revision", "b", "--attribution"]
+        self.assertEqual(run.main(args), 2)
+        self.assertEqual(len(self.calls), 2)
+        self.assertNotIn("witness", (self.out / "model.prompt.md").read_text())
+        self.assertIn('"witness"', (self.out / "bugs.prompt.md").read_text())
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(run.main(["attribute", str(self.out)]), 0)
+        self.assertEqual(json.loads(output.getvalue())["comparisons"][0]["outcome"], "passed")
+        self.assertEqual(len(self.calls), 2)
+
     def test_resume_ci_after_the_bug_step(self):
         self.editors.write_text(json.dumps({"model": [], "bugs": [], "checks": {}}))
         self.report = json.dumps({"bugs": [bug("PRE_EXISTING", "both")]})
